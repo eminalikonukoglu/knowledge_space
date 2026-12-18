@@ -87,7 +87,15 @@ def run_batch(llm, batch, ents, rels):
                            for i, b in enumerate(batch))))
     hs = [hashlib.sha1(b["text"].encode()).hexdigest()[:12] for b in batch]
     t0 = time.time()
-    r = llm.ask(prompt)
+    r = None
+    for deneme in (1, 2):  # gecici ag/servis hatalarina karsi tek retry
+        try:
+            r = llm.ask(prompt)
+            break
+        except Exception as e:
+            if deneme == 2:
+                return hs, None, time.time() - t0, f"ask-istisna:{type(e).__name__}"
+            time.sleep(2)
     dt = time.time() - t0
     if r.get("error") or not r.get("text"):
         return hs, None, dt, f"hata:{r.get('error')}"
