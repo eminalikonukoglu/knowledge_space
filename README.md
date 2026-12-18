@@ -1,85 +1,111 @@
-# KOVAN Runtime — Derli Toplu Repo Kökü
+# KOVAN — Taşınabilir Uzman Bilgi Tabanı Motoru
 
-> Tek giriş noktası. Plan & karar günlüğü: `..\knowledge_space_plan.md`
+![License: MIT](https://img.shields.io/badge/Lisans-MIT-green.svg)
+![Python](https://img.shields.io/badge/Python-3.11-blue.svg)
+![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-lightgrey.svg)
+![Status](https://img.shields.io/badge/Durum-%C3%87al%C4%B1%C5%9F%C4%B1yor-brightgreen.svg)
 
-## Klasör Haritası
+**Farklı alanlarda ("petek"), en iyi yöntemlerle taşınabilir bilgi tabanları oluşturmak.**
+Uzman kitaplarını içeren bir bilgi alanını; doğrulanmış korpus → Markdown → vektör indeks +
+bilgi grafiği → **alıntılı cevap veren hibrit retrieval motoru**na dönüştürür.
 
-| Yol | Ne | Fiziksel yer |
-|-----|----|--------------|
-| `scripts\` | Tüm koşucular (kalibrasyon, PDF hattı, provider keşif) | burada (repo) |
-| `D:\kovan\shared\ingest\` | Çalıştırma noktası (junction → repo scripts\) | junction |
-| `spaces\` | Petek verisi (raw/cleaned/index/outputs) | **junction → D:\kovan\spaces** (Faz-B) |
-| `templates\` | Yeni petek şablonları (config, persona, ontoloji, manifest, eval) | burada |
-| `venv\` | Python 3.11 sanal ortamı | **junction → D:\kovan\.venv** |
-| `models\` | bge-m3 + reranker ağırlıkları | **junction → D:\kovan\models** |
-| `outputs\logs\` · `outputs\raporlar\` | Tüm koşu çıktıları buraya birikir | burada |
-| `docs\` | Üretilen raporlar (hız kalibrasyonu vb.) | burada |
-| `.env` | API bağlantısı (şablon: `.env.example`) | burada (git dışı!) |
-| `requirements.txt` | Donmuş bağımlılık listesi | burada |
+İlk petek: **`aero-control`** — uçuş kontrolü ve uçuş dinamiği (UAV odaklı), 40+ klasik
+ders kitabıyla canlı olarak kanıtlandı.
 
-**Kural:** Kod + şablon + doküman = repo (burada). Büyük ikili veri (venv,
-model ağırlıkları, ham PDF cache'i, indeks artefaktları) = D: diski, üstünden
-junction görülür. Repoya `.gitignore` ile dışlanır.
+---
 
-## Hızlı Komutlar
+## Mimari
 
-```bash
-# Paket kurulumunu yeniden üret (yeni makine):
-uv venv --python 3.11 && uv pip install -r requirements.txt
-# (torch özel: uv pip install --index-url https://download.pytorch.org/whl/cu126 torch==2.7.1+cu126)
-
-# Eşzamanlılık kalibrasyonu (API anahtarı gerekir):
-scripts\calibrate_concurrency.py    → docs\hiz_kalibrasyon.md
-
-# PDF korpus toplama (duman: --limit 3 · tur-devam: --retry-failed):
-scripts\pdf_bul_ve_indir.py        → outputs\raporlar\pdf_toplama_raporu.md
-
-# Korpus bütünlük denetimi (SHA256 kopya + derin-örnekleme sahtelik taraması):
-scripts\verify_corpus.py           → outputs\raporlar\korpus_denetim.md
-
-# Hibrit toplu PDF→Markdown (dijital: pypdf saniyeler · tarama: Marker/GPU):
-scripts\marker_runner.py           → cleaned\<kitap>\<kitap>.md
-
-# Tam korpus vektör indeksi (bge-m3, kitap-başına resume) + altın soru testi:
-scripts\build_vector_index.py      → index\vector\ + outputs\testler\retrieval_full.md
-
-# API'siz küçük smoke (5 kitap):
-scripts\retrieval_smoke.py         → outputs\testler\retrieval_smoke.md
-
-# Canlı sistem raporu:
-scripts\sistem_durumu.py           → outputs\raporlar\sistem_durumu.md
-
-# Faz-B migrasyon (koşular susunca, dry-run: --apply'siz):
-scripts\migrate_faz_b.py --apply
+```
+PDF Toplama ──► Bütünlük Denetimi ──► Markdown ──► Çift İndeks ──► Hibrit Yönlendirici ──► Cevap
+(pdf_bul_ve_       (verify_corpus:       (marker_     ▼              ▼                  (ask_kovan /
+ indir)             SHA256 + derin        runner)   vektör indeks   bilgi grafiği        hybrid_ask)
+                    örnekleme)                      bge-m3 1024d    ontology-tipli
+                                                                  7 varlık tipi
 ```
 
-## Faz Durumu (canlı — 2026-12-18 sabah)
+**Hibrit yönlendirici (proje kalbi):**
+1. Vektör arama (bge-m3) + çapraz-encoder rerank (bge-reranker-v2-m3)
+2. En iyi rerank skoru ≥ 0.15 → **KOVAN native**: sayfa kanıtlı, `[K1..K5]` alıntılı cevap
+3. Skor < 0.15 → **LightRAG fallback**: graf-topluluk sentezi (OpenAI-uyumlu shim üzerinden)
+4. İkisi de boşsa → **dürüst red** ("kaynaklarda yok") — halüsinasyon kapısı
 
-- [x] Faz 0: iskelet, venv, şablonlar, kalibrasyon scripti
-- [x] Petek #1: `spaces\aero-control` (uçuş kontrol & dinamiği) — config+ontoloji+persona+eval hazır
-- [x] torch 2.7.1+cu126 + bge-m3 + reranker: GPU sağlık testleri OK
-- [x] Korpus: **44 doğrulanmış PDF / 24.800+ sayfa** (SHA256 + derin örnekleme; 42 reddedilen: 17 DRM/EBX + 25 yanlış eşleşme/kapalı PDF)
-- [x] 44 kitap Markdown'a dönüştürüldü (`cleaned\`, sayfa işaretli)
-- [x] **LLM kanalı: ivmeX harness üzerinden GLM-5.3-Flash — cost 0, 15 paralel / 0 hata** (`docs\api_kesif.md` + `kovan_llm.py`)
-- [x] Tam korpus vektör indeksi: **21.574 chunk × 1024** (resume'lu) → `index\vector\`
-- [x] Bilgi grafiği: **29.037 varlık / 22.178 ilişki** (14 kitap; ontology-constrained batch çıkarım, `graf_norm` kanonikleştirme)
-- [x] Uçtan uca cevap hattı: `ask_kovan.py` (arama→rerank→alıntılı cevap) + halüsinasyon kapısı kanıtı (`outputs\testler\cevap_raporu.md`)
-- [x] Faz 2 motor yarışı (ilk ölçüm): KOVAN native vs LightRAG — **iki motor 3/3**; karar: hibrit yönlendirici (`docs\motor_yarisi_analiz.md`); LightRAG shim-üzerinden (5 kitap + hedefli pencereler)
-- [x] Faz-B junction migrasyonu ✓: `runtime\spaces` → `D:\kovan\spaces`, `D:\kovan\shared\ingest` → repo `scripts\` (ingest_bak yedeği saklı)
-- [ ] 100/100 eser taraması kalan boşluklar (archive.org --archive turu sürdürülebilir)
-- [ ] Hibrit yönlendirici üretim entegrasyonu (rerank-eşikli fallback) + 6 soruluk tam eval koşusu
+## Kanıtlı Sonuçlar (aero-control peteği)
 
-## Script Envanteri
+| Katman | Ölçüm | Doğrulama |
+|--------|-------|-----------|
+| Korpus | **44 PDF / 24.456 sayfa** | SHA256 kopya taraması + 5 nokta derin örnekleme; 42 reddedilen (17 DRM + 25 yanlış eşleşme) |
+| Vektör indeks | **21.574 chunk × 1024** | md↔indeks 44/44 birebir uyum denetimi |
+| Bilgi grafiği | **29.037 varlık / 22.178 ilişki** (14 kitap) | kanonik tip dağılımı, kanıt sütunlu çıkarım |
+| Altın soru eval | **6/6 cevap, 2/6 fallback tetiklendi, 0 halüsinasyon** | `outputs/testler/hibrit_eval.md` |
+| Motor yarışı | KOVAN native ↔ LightRAG: **ikisi de 3/3** | tamamlayıcı motorlar analizi (`docs/motor_yarisi_analiz.md`) |
+| LLM maliyeti | **0** (harness kanalı, 15 paralel / 0 hata) | `docs/hiz_kalibrasyon.md` |
 
-| Script | Görev |
-|--------|-------|
-| `pdf_bul_ve_indir.py` | jina-DDG arama → indirme → sayfa doğrulama → oran filtresi; `pdf_durum.csv` resume |
-| `verify_corpus.py` | SHA256 kopya tespiti + çok-sayfa benzerlik denetimi → `rejected\` |
-| `marker_runner.py` | dijital PDF: pypdfium2/pypdf; tarama: Marker (Surya OCR, GPU) |
-| `retrieval_smoke.py` | 5-kitaplık küçük vektör arama testi |
-| `build_vector_index.py` | tam korpus embedding + altın soru toplu testi |
-| `sistem_durumu.py` | korpus + dönüşüm + katman sağlığı canlı raporu |
-| `batch_extract.py` | (API bekliyor) toplu varlık/ilişki çıkarımı |
-| `calibrate_concurrency.py` | (API bekliyor) eşzamanlılık rampa testi |
-| `migrate_faz_b.py` | repo tekilleştirme junction'ları |
-| `discover_provider.py` | provider/port keşfi |
+## Hızlı Başlangıç
+
+```bash
+# 1) Ortam (CUDA'lı torch ayrıca kurulur; bkz. .env.example)
+python -m venv .venv && pip install -r requirements.txt
+
+# 2) Yapılandırma
+cp .env.example .env    # LLM kanalı + model yollarını girin
+
+# 3) Korpus hattı
+python scripts/pdf_bul_ve_indir.py --archive      # archive.org API ile aday toplama
+python scripts/verify_corpus.py                   # SHA256 + sahtelik denetimi
+python scripts/marker_runner.py                   # PDF -> sayfa-işaretli Markdown
+
+# 4) İndeksler
+python scripts/build_vector_index.py              # bge-m3 embedding (resume'lu)
+python scripts/batch_extract.py --workers 12      # ontology-constrained graf çıkarımı
+python scripts/graf_norm.py                       # tip kanonikleştirme
+
+# 5) Cevap
+python scripts/ask_kovan.py "Phugoid modunun karakteristik özellikleri nelerdir?"
+python scripts/hybrid_ask.py --eval               # 6 altın soru + otomatik fallback
+```
+
+## Petek Kavramı
+
+Her bilgi alanı **izole bir "petek"**: kendi korpusu, grafiği, indeksi, persona'sı ve
+eval seti. Yeni petek açmak için:
+
+```bash
+python scripts/yeni_petek.py <isim>      # templates/ şablonlarından iskelet üretir
+```
+
+`templates/` içinde: `config.yaml`, `ontology.yaml` (varlık/ilişki şeması), `persona.md`,
+`eval/questions.yaml`, `manifest.yaml`.
+
+## Repo Yapısı
+
+```
+knowledge_space/
+├── scripts/        # tüm koşucular (toplama→denetim→dönüşüm→indeks→graf→cevap)
+├── templates/      # yeni petek şablonları
+├── docs/           # kanıt raporları + operasyon rehberi
+├── README.md       # bu dosya
+├── PATHS.md        # depolama/junction düzeni
+└── LICENSE         # MIT
+```
+
+## Dokümanlar
+
+| Belge | İçerik |
+|-------|--------|
+| [`docs/isletim_rehberi.md`](docs/isletim_rehberi.md) | Klasör haritası, komut referansı, faz durumu |
+| [`docs/api_kesif.md`](docs/api_kesif.md) | LLM kanalı keşfi (harness kimlik doğrulama) + gotcha'lar |
+| [`docs/hiz_kalibrasyon.md`](docs/hiz_kalibrasyon.md) | Eşzamanlılık rampası: 2→15 worker, 1.82 istek/sn |
+| [`docs/motor_yarisi_analiz.md`](docs/motor_yarisi_analiz.md) | KOVAN native vs LightRAG ölçümü + hibrit karar |
+| [`docs/gece_raporu.md`](docs/gece_raporu.md) | Sıfırdan-çalışan-sisteme tam inşa günlüğü + katman denetimi |
+
+## Yol Haritası
+
+- [ ] Graf kapsamını 14/44 → 44/44 kitaba tamamlamak
+- [ ] Korpusu 100 eser planına ulaştırmak (archive.org turu sürdürülebilir)
+- [ ] Hibrit yönlendiriciyi otomatik eşik-kalibrasyonuyla bağlamak
+- [ ] İkinci petek (aday: robottik/havacılık dışı alan) ile taşınabilirlik kanıtı
+
+## Lisans
+
+[MIT](LICENSE) — © 2026 Emin Ali Okonukoğlu
