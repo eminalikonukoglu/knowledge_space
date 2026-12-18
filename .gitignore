@@ -1,0 +1,17 @@
+# KOVAN runtime repo — gizliler ve agir veri disarida
+.env
+venv/
+models/
+spaces/
+
+# Buyuk/uretilebilir ciktilar
+outputs/logs/*.jsonl
+outputs/logs/extract_state.json
+outputs/logs/marker_err_*.txt
+outputs/logs/*.log
+outputs/raporlar/*.md.tmp
+
+# Python
+__pycache__/
+*.pyc
+*.egg-info/

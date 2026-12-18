@@ -1,0 +1,165 @@
+# KOVAN Gece Raporu — 2026-12-18
+
+Üreten: Sistem Doğrulama + Dokümantasyon ajanı (salt-okunur denetim + dokümantasyon).
+Kapsam: `aero-control` peteği — Faz 1 (korpus→vektör), Faz 2 (graf + motor yarışı), Faz-B (junction migrasyonu) + bu sabahki katman tutarlılık denetimi.
+Kural: Bu ajan kod değiştirmedi; aşağıdaki "önerilen düzeltmeler" iş listesi girişidir.
+
+---
+
+## 1. Özet (bir bakışta)
+
+| Katman | Durum | Sayı |
+|---|---|---|
+| Korpus (PDF) | ✅ | 43 doğrulanmış PDF / 24.456 sayfa / 576 MB — red: 26 (17 DRM/EBX + 9 yanlış eşleşme) |
+| Dönüşüm (Markdown) | ✅ | 44 kitap / 48.0 MB, sayfa işaretli |
+| Vektör indeks | ✅ | 21.574 chunk × 1024 (bge-m3, `_all.npy` 88.4 MB) — md↔index uyumu **44/44 TAM** |
+| Bilgi grafiği | 🟡 | 29.037 varlık / 22.178 ilişki — **14/44 kitap** kaplı; 30 kitap grafsız |
+| LLM kanalı | ✅ | GLM-5.3-Flash, harness üzerinden — cost 0, 15 paralel / 0 hata |
+| Cevap hattı | ✅ | `ask_kovan.py` + halüsinasyon kapısı kanıtlı (dürüst "kaynaklarda yok" redleri) |
+| Motor yarışı v2 | ✅ | İki motor 3/3 — karar: hibrit yönlendirici |
+| Faz-B junction | ✅ | `runtime\spaces`→D:\kovan\spaces, `D:\kovan\shared\ingest`→repo `scripts\` — bugün iki yönlü doğrulandı |
+| Eval seti | ✅ | 6/6 soru (ac001-003, xtra1-3) alanları dolu (PyYAML parse OK) |
+
+---
+
+## 2. Korpus
+
+- **43 doğrulanmış PDF / 24.456 kayıtlı sayfa / 576 MB** — `verify_corpus.py` (SHA256 kopya tespiti + derin-örnekleme sahtelik taraması) → `outputs\raporlar\korpus_denetim.md`.
+- Red özeti (README): **26 reddedilen = 17 DRM/EBX + 9 yanlış eşleşme.**
+- Denetim notu (bugün): `sources\raw\rejected\` klasöründe fiziksel **25 PDF** var; `korpus_denetim.md` başlığı da "Reddedilen: 25" yazıyor. 26/25 arasındaki 1'lik farkın muhasebesi netleştirilmeli (aday: KOPYA-DUPLIKE taşımaları ya da geç tur red'i).
+- `outputs\logs\pdf_durum.csv`: 43 satır, tamamı `indirildi` (resume CSV üzerine yazdığından red geçmişi bu CSV'de görünmüyor).
+- Açık boşluk: 17 DRM'li kitap (`marker_err_*.txt`, 17 dosya) + `--archive` turuyla genişletilecek eser taraması (hedef 100/100).
+
+## 3. Dönüşüm (cleaned\)
+
+- **44 kitap Markdown** (44 klasör, 48.0 MB), sayfa işaretli (`marker_runner.py`: dijital PDF→pypdf/pypdfium2, tarama→Marker/Surya OCR GPU).
+- `outputs\logs\marker_run.csv` (86 kayıt) durum dağılımı — bugün sayıldı:
+  - `native-ok`: **63** (hızlı dijital yol; örn. aeroelasticity 1.4 dk, kare/sayfa 1536)
+  - `marker-ok`: **5** (GPU OCR: aerodynamics-for-naval-aviators 16.2+22.8 dk iki tur, helicopter-performance-stability-and-control 36.8 dk, optimal-control-theory-an-introduction 13.2 dk, optimal-control 12.8 dk)
+  - `cikti-yok rc=1`: **17** → DRM'li 17 kitap; `marker_err_<kitap>.txt` dosyalarıyla birebir eşleşir
+  - 1 boş satır
+- ⚠️ **Denetim bulgusu (sayıcı nüansı):** `sistem_durumu.py` çıktısındaki "marker_run kaydı: 86 (ok: 5)" sayacı `r[2]` kolonuna bakıyor; 4-kolonlu satırlarda status `r[3]`'te olduğundan yalnız `marker-ok` satırlarını yakalıyor. Gerçek "ok" satırı **68/86** (63 native + 5 marker). Düzeltme önerilir (kod işi — bu ajan dokunmadı).
+
+## 4. Vektör katmanı (md ↔ index) — DENETİM: TAM UYUM
+
+- **21.574 chunk × 1024 float32** (bge-m3), `_all.npy` 88.4 MB; kitap-başına `<kitap>.meta.jsonl + <kitap>.npy` resume'lu; koşucu: `build_vector_index.py` → `index\vector\`.
+- Bugünkü denetim (script: temp `audit_katman.py`, salt-okunur):
+  - `cleaned\` 44 kitap ↔ `_all.meta.jsonl` gruplaması 44 kitap: **indeks dışı (0 chunk) kitap: YOK.**
+  - Kitap-başına `.meta.jsonl` satır sayıları `_all` gruplamasıyla **44/44 birebir eşit** (0 fark); `_all.meta.jsonl` bozuk satır: 0.
+  - En büyük: fundamentals-of-flight 1.068, fundamentals-of-aerodynamics 1.047, planning-algorithms 992. En küçük: **aerodynamics-for-naval-aviators 26** (Google-tarama; metin çoğunlukla görselde kaldığından retrieval kapsamı zayıf — kalite uyarısı).
+- ⚠️ **Provenance kopması (44. kitap):** `optimal-control-theory-an-introduction` cleaned'de (md 682 KB) ve indeksde (290 chunk) — ama kaynak PDF `sources\raw\` içinde **yok**; `rejected\optimal-control-theory-an-introduction.pdf` duruyor ve `korpus_denetim.md` bu dosyaya "YANLIS-ESER (benzerlik 0.00/0.00, 372 sayfa) → reddedildi" kararı vermiş. Ayrıca `pdf_durum.csv`'de kaydı yok (43 satır). İki ihtimal: (a) red kararı yanlış pozitifti ve PDF raw'a geri alınmalı, (b) kitap gerçekten yanlışsa md + 290 chunk temizlenmeli. Karar bekliyor.
+- ⚠️ `aerodynamics-for-naval-aviators`: 306 sayfalık tarama → yalnız 26 chunk (ilk chunk'lar Google Books boilerplate'i). OCR-yeniden-işleme adayı.
+
+## 5. Graf katmanı (md ↔ graf) — DENETİM: KISMİ (14/44)
+
+- Ham → temiz zincir (`graf_norm.py` kanonikleştirme):
+  - varlık: `graph_entities.jsonl` **35.034** → `graph_entities_clean.jsonl` **29.037** (−5.997)
+  - ilişki: `graph_edges.jsonl` **22.896** → `graph_edges_clean.jsonl` **22.178** (−718)
+- Temiz jsonl'lerde bozuk satır: **0** (bugün satır-satır parse edildi).
+- Kapsam: **14 kitap** (44'ün 14'ü). Kitap-başına varlık:
+  planning-algorithms 3.822 · robust-adaptive-control 2.726 · computer-controlled-systems 2.553 · modern-control-engineering 2.489 · robust-and-optimal-control 2.438 · probabilistic-robotics 2.152 · principles-of-robot-motion 2.130 · convex-optimization 2.095 · aeroelasticity 2.070 · sense-and-avoid-in-uas 1.772 · introduction-to-uav-systems 1.623 · flight-dynamics-principles 1.589 · kalman-filter-for-beginners 1.045 · helicopter-theory 533
+- **GRAFI OLMAYAN 30 KİTAP** (boşluğu kapatmak sıradaki büyük iş — `batch_extract.py` LLM kanalı hazır):
+  aerodynamics-for-naval-aviators, aircraft-design-a-conceptual-approach, aircraft-flight-dynamics-and-control, aircraft-performance-and-design, airplane-performance-stability-and-control, applied-nonlinear-control, atmospheric-and-space-flight-dynamics, automatic-flight-control, dynamics-of-atmospheric-flight, feedback-systems-an-introduction-for-scientists-and-engineer, flight-dynamics, flight-vehicle-aerodynamics, fundamentals-of-aerodynamics, fundamentals-of-flight, helicopter-flight-dynamics, helicopter-performance-stability-and-control, introduction-to-flight, kalman-filtering-theory-and-practice, linear-system-theory-and-design, linear-systems, low-speed-aerodynamics, mechanics-of-flight, missile-guidance-and-control-systems, nonlinear-systems, optimal-control-linear-quadratic-methods, optimal-control-theory-an-introduction, optimal-state-estimation, robotics-modelling-planning-and-control, tactical-and-strategic-missile-guidance, understanding-flight
+- Varlık tip dağılımı (temiz): OLGU_KOSUL 6.703 · KONTROL_YONTEMI 5.495 · DINAMIK_MOD 4.703 · OLCU_BIRIM 3.668 · DONGU_YAPISI 3.136 · KAYNAK_KISI 2.918 · UCUS_ARACI 2.384 → **7 kanonik tip 29.007 satır (%99,9)**. Kalan **30 satır** kanonik-dışı varyant (ÖLÇÜBİRİM, OLGO_KOSUL_X, KONTROL_YONEmlerI, OLCU_BIRIMI_YANLIS vb.) → hafif 2. normalizasyon turu adayı.
+
+## 6. LLM kanalı
+
+- Yol: ivmeX harness HTTP API (`http://127.0.0.1:4096`, `/api/*` rotaları, HTTP Basic `opencode`/`OPENCODE_PASSWORD`) → arkada **GLM-5.3-Flash** (262k bağlam). Statik anahtar yok; **cost 0**. Ayrıntı + gotcha'lar: `docs\api_kesif.md`.
+- İstemci: `scripts\kovan_llm.py` (`KovanLLM.ask`, `.ask_many(workers=N)`); kimlik `.env` → `KOVAN_GATEWAY_URL/USER/PASSWORD`.
+- Hız kalibrasyonu (`docs\hiz_kalibrasyon.md`, 08:58): worker rampası 2→4→8→12→15, her kademede 12/12 çağrı OK; **15 worker = 1.82 istek/sn** (6.6 sn duvar, medyan 4.33 sn), **60/60 OK / 0 hata** → tavsiye `KOVAN_MAX_CONCURRENCY=15`. Prefix cache aktif (ilk çağrı `cache.write 9216`, sonrakiler `cache.read`).
+- Kullanan zincirler: `batch_extract.py` (graf çıkarımı), `motor_yaris.py` (üretim), `ask_kovan.py` (cevap).
+
+## 7. Cevap hattı + halüsinasyon kapısı
+
+- `ask_kovan.py`: bge-m3 vektör arama → bge-reranker top-5 → GLM-5.3-Flash üretimi; **[K1..K5] sayfa-atıfı zorunlu**, bağlam dışına "kaynaklarda yok" serbestliği.
+- Kanıt: `outputs\testler\cevap_raporu.md`
+  - ac001: tam alıntılı cevap (Cook s.169, rr=0.80; ζp=0.086/ωp=0.082 örnekleri [K2]) + eksik türetme adımları için dürüst "kaynaklarda yok".
+  - ac002: rerank 0.04'e düşen zayıf parçada **uydurmadı — dürüst red** (halüsinasyon kapısı).
+  - ac003: gain scheduling vs adaptive control karşılaştırmalı cevap (Ioannou s.22, rr=0.28).
+- Aynı kapı LightRAG tarafında da doğrulandı (bağlam dışı soruda "yok" — bkz. Bölüm 8).
+
+## 8. Motor yarışı v2 (Faz 2 / D7)
+
+- Kurulum: KOVAN native (21.574 chunk + reranker) vs LightRAG (shim `shim_server.py` üzerinden; 5 kitap: Cook/Slotine/Ogata/sense&avoid + intro-UAV; hedefli pencereler).
+- v1 koşusunun kusuru (LLM cache replay → yanıltıcı süre/cevap) tespit edilip **v2'de `enable_llm_cache=False`** ile düzeltildi.
+- v2 sonuç (`motor_yaris.py --limit 3` → `outputs\testler\motor_yarisi.md` + `motor_yarisi_cevaplari.md`): **iki motor da 3/3 doğru** — ama farklı yolla:
+  - KOVAN: sayfa-kanıtlı pasaj (crash-proof citation); sıcak **~9-10 sn**
+  - LightRAG: graf + topluluk sentezi (sayfa kanıtı yok); **21-31 sn**
+- **Karar (D7 güncel): hibrit yönlendirici** — KOVAN ana motor; rerank skoru ~0.15 eşiği altına düşerse LightRAG'e devretme; LightRAG ek olarak sentez/özet katmanı. Açık iş: yönlendiricinin üretim entegrasyonu + 6 sorunun tamamıyla tam yarış.
+
+## 9. Faz-B junction migrasyonu
+
+- `migrate_faz_b.py --apply`: `runtime\spaces` → `D:\kovan\spaces` ve `D:\kovan\shared\ingest` → repo `scripts\` (tek gerçek kaynak; `D:\kovan\shared\ingest_bak` yedeği saklı). `venv` ve `models` junction'ları önceden vardı.
+- **Bugünkü doğrulama (denetim, iki yönlü):**
+  - `runtime\spaces\aero-control\config.yaml` repo yolu üzerinden okundu (831 bayt) — `D:\kovan\...` kopyayla **byte-eşit**; `os.path.realpath` iki yolu da `D:\kovan\spaces\aero-control\config.yaml`'a çözer (junction gerçek işaretçi).
+  - `_all.npy` (88.4 MB) repo yolu üzerinden erişilebilir.
+  - `D:\kovan\shared\ingest\sistem_durumu.py` → `realpath` = `C:\...\runtime\scripts\sistem_durumu.py`; **sha256 eşit** (`8e3ce07e8b8eb3ae…`) → ingest junction gerçekten repo scripts'i gösteriyor.
+  - Windows kayıtları: dört yol da `LinkType=Junction`; hedefler yukarıdaki gibi (`Get-Item` kanıtı).
+
+## 10. Açılan/kapatılan hatalar (gece)
+
+| Hata | Çözüm | Kanıt |
+|---|---|---|
+| DRM/EBX'li 17 PDF Marker'da çıktı vermiyor (rc=1) | red olarak işaretle + hata logları; alternatif kaynak taraması sürüyor | `marker_err_*.txt` (17 dosya), `marker_run.csv` `cikti-yok rc=1` ×17 |
+| Çok-süreli paralel append jsonl satırlarını ortadan bölüyordu | `batch_extract.py` atomik satır eki: tek `WriteFile` (O_APPEND) | `scripts\batch_extract.py` L66-67; temiz jsonl'lerde bozuk satır 0 (bugünkü denetim) |
+| LightRAG embedding yanıtı listeydi, numpy bekleniyordu | `np.array([d["embedding"] ...], dtype=np.float32)` çevrimi | `scripts\lightrag_ingest.py` L22 |
+| LightRAG LLM cache'i yarış replay'i üretiyordu (v1 kusuru) | `enable_llm_cache=False` | `scripts\lightrag_ingest.py` L60 |
+| LightRAG sorgu imzası | `QueryParam(mode="hybrid")` üç çağrı noktasında | `lightrag_ingest.py` / `lightrag_feed.py` / `motor_yaris.py` |
+| pypdf `LimitReachedError` | pypdfium2 yedeği | `marker_runner.extract_pages`, `PATHS.md` ders listesi |
+| HF cache symlink'leri taşımada kırılıyor | model snapshot klasöründen doğrudan yükleme | `PATHS.md` |
+| Windows konsol cp1254 Türkçe bozulması | ASCII print + `PYTHONIOENCODING=utf-8` | `PATHS.md`, tüm koşucular |
+| archive.org item adlarında boşluk 404 üretiyordu | `fetch()` içinde `%20` çevrimi | `pdf_bul_ve_indir.py`, `PATHS.md` |
+
+## 11. Bu sabahki katman tutarlılık denetimi (özet tablo)
+
+| # | Denetim | Yöntem | Sonuç |
+|---|---|---|---|
+| 1 | md ↔ vektör indeks | `_all.meta.jsonl` kitap-grubu + per-book `.meta.jsonl` + `cleaned\` listesi | **TAM UYUM**: 44/44 kitap indeksli, indeks dışı 0 kitap, per-book=_all 0 fark, bozuk satır 0 |
+| 2 | md ↔ graf | `graph_entities_clean.jsonl` `file` alanı | **KISMİ**: 14/44 kitap, 29.037 satır; **30 kitap grafsız** (liste Bölüm 5) |
+| 3 | Eval sağlığı | `yaml.safe_load` (`eval\questions.yaml`) | **OK**: 6/6 soru (ac001-003, xtra1-3) `id`/`soru`/`kaynak_eser` dolu |
+| 4 | Junction | realpath + byte/sha256 karşılaştırma | **OK**: her iki junction iki yönlü doğrulandı |
+| 5 | `sistem_durumu.py` | koşu (14:05) | çıktı → `outputs\raporlar\sistem_durumu.md`; sayım nüansları aşağıda |
+
+İzlemeye değer küçük tutarsızlıklar (hepsi kayıt amaçlı, acil değil):
+1. `sistem_durumu.py` "ok: 5" sayacı kolon kayması nedeniyle yalnız marker-ok'u sayıyor → gerçek ok 68/86 (Bölüm 3).
+2. `sistem_durumu.py` "reddedilen/aday-yok: 0" — pdf_durum.csv resume üzerine yazdığından red geçmişi CSV'de yok; red kanıtı `rejected\` + `korpus_denetim.md`'de.
+3. Red muhasebesi: README **26** der; `rejected\` klasörü **25** PDF; `korpus_denetim.md` **25** der → 1'lik fark açıklanmalı.
+4. Provenance kopması: `optimal-control-theory-an-introduction` md+290 chunk canlı, kaynak PDF `rejected\`'de, raw'da yok (Bölüm 4).
+5. Graf kapsamı 14/44 (Bölüm 5) — en büyük yapısal boşluk.
+6. 30 kanonik-dışı graf tip varyantı satırı (Bölüm 5).
+7. `aerodynamics-for-naval-aviators` 26 chunk ile indeksde neredeyse yok (Bölüm 4).
+
+## 11b. Provenance onarımı (2026-12-18 öğleden sonra)
+
+Denetimde bulunan kopukluk: `optimal-control-theory-an-introduction` md (682 KB) + 290 chunk canlıydı ama kaynak PDF `rejected\`'deydi. İncelemede **gerçek kimlik** tespit edildi: **Frank L. Lewis — "Optimal Estimation with an Introduction to Stochastic Control Theory" (Wiley, 1986)** — meşru, değerli bir klasik; yalnız yanlış isimle etiketlenmişti.
+
+Onarım adımları (kanıt):
+1. PDF `rejected\` → `sources\raw\optimal-estimation-frank-lewis.pdf` (372 sayfa, pdfium açılış ✓)
+2. `cleaned\optimal-estimation-frank-lewis\` yeniden adlandırma ✓
+3. Eski isimli per-book npy/meta silindi → `build_vector_index.py` yeniden gömdü
+4. Graf jsonl'lerde eski isim yoktu (kitap grafsızdı) — değişiklik gerekmedi
+5. `korpus_zemin.py` CSV'yi diskten yeniden kurdu → kabul **44 PDF**
+
+Red muhasebesi düzeltmesi: README'deki "26" hatalıydı → **42 reddedilen (17 DRM + 25 yanlış/kapalı)**; `rejected\` klasör sayımı (kok 25 + drm 17) ile uyumlu.
+
+## 12. Kalan işler (önerilen sıra)
+
+1. **Graf boşluğunu kapat:** kalan 30 kitap için `batch_extract.py` (LLM kanalı 15-paralel hazır; graf ~3-4 kata büyür).
+2. **Provenance kararı:** optimal-control-theory-an-introduction — PDF raw'a geri al ya da md+chunk temizle.
+3. **26/25 red muhasebesi** ve pdf_durum.csv'nin red geçmişini koruması.
+4. **Hibrit yönlendirici** üretim entegrasyonu (rerank-eşikli LightRAG fallback) + **tam 6-soruluk eval** koşusu.
+5. 100/100 eser taraması kalan boşluklar (`--archive` turu) — 17 DRM'li kitap dahil.
+6. `graf_norm` 2. tur (30 varyant tip satırı).
+7. (kod işi) `sistem_durumu.py` sayıcı düzeltmesi: marker/native ayrımı + red sayımı.
+8. (kalite) aerodynamics-for-naval-aviators için OCR yeniden işleme.
+
+## 13. Dosya referansları
+
+- Plan/karar: `knowledge_space\knowledge_space_plan.md` · Yol eşleme: `runtime\PATHS.md` (Faz-B **UYGULANDI** notu eklendi) · Repo kökü: `runtime\README.md` (haritaya ingest junction satırı eklendi)
+- Korpus: `sources\raw\` (43 PDF), `sources\raw\rejected\` (25 PDF), `outputs\logs\pdf_durum.csv`, `outputs\raporlar\korpus_denetim.md`, `outputs\raporlar\pdf_toplama_raporu.md`
+- Dönüşüm: `cleaned\` (44 md), `outputs\logs\marker_run.csv`, `outputs\logs\marker_err_*.txt`
+- Vektör: `index\vector\_all.{npy,meta.jsonl}` + 44× (kitap.meta.jsonl, kitap.npy); koşucu `runtime\scripts\build_vector_index.py`
+- Graf: `outputs\logs\graph_{entities,edges}{,_clean}.jsonl`; koşucular `batch_extract.py`, `graf_norm.py`
+- LLM: `runtime\docs\api_kesif.md`, `runtime\docs\hiz_kalibrasyon.md`, `runtime\scripts\kovan_llm.py`
+- Cevap/yarış: `outputs\testler\cevap_raporu.md`, `outputs\testler\motor_yarisi.md`, `outputs\testler\motor_yarisi_cevaplari.md`, `outputs\testler\retrieval_full.md`, `runtime\docs\motor_yarisi_analiz.md`
+- Durum: `outputs\raporlar\sistem_durumu.md` (bu raporun 14:05 koşusu) · Bu rapor: `runtime\docs\gece_raporu.md`

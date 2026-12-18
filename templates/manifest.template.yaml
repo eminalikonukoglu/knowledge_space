@@ -1,0 +1,19 @@
+# Manifest Şablonu — spaces/<slug>/sources/manifest.yaml
+# Her eser için bir kayıt. güven: 1-5 (5 = doğrudan uzman eser, 1 = ikincil kaynak)
+
+- file: "kitap1.pdf"
+  title: "Eser Adı"
+  author: "Yazar"
+  year: 1950
+  type: book            # book | article | lecture_notes | web | transcript
+  language: tr
+  trust: 5
+  notes: "Alanın temel referansı; baskı: ..."
+- file: "makale1.pdf"
+  title: "Makale Adı"
+  author: "Yazar(lar)"
+  year: 2020
+  type: article
+  language: tr
+  trust: 3
+  notes: ""

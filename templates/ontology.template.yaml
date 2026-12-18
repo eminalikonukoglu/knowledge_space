@@ -1,0 +1,35 @@
+# Ontoloji Şablonu — spaces/<slug>/ontology.yaml
+# Amaç: graf çıkarımını alan sözlüğüyle kısıtlamak (gürültüye panzehir).
+# İlk versiyon 3-5 varlık + 3-5 ilişki ile başla; eval sonuçlarına göre büyüt.
+
+entities:
+  - name: KAVRAM
+    description: "Alanın temel kavramları (ör. terim, doktrin, olgu)"
+  - name: OLGU
+    description: "Tarih, olay, ölçüm gibi somut gerçekler"
+  - name: KIŞI_YA_DA_KAYNAK
+    description: "Yazar, bilim insanı, kurum"
+  - name: YONTEM
+    description: "Uygulanan prosedür, teknik, süreç"
+
+relations:
+  - name: TANIMLAR
+    from: KAVRAM
+    to: KAVRAM
+    description: "bir kavram diğerini tanımlar/çerçeveler"
+  - name: NEDEN_OLUR
+    from: OLGU
+    to: OLGU
+    description: "nedensellik"
+  - name: ISPATLAR
+    from: KIŞI_YA_DA_KAYNAK
+    to: OLGU
+    description: "kaynak, olguyu belgeler"
+  - name: KULLANIR
+    from: YONTEM
+    to: KAVRAM
+    description: "yöntem kavrama dayanır"
+
+notes: |
+  Çıkarım promptu bu şemayla beslenir; şema dışı varlık ancak
+  tekrar eden ve merkezi olgularda kabul edilir (yüksek frekans filtresi).

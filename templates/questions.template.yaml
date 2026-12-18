@@ -1,0 +1,15 @@
+# Altın Soru Seti Şablonu — spaces/<slug>/eval/questions.yaml
+# 30-50 soru hedeflenir; her soru insan doğrulamalı. tip: detay|tematik|iliski
+
+- id: q001
+  tip: detay
+  soru: "X kavramı hangi bölümde, hangi tanımla verilir?"
+  beklenen_kisa: "..."
+  kaynak_eser: "kitap1.pdf"
+  kaynak_yer: "bölüm 3, s. 57"
+- id: q002
+  tip: tematik
+  soru: "Y'nin ana nedenleri nelerdir?"
+  beklenen_kisa: "..."
+  kaynak_eser: "kitap1.pdf; kitap2.pdf"
+  kaynak_yer: "birden fazla topluluk özeti"

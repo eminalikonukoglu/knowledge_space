@@ -1,0 +1,27 @@
+# KOVAN petek konfigürasyon şablonu — spaces/<slug>/config.yaml olarak kopyala
+slug: konu-slug
+title: "Konu Başlığı"
+engine: graphrag            # graphrag | lightrag  (kalıcı motor Faz 2 yarışından sonra)
+llm:
+  provider: openai-compatible
+  base_url_env: GENEL_API_BASE
+  key_env: GENEL_API_KEY
+  model_env: KOVAN_MODEL
+embedding:
+  backend: sentence-transformers
+  model: BAAI/bge-m3        # yerel
+reranker:
+  enabled: true
+  model: BAAI/bge-reranker-v2-m3
+  top_k_after: 3
+chunking:
+  size: 1200
+  overlap: 200
+query:
+  context_budget_tokens: 4000   # hedef; sert üst sınır 8000
+  hard_cap_tokens: 8000
+  cache: true
+citation_required: true
+concurrency:                 # indeksleme koşucusu (kalibrasyondan güncellenir)
+  max_requests: 15
+  jitter_s: 0.5
