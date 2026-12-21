@@ -7,10 +7,14 @@ LightRAG / GraphRAG gibi OpenAI-protokollü motorları KOVAN yığına bağlar:
 Kullanim:  py shim_server.py [--port 8787]
 Motorlar:  OPENAI_API_BASE=http://127.0.0.1:8787/v1  (api key dummy)
 """
-import argparse, base64, json, threading
+import argparse, base64, json, sys, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kovan_paths as kp
 
 _shim_lock = threading.Lock()
 _llm = None
@@ -28,8 +32,8 @@ def get_emb():
     global _emb_model
     if _emb_model is None:
         from sentence_transformers import SentenceTransformer
-        snap = "D:/kovan/models/hf/hub/models--BAAI--bge-m3/snapshots/5617a9f61b028005a4858fdac845db406aefb181"
-        _emb_model = SentenceTransformer(snap, device="cuda")
+        snap = str(kp.embedding_model_dir())
+        _emb_model = SentenceTransformer(snap, device=kp.device())
         _emb_model.max_seq_length = 1024
     return _emb_model
 

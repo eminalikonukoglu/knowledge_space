@@ -4,10 +4,13 @@
    rejected/drm/'e tasinir.
 2) pdf_durum.csv DISKTEN yeniden insa edilir (hayalet kayitlar dusulur).
 """
-import csv, shutil
+import csv, shutil, sys
 from pathlib import Path
 
-R = Path("D:/kovan/spaces/aero-control")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kovan_paths as kp
+
+R = kp.space_root()
 RAW, REJ = R / "sources/raw", R / "sources/raw/rejected" / "drm"
 CSV = R / "outputs/logs/pdf_durum.csv"
 

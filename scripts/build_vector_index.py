@@ -5,17 +5,20 @@ cleaned/ altındaki DOGRULANMIS kitapların tamamını:
 Kitap-basina resume: npy varsa o kitap atlanir.
 Sonunda altin sorular butun indekse karsi kosulur -> outputs/testler/retrieval_full.md
 """
-import json, re, time
+import json, re, sys, time
 from pathlib import Path
 
 import numpy as np
 import yaml
 
-ROOT = Path("D:/kovan/spaces/aero-control")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kovan_paths as kp
+
+ROOT = kp.space_root()
 CLEAN = ROOT / "cleaned"
 IDXD = ROOT / "index" / "vector"
 RAPOR = ROOT / "outputs" / "testler" / "retrieval_full.md"
-MODELDIR = Path("D:/kovan/models/hf/hub/models--BAAI--bge-m3/snapshots/5617a9f61b028005a4858fdac845db406aefb181")
+MODELDIR = kp.resolve_model_dir(kp.MODEL_EMB_REPO, default=None)
 MAX_CHARS = 2400
 
 def chunk_book(md: Path):
@@ -59,9 +62,10 @@ def main():
     IDXD.mkdir(parents=True, exist_ok=True)
     from sentence_transformers import SentenceTransformer
     t0 = time.time()
-    model = SentenceTransformer(str(MODELDIR), device="cuda")
+    model_dir = str(MODELDIR or kp.embedding_model_dir())
+    model = SentenceTransformer(model_dir, device=kp.device())
     model.max_seq_length = 512
-    print(f"model yuklendi {time.time()-t0:.0f} sn (seq=512)", flush=True)
+    print(f"model yuklendi {time.time()-t0:.0f} sn (seq=512, cihaz={kp.device()})", flush=True)
 
     books = sorted(d for d in CLEAN.iterdir() if d.is_dir())
     all_meta, all_emb = [], []

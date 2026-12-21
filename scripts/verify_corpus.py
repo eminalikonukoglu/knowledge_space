@@ -4,12 +4,15 @@
 2. Her PDF'in ilk 2 sayfa metnini çeker → beklenen başlık/yazar ile benzerlik
 3. Yanlış eşleşenleri sources/raw/rejected/ altına taşır, raporu yazar
 """
-import hashlib, re, shutil, unicodedata
+import hashlib, re, shutil, sys, unicodedata
 from pathlib import Path
 
 import yaml
 
-ROOT = Path("D:/kovan/spaces/aero-control/sources")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kovan_paths as kp
+
+ROOT = kp.space_root() / "sources"
 RAW = ROOT / "raw"
 REJ = RAW / "rejected"
 LISTE = ROOT / "kitap_listesi.csv"

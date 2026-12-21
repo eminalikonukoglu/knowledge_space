@@ -12,12 +12,15 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-ROOT = Path("D:/kovan/spaces/aero-control")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kovan_paths as kp
+
+ROOT = kp.space_root()
 CLEAN = ROOT / "cleaned"
 OUTD = ROOT / "outputs" / "testler"
 IDXD = OUTD / "index_smoke"
 RAPOR = OUTD / "retrieval_smoke.md"
-MODELDIR = Path("D:/kovan/models/hf/hub/models--BAAI--bge-m3/snapshots/5617a9f61b028005a4858fdac845db406aefb181")
+MODELDIR = kp.resolve_model_dir(kp.MODEL_EMB_REPO, default=None)
 
 PREFER = ["flight-dynamics-principles", "modern-control-engineering",
           "robust-adaptive-control", "introduction-to-uav-systems", "sense-and-avoid-in-uas"]
@@ -73,7 +76,7 @@ def main():
         print("index cache kullaniliyor")
     else:
         from sentence_transformers import SentenceTransformer
-        model = SentenceTransformer(str(MODELDIR), device="cuda")
+        model = SentenceTransformer(str(MODELDIR or kp.embedding_model_dir()), device=kp.device())
         texts = [f"{b} | {t}" for b, _, _, t in chunks]
         E = model.encode(texts, batch_size=32, normalize_embeddings=True,
                          show_progress_bar=False).astype(np.float32)
@@ -92,13 +95,13 @@ def main():
                 ("xtra2", "PID kontroloru uçan araçta neden yeterli olur ya da olmaz?")]
 
     from sentence_transformers import SentenceTransformer
-    model = SentenceTransformer(str(MODELDIR), device="cuda")
+    model = SentenceTransformer(str(MODELDIR or kp.embedding_model_dir()), device=kp.device())
     Q = model.encode([q for _, q in queries], batch_size=8,
                      normalize_embeddings=True, show_progress_bar=False).astype(np.float32)
     S = Q @ E.T  # kosinus (normalizeli)
 
     lines = ["# Retrieval Duman Testi (API'siz)", "",
-             f"Kitap: {len(books)} | Chunk: {len(chunks)} | Model: bge-m3 (1024d, GPU)", ""]
+             f"Kitap: {len(books)} | Chunk: {len(chunks)} | Model: bge-m3 (1024d, {kp.device()})", ""]
     for (qid, q), row in zip(queries, S):
         top = np.argsort(-row)[:3]
         lines += [f"## [{qid}] {q}", ""]

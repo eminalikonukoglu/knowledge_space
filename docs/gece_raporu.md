@@ -178,3 +178,33 @@ Red muhasebesi düzeltmesi: README'deki "26" hatalıydı → **42 reddedilen (17
 - **Kimlik düzeltmeleri (D21):** DRM'e dönen 4 kitap incelendi → Padfield "Helicopter Flight Dynamics" 2. baskı (680 s) açılabilir kopya bulundu ve `sources/raw`'a kondu (43 PDF / 24.177 s). Diğer 3 md'nin içeriği kitap listesindeki başlıklarla uyuşmuyordu; içerik doğrulamasıyla doğru slug'larına taşındı: `helicopter-theory`=Spivak *Category Theory for the Sciences* → `category-theory-for-the-sciences`; `linear-systems`=Rugh *Linear System Theory* 2.b → `linear-system-theory-rugh`; `sense-and-avoid-in-uas`=JAPCC *Countering UAS* raporu → `countering-unmanned-aircraft-systems`. cleaned+indeks+graf+kartlar güncellendi; md↔indeks↔graf 46/46 uyum ✓. Beklenen 3 başlık (Helicopter Theory, Kailath Linear Systems, Angelov Sense and Avoid) için açılabilir kopya bulunamadı (archive.org kopyaları DRM'li).
 - **Ertelenenler (D17, D19, D20):** GraphRAG yarışı, Kaldıraç 2/4 (öngörülü cevap, streaming+prefix cache), LightRAG külliyat genişletme — karar günlüğü `knowledge_space_plan.md`.
 - **Yeni/değişen betikler:** `build_fact_cards.py` (yeni), `ask_kovan.py` (cards + persona), `hybrid_ask.py` (retry + dinamik eval sayacı), `lightrag_ingest.py` (timeout), `graf_norm.py` (önek kanonikleştirme).
+
+
+---
+
+# 15. 2026-12-21 (öğleden sonra) — Sistem denetimi + 3 iş paketi (P1-P3)
+
+**Denetim:** `runtime/docs/sistem_denetimi_2026-12-21.md` — vizyon uyum karnesi, canlı stres testi (5 sınır sorusu: alan dışı ret doğru; etiket RED yerine fallback — imza listesi eksik), veri denetimi (1.264 sayfasız chunk/4 kitap · 14.679 yetim varlık · 5.053 kartsız varlık · 12 kopya chunk · kartlarda sayfa yok · space 2.8 GB).
+
+**P1 — Taşınabilirlik + kurulum (tamamlandı)**
+- `scripts/kovan_paths.py`: tek yol sözleşmesi (`KOVAN_HOME`, `KOVAN_SPACES_DIR`, `KOVAN_SPACE`, `KOVAN_MODELS_DIR`/`HF_HOME`; model snapshot'ları glob ile, hash sabit değil; `device()` otomatik cuda→cpu).
+- 23 mevcut script refactor edildi: gömülü `D:/kovan` yolu 0; `ask_kovan` CPU'da da çalışır (`KOVAN_DEVICE=cpu` smoke: aynı top hit).
+- `scripts/kur_kovan.py` (`--check/--env/--models/--all`): gerçek makinede **17 PASS / 2 WARN / 0 FAIL** (WARN: opsiyonel fastapi/uvicorn).
+- Düzeltmeler: `marker_runner.done()` md>0 bayt (küçük doküman artık yeniden işlenmez; `--redo` gerçekten yeniden işler); `batch_extract` atomik state + bozuk JSON toleransı; `migrate_faz_b` junction tespiti düzeltildi.
+- `tests/test_portability.py` (15) + `tests/test_fixes.py` (14).
+
+**P2 — Öğütücü (tamamlandı)**
+- `scripts/kovan_grind.py` (stdlib+subprocess): `intake → verify → convert → vector → graph → norm → cards → pack → status`.
+  - intake: sha256 dedupe (`_kopyalar`), ad çakışması `_2`, 0-byte/%PDF değil → `sources/raw/rejected/on_kontrol`, PDF dışı → `inbox/_desteklenmeyen`.
+  - kilit `outputs/logs/grind.lock` (canlı pid → rc 2, bayat kilit ezilir), `--watch/--once/--status/--stages/--skip-{vector,graph,cards}`, aşama timeout 3 saat + hata izolasyonu, atomik `grind_status.json`/`grind_state.json`, 5 MB log rotasyonu, kart kapısı (yeni kitap yoksa kartları yeniden üretmez).
+- `tests/test_grinder.py` (23) + `docs/grinder.md`.
+
+**P3 — Space paketi + agent gezgini (tamamlandı)**
+- `scripts/space_pack.py` (stdlib, deterministik, 6.5 sn): `manifest.json` (10 KB), `SPACE_GUIDE.md`, `README.md`, `index/space_map.json` (24 KB), `index/toc.jsonl` (1.462 başlık), `index/entity_index.tsv` (85.823 varlık).
+- `scripts/space_explore.py` (stdlib, GPU'suz): `overview/books/toc/search/card/entity/read/stats`; varsayılan ~1200 token bütçesi, `--max-tokens` kesin. Gerçek space'te: `search "phugoid mode"` 0.63 sn / 390 eşleşme; `card "Phugoid"` 81 kart; `entity "Phugoid"` 88 varlık + 20 ilişki; `read flight-dynamics-principles 174` doğru sayfa.
+- Taşıma kanıtı: 167 MB light kopya (sources/ ve .npy hariç) temp'te aynı sonuçları verdi; manifest silinince `overview/books` anlık hesaplıyor.
+- `templates/SPACE_GUIDE.template.md` + `docs/space_paketi.md` (şemalar, taşıma, sayfa referansı önerisi §6: kenar kanıtının ilk 6 kelimesi md'de %84 bulunuyor).
+
+**Test:** `python -m unittest discover -s tests -v` → 52 test (P1 29 + P2 23), tamamı geçti.
+
+**Açık kalanlar (P4):** hybrid RED imza listesi genişletme · 1.264 sayfasız chunk için sayfa işareti onarımı · kart/kanıt sayfa referansı (lazy eşleme önerisi) · 14.679 yetim varlık + 5.053 kartsız varlık · 12 kopya chunk · ölçek uyarısı (1.000 dokümanda brute-force `_all.npy` → ANN/LanceDB; `cards.npy` float16) · LightRAG 7/46 · eval 10→30-50 · `kaynak_yer` insan doğrulaması.

@@ -1,0 +1,120 @@
+# KOVAN Sistem Denetimi ve Boşluk Raporu — 2026-12-21
+
+**Hedef vizyon:** "Hangi bilgisayara kurarsam kurayım, bir öğütücü gibi saatlerce aralıksız çalışıp binlerce dokümanı en küçük detayına kadar ayrıştıran; bunları çok boyutlu işlenmiş verilere (vektör + graf + kart) çeviren; tek bir **space** klasöründe biriken; o space birine verildiğinde onun agent'ının context'ini doldurmadan içinde rahatça gezinebildiği bir sistem."
+
+**Değerlendirme yöntemi:** kod taraması + canlı problar (stres testi, veri denetimi, portabilite grep'i) — 2026-12-21.
+
+---
+
+## 1. Vizyon uyum karnesi (özet)
+
+| Boyut | Puan | Durum |
+|-------|------|-------|
+| Çok boyutlu işleme (vektör + graf + kart) | 🟢 **İyi** | 22.477 chunk × 1024 + 88.000 varlık / 65.873 ilişki + 82.947 kart; 46/46 kitap |
+| Cevap kalitesi | 🟢 **İyi** | 10/10 atıflı kabul; alan dışı soruda dürüst ret |
+| **Öğütücü / kesintisiz toplu işleme** | 🔴 **Zayıf** | Tek orkestratör yok, inbox/watch yok, sadece PDF, küçük dosyada sonsuz döngü riski |
+| **Taşınabilirlik / kurulum** | 🔴 **Zayıf** | 23 script'te hardcoded `D:/kovan`; `device="cuda"` sabit; kurulum betiği yok |
+| **Space'in agent tarafından gezilebilmesi** | 🟠 **Eksik** | Manifest/TOC/AGENT_GUIDE yok; GPU'suz arama aracı yok; kartlarda sayfa referansı yok |
+| Test / CI | 🔴 **Yok** | `tests/` yok; otomatik doğrulama yok |
+
+**Hüküm:** Veri katmanı ve cevap hattı vizyonun kalbini oluşturuyor ve kanıtlı çalışıyor; ancak "her bilgisayara kurulan, saatlerce öğüten, devredilebilir space" üçlüsü bugünkü haliyle **karşılanmıyor**. Aşağıdaki 3 iş paketi kapatılınca karşılanır.
+
+---
+
+## 2. Canlı test bulguları (kanıtlar)
+
+### 2.1 Stres testi — hibrit cevap hattı (5 sınır sorusu, 2026-12-21)
+
+| Test | Soru | Motor | rr | Süre | Sonuç |
+|------|------|-------|----|------|-------|
+| alan dışı | "Fransız İhtilali'nin nedenleri nelerdir?" | LightRAG-fallback | 0.0003 | 299.7 sn* | ✅ doğru ret metni ("bilgi bulunmamaktadır") — ⚠️ ama etiket **RED değil** |
+| diakritiksiz TR | "phugoid modu nedir" | KOVAN-native | 0.87 | 33.0 sn | ✅ doğru |
+| İngilizce | "What is the phugoid mode?" | KOVAN-native | 0.96 | 13.3 sn | ✅ doğru |
+| tek kelime | "trim" | KOVAN-native | 0.74 | 23.3 sn | ✅ doğru |
+| alakasız kısa | "hava nasıl?" | LightRAG-fallback | 0.0056 | 14.0 sn | ✅ doğru ret ("yanıtlayamıyorum") — ⚠️ etiket **RED değil** |
+
+\* ilk soru = soğuk başlangıç (model yükleme ~4.5 dk).
+
+**Bulgular:**
+- Çok dilli ve diakritiksiz sorgular sağlam; eşik (0.15) temiz ayrım yapıyor (anlamlı 0.74–0.96 vs alan dışı ≤0.006).
+- **Kusur (orta):** `LR_RED_IMZALAR` listesi ("do not have enough information", "veremem", "veremiyorum") LightRAG'in gerçek ret cümlelerini kaçırıyor ("bilgi bulunmamaktadır", "yanıtlayamıyorum") → cevap doğru ama etiket "RED" yerine "LightRAG-fallback" oluyor. Halüsinasyon kapısı raporlaması yanıltıcı.
+
+### 2.2 Veri katmanı denetimi
+
+| Ölçüm | Değer | Not |
+|-------|-------|-----|
+| Vektör chunk | 22.477 · ort 498 kar · max 500 kar | min 1 kar (1 bozuk/boş chunk) · 12 birebir kopya |
+| Sayfasız chunk (p0=0) | **1.264 chunk / 4 kitap** | helicopter-performance 587 · introduction-to-uav-systems 361 · optimal-estimation-frank-lewis 290 · aerodynamics-for-naval-aviators 26 → sayfa atfı yapılamıyor |
+| Chunk şeması | `{book, p0, p1, text}` | başlık/bölüm alanı yok; 12 kopya |
+| Graf | 88.000 varlık · 65.873 ilişki | kanıtsız ilişki 9 (%0) · açıklamasız varlık 2 · **yetim (0 ilişki) varlık 14.679** |
+| Kartlar | 82.947 (ort 361 kar) | **sayfa referansı yok** (yalnız kitap adı); 5.053 varlığın kartı yok (yetim + kısa açıklama) |
+| Space boyut | **2.803 MB** | sources 1.816 · index 839 (cards.npy 340 MB float32) · outputs 94 · cleaned 54 |
+| cleaned yapısı | 46 md | başlık (`#`) seyrek: ilk 5 kitapta 36 başlık → TOC zayıf |
+| Space üst dosyalar | README, config, ontology, persona | **manifest yok** · stats yok · AGENT_GUIDE yok · README "manifest.yaml'ı doldur" diyor (dosya yok) |
+
+### 2.3 Taşınabilirlik taraması (statik)
+
+- **23/26 script** içinde `D:/kovan` veya `aero-control` gömülü (spaces, modeller, venv exe). Yalnız 5 script env kullanıyor.
+- Modeller: `models--BAAI--bge-m3/snapshots/5617a9f...` snapshot hash'i sabit (HF cache düzeni değişirse kırılır).
+- `ask_kovan.py`: `device="cuda"` sabit → **GPU'suz makinede çalışmaz** (CPU fallback yok).
+- `requirements.txt`: tüm venv dökümü (200+ paket; graphrag, anthropic, azure, openai... alakasız); torch `2.7.1+cu126` yalnız yorum satırında özel index notuyla.
+- Kurulum betiği yok (venv, torch, model indirme, `.env`, ilk test).
+- `.env` runtime içinde değil `D:\kovan\.env`'de; `yeni_petek.py` varsayılanı `D:/kovan/spaces`.
+- `marker_runner.done()`: md **>5000 byte** şartı → kısa makale/notlar her koşuda baştan işlenir (sonsuz yeniden işleme riski).
+- `batch_extract.state_save`: `write_text` (atomik değil); `state_load` bozuk JSON'da toleranssız.
+
+---
+
+## 3. Boşluk listesi (öncelik sırasıyla)
+
+### P1 — Taşınabilirlik + kurulum (Agent 1)
+1. Tüm script'lerde hardcoded yol → tek `kovan_paths.py` (env: `KOVAN_SPACE`, `KOVAN_SPACES_DIR`, `KOVAN_HOME`, `HF_HOME`; varsayılan `__file__` göreli).
+2. Model yolu çözümü: HF cache snapshot glob'u / `KOVAN_MODEL_DIR`; cihaz seçimi `cuda→cpu` otomatik.
+3. `kur_kovan.py` (kurulum/doğrulama): python sürümü, paketler, klasörler, `.env`, model indirme, `--check` self-test.
+4. `marker_runner.done()` eşiği (md>5000 → md>0/state) düzeltmesi; `state_save` atomik + `state_load` toleranslı.
+5. `tests/` ilk test seti (portabilite + import + path çözümü) ve README güncelleme.
+
+### P2 — Öğütücü: kesintisiz toplu işleme (Agent 2)
+1. **`kovan_grind.py`** tek orkestratör: inbox → intake (sha256 dedupe) → açılabilirlik → PDF→MD → vektör (artımlı) → graf (resume'lı) → norm → kartlar → manifest tazeleme; `--watch` sonsuz döngü, `--once`, `--status`, `--skip-*`.
+2. Kilit (single-instance) + koşu durumu/heartbeat + atomik checkpoint + kalıcı log + hata izolasyonu (bozuk dosya koşuyu öldürmez).
+3. **Çoklu format**: en az `.pdf` + `.txt`/`.md` (düz metin dönüşümü); docx/epub için marker/markitdown köprüsü (varsa).
+4. Testler: sentetik mini-space; bozuk/0-byte PDF → rejected; tuhaf dosya adı (boşluk, Türkçe karakter); yeniden başlatma (resume); eşzamanlı ikinci koşu → kilit reddi.
+5. `docs/grinder.md`.
+
+### P3 — Space paketi + agent gezgini (Agent 3)
+1. **`space_pack.py`**: space'e `SPACE_GUIDE.md` (agent giriş rehberi), `manifest.json` (sürüm, tarih, istatistik: kitap/sayfa/chunk/varlık/kart), `index/space_map.json` (kitap listesi + TOC + üst varlıklar), `index/toc.jsonl` (kitap–sayfa–başlık), `index/entity_index.tsv` (ad–tip–derece–kitaplar–özet).
+2. **`space_explore.py`** — **GPU'suz, torch'suz, sadece stdlib** gezinme CLI'ı: `overview`, `books`, `toc <kitap>`, `search "q"` (lexical/BM25), `card <ad>`, `entity <ad>`, `read <kitap> <sayfa>`, her çıktıda token tahmini + `--max-tokens` bütçe kırpması.
+3. Kart/varlık kanıtına **sayfa referansı** eklenebilir mi araştır (kart metnine sayfa eklemek kart yeniden gömme gerektirir → öneri raporla).
+4. Şablonlar (`SPACE_GUIDE.template.md`) + `docs/space_paketi.md` + gerçek space üzerinde ve **kopya space'te** (taşıma kanıtı) doğrulama.
+
+### P4 — Küçükler (bu turda kapsam dışı; raporlandı)
+- Hybrid RED imza listesi genişletme ("bilgi bulunmamaktadır", "yanıtlayamıyorum", "bulunmuyor"...).
+- 1.264 sayfasız chunk (4 kitap) için marker sayfa işareti onarımı.
+- 12 kopya chunk; 14.679 yetim varlık; 5.053 kartsız varlık.
+- Ölçek uyarısı: 1.000 doküman ≈ 500k chunk → `_all.npy` brute-force + tam bellek yükleme sınırına gelir (ANN/LanceDB gerekir); `cards.npy` float16 yarısı.
+- LightRAG 7/46 · eval 10→30-50 soru · insan doğrulaması (`kaynak_yer`) · sürüm etiketi.
+- Transfer paketi: space 2.8 GB (sources 1.8 GB) → zip/light paket (sources hariç) seçeneği.
+
+---
+
+## 4. Sonuç
+
+Veri katmanı (vektör + graf + 82.947 kart) ve hibrit cevap hattı **vizyonun çekirdeğini taşıyor**; bugünkü sistem bir "uzman kütüphanesi" olarak **uygun**, ama "her makinede kurulan öğütücü + devredilebilir agent-space" olarak **henüz değil**. P1+P2+P3 kapatıldığında:
+- `python kur_kovan.py` → her makinede kurulum (GPU varsa hızlandırılmış, yoksa CPU).
+- `python kovan_grind.py --space <space> --inbox <klasör> --watch` → kesintisiz öğütme.
+- `python space_explore.py <space> overview|search|toc|card|entity|read` → GPU'suz agent gezintisi.
+
+
+---
+
+## 5. Uygulama durumu (2026-12-21, aynı gün — 3 agent)
+
+| Paket | Durum | Kanıt |
+|---|---|---|
+| **P1** Taşınabilirlik + kurulum | ✅ Tamamlandı | `kovan_paths.py` + 23 script refactor (gömülü `D:/kovan` 0) · `kur_kovan.py --check`: 17 PASS / 2 WARN / 0 FAIL · CPU smoke ✓ · GPU smoke ✓ · `tests/test_portability.py` (15) + `tests/test_fixes.py` (14) |
+| **P2** Öğütücü | ✅ Tamamlandı | `kovan_grind.py` (intake→verify→convert→vector→graph→norm→cards→pack→status; kilit, `--watch`, `--stages`, hata izolasyonu, kart kapısı) · `tests/test_grinder.py` (23) · `docs/grinder.md` · gerçek space `--status`: raw_pdf=43, cleaned=46, chunks=22.477, entities=88.000, cards=82.947 |
+| **P3** Space paketi + gezgin | ✅ Tamamlandı | `space_pack.py` → `manifest.json`, `SPACE_GUIDE.md`, `index/space_map.json`, `index/toc.jsonl` (1.462), `index/entity_index.tsv` (85.823) · `space_explore.py` 8 komut · light kopya ile taşıma kanıtı · `docs/space_paketi.md` |
+| **P4** Küçükler | ⏳ Açık | RED imza listesi, sayfasız chunk onarımı, sayfa referanslı kanıt eşlemesi, yetim/kartsız varlıklar, ölçek (ANN) notu |
+
+**Toplam test:** `python -m unittest discover -s tests -v` → 52 test OK (torch gerektirmez).
+**Vizyon karnesi güncel:** "her makineye kurulum" 🟢, "kesintisiz öğütücü" 🟡→🟢 (PDF kapsamı; çoklu format P4), "agent space gezgini" 🟢 (GPU'suz, token bütçeli).

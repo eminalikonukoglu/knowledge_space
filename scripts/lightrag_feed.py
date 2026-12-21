@@ -9,8 +9,10 @@ Kullanim: py lightrag_feed.py --book flight-dynamics-principles --keywords "phug
 import argparse, asyncio, sys
 from pathlib import Path
 
-ROOT = Path("D:/kovan/spaces/aero-control")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kovan_paths as kp
+
+ROOT = kp.space_root()
 
 def window(text, keywords, before=15000, after=280000, total_cap=330000):
     spans = []

@@ -2,14 +2,17 @@
 
 LLM: KovanLLM (ivmeX harness) · Embedding: shim /v1/embeddings (bge-m3 1024)
 """
-import argparse, asyncio, json, os, urllib.request
+import argparse, asyncio, json, os, sys, urllib.request
 from pathlib import Path
 
 import numpy as np
 
-ROOT = Path("D:/kovan/spaces/aero-control")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kovan_paths as kp
+
+ROOT = kp.space_root()
 WORK = ROOT / "index" / "lightrag"
-SHIM = "http://127.0.0.1:8787"
+SHIM = os.environ.get("KOVAN_SHIM_URL", "http://127.0.0.1:8787").rstrip("/")
 
 def _post(path, body, timeout=300):
     req = urllib.request.Request(SHIM + path, data=json.dumps(body).encode(),

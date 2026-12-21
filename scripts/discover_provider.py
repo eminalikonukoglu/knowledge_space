@@ -1,13 +1,19 @@
 """KOVAN — ivmeX provider bağlantı bilgisini keşfet (salt-okunur).
 
 ivmex.db içinde 127.0.0.1:4096 / apiKey / provider izi arar; bulunursa
-D:/kovan/.env'e yazar (anahtar stdout'ta maskeli) ve smoke test yapar.
+runtime/.env'e yazar (anahtar stdout'ta maskeli) ve smoke test yapar.
 """
-import json, re, sqlite3, sys, urllib.request
+import json, os, re, sqlite3, sys, urllib.request
 from pathlib import Path
 
-DB = Path(r"C:\Users\108097\.local\share\ivmex\ivmex.db")
-ENV = Path(r"D:\kovan\.env")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kovan_paths as kp
+
+# DB yolu: KOVAN_IVMEX_DB env'i veya ev dizinindeki standart konum
+_db_env = os.environ.get("KOVAN_IVMEX_DB")
+DB = (Path(_db_env).expanduser() if _db_env
+      else Path.home() / ".local" / "share" / "ivmex" / "ivmex.db")
+ENV = kp.env_file()   # varsayılan: <runtime>/.env
 PORT_HOST = "127.0.0.1:4096"
 
 def find_candidates(text, source):

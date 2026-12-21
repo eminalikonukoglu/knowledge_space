@@ -3,14 +3,14 @@
 Her seviyede N paralel cagri; sure/istek, throughput, hata oranini olcer.
 Cikti: docs/hiz_kalibrasyon.md + tavsiye edilen KOVAN_MAX_CONCURRENCY
 """
-import json, statistics, time
+import json, statistics, sys, time
 from pathlib import Path
 
-import sys
-sys.path.insert(0, r"D:/kovan/shared/ingest")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kovan_paths as kp
 from kovan_llm import KovanLLM
 
-OUT = Path(r"C:/Users/108097/Desktop/KOVAN_2.0TEST/knowledge_space/runtime/docs/hiz_kalibrasyon.md")
+OUT = kp.RUNTIME_ROOT / "docs" / "hiz_kalibrasyon.md"
 LEVELS = [2, 4, 8, 12, 15]
 N_PER_LEVEL = 12
 

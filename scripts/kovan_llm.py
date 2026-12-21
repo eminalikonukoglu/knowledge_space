@@ -14,13 +14,17 @@ Kullanim:
     llm = KovanLLM()
     print(llm.ask("Tek kelime: OK"))
 """
-import base64, json, os, time, urllib.request, urllib.error
+import base64, json, os, sys, time, urllib.request, urllib.error
 from pathlib import Path
 
 try:
+    try:
+        import kovan_paths as kp
+    except ImportError:  # farkli cwd'den import edilirse
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import kovan_paths as kp
     from dotenv import load_dotenv
-    for cand in (Path(__file__).resolve().parents[1] / ".env",
-                 Path("D:/kovan/.env")):
+    for cand in kp.env_files():  # KOVAN_ENV_FILE -> <runtime>/.env -> eski ev .env
         if cand.exists():
             load_dotenv(cand)
             break

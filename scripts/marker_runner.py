@@ -9,23 +9,70 @@ Zaten donusturulenleri atlar; hata loglanir, kosu devam eder.
 Kullanim:
   py marker_runner.py [--limit N] [--redo <slug>]
 """
-import argparse, csv, os, subprocess, time
+import argparse, csv, os, shutil, subprocess, sys, time
 from pathlib import Path
 
-ROOT = Path("D:/kovan/spaces/aero-control")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kovan_paths as kp
+
+ROOT = kp.space_root()
 RAW = ROOT / "sources" / "raw"
 CLEAN = ROOT / "cleaned"
 LOG = ROOT / "outputs" / "logs" / "marker_run.csv"
-EXE = "D:/kovan/.venv/Scripts/marker_single.exe"
-ENV_EXTRA = {"TORCH_DEVICE": "cuda", "HF_HOME": "D:/kovan/models/hf",
+
+
+def _marker_exe() -> str:
+    """marker_single: once venv'in Scripts/bin dizini (sys.executable yani), sonra PATH."""
+    bindir = Path(sys.executable).parent
+    names = ("marker_single.exe", "marker_single") if os.name == "nt" else ("marker_single",)
+    for nm in names:
+        cand = bindir / nm
+        if cand.exists():
+            return str(cand)
+    return shutil.which("marker_single") or str(bindir / names[0])
+
+
+EXE = _marker_exe()
+# HF_HOME kovan_paths'ten; TORCH_DEVICE alt surec baslarken kp.device() ile eklenir
+# (import aninda torch yuklenmesin diye burada yok).
+ENV_EXTRA = {"HF_HOME": str(kp.hf_home()),
              "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
              "HF_HUB_DISABLE_SYMLINKS_WARNING": "1"}
+
+
+def subprocess_env() -> dict:
+    """marker_single icin ortam: os.environ + ENV_EXTRA + TORCH_DEVICE (cuda|cpu)."""
+    return {**os.environ, **ENV_EXTRA, "TORCH_DEVICE": kp.device()}
 
 def out_md(pdf: Path) -> Path:
     return CLEAN / pdf.stem / f"{pdf.stem}.md"
 
+def _log_ok(stem: str) -> bool:
+    """marker_run.csv'de bu dosya icin basarili (..ok) kayit var mi?"""
+    if not LOG.exists():
+        return False
+    try:
+        with open(LOG, newline="", encoding="utf-8", errors="replace") as f:
+            for row in csv.DictReader(f):
+                if ((row.get("file") or "").strip() == stem
+                        and "ok" in (row.get("status") or "").lower()):
+                    return True
+    except Exception:
+        return False
+    return False
+
 def done(pdf: Path) -> bool:
-    return out_md(pdf).exists() and out_md(pdf).stat().st_size > 5000
+    """Bitti say: md mevcut ve bos degil (>0 byte) VEYA log'da ok kaydi var.
+
+    (Eski >5000 byte esigi kisa not/makaleleri her kosuda yeniden isliyordu.)
+    """
+    md = out_md(pdf)
+    try:
+        if md.exists() and md.stat().st_size > 0:
+            return True
+    except OSError:
+        pass
+    return _log_ok(pdf.stem)
 
 def extract_pages(pdf: Path):
     """pypdf denenir; LimitReached vb. hatalarda pypdfium2'ye düşer."""
@@ -79,7 +126,7 @@ def main():
     elif args.limit:
         pdfs = pdfs[: args.limit]
     for i, pdf in enumerate(pdfs, 1):
-        if done(pdf):
+        if not args.redo and done(pdf):
             print(f"[{i}/{len(pdfs)}] ZATEN VAR: {pdf.stem}", flush=True)
             continue
         t0 = time.time()
@@ -98,7 +145,7 @@ def main():
             try:
                 r = subprocess.run([EXE, str(pdf), "--output_dir", str(CLEAN),
                                     "--output_format", "markdown"],
-                                   env={**os.environ, **ENV_EXTRA},
+                                   env=subprocess_env(),
                                    capture_output=True, text=True, timeout=3600,
                                    encoding="utf-8", errors="replace")
                 if done(pdf):

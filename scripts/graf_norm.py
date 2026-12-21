@@ -5,11 +5,14 @@ ekranda istatistik. Faz-2 graph engine'e girmeden önce temizlik.
 
 Cikti: outputs/logs/graph_entities_clean.jsonl / graph_edges_clean.jsonl
 """
-import json, re
+import json, re, sys
 from collections import Counter
 from pathlib import Path
 
-P = Path("D:/kovan/spaces/aero-control/outputs/logs")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kovan_paths as kp
+
+P = kp.space_root() / "outputs" / "logs"
 
 TYPE_FIX = {
     "OLCU_BIRIM_REPLACE": "OLCU_BIRIM", "OLCU_BIRIM_PLACEHOLDER": "OLCU_BIRIM",

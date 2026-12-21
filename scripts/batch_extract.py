@@ -9,13 +9,19 @@ Kullanım:
 Çıktı:
   <petek>/outputs/logs/graph_entities.jsonl / graph_edges.jsonl
   <petek>/outputs/logs/extract_state.json (checkpoint) / extract_metrics.csv
+
+Petek koku: --petek adı -> <KOVAN_SPACES_DIR>/<ad>; verilmezse kovan_paths.space_root()
+(KOVAN_SPACE -> KOVAN_SPACE_NAME -> config.yaml içeren ilk petek).
 """
-import argparse, concurrent.futures as cf, hashlib, json, os, re, threading, time
+import argparse, concurrent.futures as cf, hashlib, json, os, re, sys, tempfile, threading, time
 from pathlib import Path
 
 import yaml
 
-PETEK_ROOT = Path("D:/kovan/spaces/aero-control")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kovan_paths as kp
+
+PETEK_ROOT = kp.space_root()
 
 SYSTEM = ("Sen bir bilgi grafiği kurucusun. Verilen metin parçalarından varlık ve "
           "ilişki çıkarımı yapacaksın. SADECE geçerli JSON döndür, başka hiçbir metin yazma.")
@@ -51,14 +57,47 @@ def load_ontology():
     rels = "; ".join(f'{r["from"]}-[{r["name"]}]->{r["to"]}' for r in o.get("relations", []))
     return ents, rels
 
+def state_path():
+    return PETEK_ROOT / "outputs" / "logs" / "extract_state.json"
+
 def state_load():
-    p = PETEK_ROOT / "outputs" / "logs" / "extract_state.json"
-    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    """Checkpoint'i oku; dosya yoksa {}; bozuk JSON'da .bad yedeği alıp {} döner."""
+    p = state_path()
+    if not p.exists():
+        return {}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("beklenen JSON nesnesi (dict)")
+        return data
+    except Exception as e:
+        bad = p.with_name(p.name + ".bad")
+        try:
+            import shutil
+            shutil.copy2(p, bad)
+        except Exception:
+            bad = None
+        print(f"UYARI: state bozuk ({type(e).__name__}: {e}) -> bos state ile devam"
+              + (f" (yedek: {bad.name})" if bad else ""), flush=True)
+        return {}
 
 def state_save(st):
-    p = PETEK_ROOT / "outputs" / "logs" / "extract_state.json"
+    """Atomik kaydet: ayni dizine tmp yaz + os.replace."""
+    p = state_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
+    fd, tmp = tempfile.mkstemp(prefix="extract_state.", suffix=".tmp", dir=str(p.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(st, f, ensure_ascii=False, indent=1)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, p)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 def jdump(name, obj):
     p = PETEK_ROOT / "outputs" / "logs" / name
@@ -105,15 +144,17 @@ def run_batch(llm, batch, ents, rels):
         return hs, None, dt, f"json:{type(e).__name__}"
 
 def main():
+    global PETEK_ROOT
     ap = argparse.ArgumentParser()
+    ap.add_argument("--petek", default="", help="petek adi (bos: KOVAN_SPACE / varsayilan petek)")
     ap.add_argument("--batch-size", type=int, default=5)
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--book", default="")
     ap.add_argument("--workers", type=int, default=0)
     args = ap.parse_args()
+    if args.petek:
+        PETEK_ROOT = kp.space_root(args.petek)
 
-    import sys
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
     from kovan_llm import KovanLLM
 
     llm = KovanLLM(poll_interval=0.5)
@@ -128,6 +169,7 @@ def main():
     batches = [todo[i:i + args.batch_size] for i in range(0, len(todo), args.batch_size)]
     print(f"chunk={len(chunks)} todo={len(todo)} batch={len(batches)} workers={workers}", flush=True)
 
+    kp.ensure_dir(PETEK_ROOT / "outputs" / "logs")
     metrics = open(PETEK_ROOT / "outputs" / "logs" / "extract_metrics.csv", "a", encoding="utf-8")
     done = [0]
     def work(bnum, batch):

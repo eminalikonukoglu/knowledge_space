@@ -12,20 +12,25 @@ from pathlib import Path
 
 import numpy as np
 
-ROOT = Path("D:/kovan/spaces/aero-control")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kovan_paths as kp
+
+ROOT = kp.space_root()
 IDXD = ROOT / "index" / "vector"
 OUTD = ROOT / "outputs" / "testler"
 CARDSD = ROOT / "index" / "fact_cards"
-MODEL_EMB = Path("D:/kovan/models/hf/hub/models--BAAI--bge-m3/snapshots/5617a9f61b028005a4858fdac845db406aefb181")
-MODEL_RR = None  # ilklemede bulunur
+# Model yollari kovan_paths'ten (snapshot hash'i sabitlenmez); yoksa import kirilmaz,
+# model yuklenirken acik hata verilir.
+MODEL_EMB = kp.resolve_model_dir(kp.MODEL_EMB_REPO, default=None)
+MODEL_RR = None  # ilklemede bulunur (kp.reranker_model_dir)
 _CARDS = None     # (embeddings, meta) tembel yuklenir
 
 def rerank_model():
     global MODEL_RR
     if MODEL_RR is None:
         from sentence_transformers import CrossEncoder
-        snaps = list(Path("D:/kovan/models/hf/hub/models--BAAI--bge-reranker-v2-m3/snapshots").glob("*"))
-        MODEL_RR = CrossEncoder(str(snaps[0]), device="cuda", max_length=512)
+        rr_dir = str(kp.reranker_model_dir())
+        MODEL_RR = CrossEncoder(rr_dir, device=kp.device(), max_length=512)
     return MODEL_RR
 
 _MODEL_EMB_OBJ = None
@@ -34,7 +39,8 @@ def emb_model():
     global _MODEL_EMB_OBJ
     if _MODEL_EMB_OBJ is None:
         from sentence_transformers import SentenceTransformer
-        _MODEL_EMB_OBJ = SentenceTransformer(str(MODEL_EMB), device="cuda")
+        emb_dir = str(MODEL_EMB or kp.embedding_model_dir())
+        _MODEL_EMB_OBJ = SentenceTransformer(emb_dir, device=kp.device())
         _MODEL_EMB_OBJ.max_seq_length = 512
     return _MODEL_EMB_OBJ
 

@@ -3,10 +3,13 @@
 3 ayri kutuphanenin de acamadigi PDF'ler Adobe DRM odunc dosyadir; metin
 cikarilamaz. rejected/drm/ altina tasinir, pdf_durum kaydi dusulur.
 """
-import csv, shutil
+import csv, shutil, sys
 from pathlib import Path
 
-R = Path("D:/kovan/spaces/aero-control")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kovan_paths as kp
+
+R = kp.space_root()
 RAW, REJ = R / "sources/raw", R / "sources/raw/rejected" / "drm"
 DRMS = ["fundamentals-of-kalman-filtering-a-practical-approach",
         "global-positioning-systems-inertial-navigation-and-integrati",

@@ -9,16 +9,19 @@ Seçim: en az bir ilişkisi olan (deg >= 1) veya açıklaması >= 40 karakter ol
 
 Kullanım: py build_fact_cards.py [--limit N]   (limit: sadece ilk N kart — hızlı test)
 """
-import argparse, json, time
+import argparse, json, sys, time
 from collections import Counter, defaultdict
 from pathlib import Path
 
 import numpy as np
 
-ROOT = Path("D:/kovan/spaces/aero-control")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kovan_paths as kp
+
+ROOT = kp.space_root()
 LOGS = ROOT / "outputs" / "logs"
 OUT = ROOT / "index" / "fact_cards"
-MODEL = Path("D:/kovan/models/hf/hub/models--BAAI--bge-m3/snapshots/5617a9f61b028005a4858fdac845db406aefb181")
+MODEL = kp.resolve_model_dir(kp.MODEL_EMB_REPO, default=None)
 
 
 def load_jsonl(p):
@@ -124,8 +127,9 @@ def main():
 
     import torch
     from sentence_transformers import SentenceTransformer
-    print("GPU:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "YOK", flush=True)
-    m = SentenceTransformer(str(MODEL), device="cuda")
+    print("GPU:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "YOK",
+          "| cihaz:", kp.device(), flush=True)
+    m = SentenceTransformer(str(MODEL or kp.embedding_model_dir()), device=kp.device())
     m.max_seq_length = 512
     texts = [c["text"] for c in cards]
     t1 = time.time()

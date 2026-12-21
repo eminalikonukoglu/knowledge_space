@@ -16,8 +16,9 @@ import argparse, asyncio, sys, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kovan_paths as kp
 
-ROOT = Path("D:/kovan/spaces/aero-control")
+ROOT = kp.space_root()
 OUTD = ROOT / "outputs" / "testler"
 RR_ESIK = 0.15
 # LightRAG'in curustuk-red imzalari (EN + TR — soru Turkceyse red de Turkce geliyor)

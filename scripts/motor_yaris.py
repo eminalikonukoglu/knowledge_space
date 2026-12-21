@@ -14,7 +14,10 @@ from pathlib import Path
 
 import yaml
 
-ROOT = Path("D:/kovan/spaces/aero-control")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kovan_paths as kp
+
+ROOT = kp.space_root()
 ING = Path(__file__).resolve().parent
 OUTD = ROOT / "outputs" / "testler"
 

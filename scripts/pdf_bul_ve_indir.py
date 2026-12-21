@@ -14,7 +14,12 @@ Kullanım:
 import argparse, csv, io, json, os, re, sys, time, urllib.parse, urllib.request
 from pathlib import Path
 
-ROOT = Path(os.environ.get("KOVAN_AERO_ROOT", "D:/kovan/spaces/aero-control"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kovan_paths as kp
+
+# KOVAN_AERO_ROOT (eski ad) verilirse o, yoksa kovan_paths.space_root()
+ROOT = (Path(os.environ["KOVAN_AERO_ROOT"]).expanduser()
+        if os.environ.get("KOVAN_AERO_ROOT") else kp.space_root())
 RAW = ROOT / "sources" / "raw"
 OUT = ROOT / "outputs"
 REPORT = OUT / "raporlar" / "pdf_toplama_raporu.md"

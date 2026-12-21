@@ -3,10 +3,13 @@
 Kaynaklar: outputs/logs/{pdf_durum.csv, marker_run.csv} + sources/raw + cleaned
 Çıktı: outputs/raporlar/sistem_durumu.md
 """
-import csv, time
+import csv, sys, time
 from pathlib import Path
 
-ROOT = Path("D:/kovan/spaces/aero-control")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kovan_paths as kp
+
+ROOT = kp.space_root()
 OUT = ROOT / "outputs" / "raporlar" / "sistem_durumu.md"
 
 def main():

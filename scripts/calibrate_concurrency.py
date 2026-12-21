@@ -3,8 +3,8 @@
 Rampa testi: her seviyede N istek, eşzamanlılık=seviye; 429/gecikme/hata ölçer.
 Sonuç: docs/hiz_kalibrasyon.md'ye yazar ve "güvenli eşzamanlılık" önerir.
 
-Kullanım:  D:/kovan/.venv/Scripts/python.exe D:/kovan/shared/ingest/calibrate_concurrency.py
-Gereksinim: D:/kovan/.env içinde GENEL_API_BASE + GENEL_API_KEY (+ KOVAN_MODEL)
+Kullanım:  python scripts/calibrate_concurrency.py
+Gereksinim: runtime/.env içinde GENEL_API_BASE + GENEL_API_KEY (+ KOVAN_MODEL)
 """
 import asyncio, json, os, random, statistics, sys, time
 from pathlib import Path
@@ -16,7 +16,10 @@ except ImportError:
 
 from openai import AsyncOpenAI
 
-ROOT = Path("D:/kovan")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kovan_paths as kp
+
+ROOT = kp.RUNTIME_ROOT
 LEVELS = [4, 8, 12, 15, 18, 22]      # rampa
 CALLS_PER_LEVEL = 20                 # seviye başına istek
 MAX_TOKENS = 32                      # kısa yanıt → hız ölçümü saf kalsın
@@ -26,7 +29,7 @@ def client():
     key = os.environ.get("GENEL_API_KEY") or os.environ.get("OPENAI_API_KEY")
     model = os.environ.get("KOVAN_MODEL", "glm-5.3-flash")
     if not base or not key:
-        sys.exit(".env'de GENEL_API_BASE ve GENEL_API_KEY yok. D:\\kovan\\.env'i doldur.")
+        sys.exit(f".env'de GENEL_API_BASE ve GENEL_API_KEY yok. {kp.env_file()} dosyasını doldur.")
     return AsyncOpenAI(base_url=base, api_key=key), model
 
 async def one_call(cl, model, sem):
@@ -64,8 +67,9 @@ async def _delayed(cl, model, sem, delay):
     return await one_call(cl, model, sem)
 
 def main():
-    load_dotenv(Path(__file__).resolve().parents[1] / ".env")   # runtime/.env
-    load_dotenv(ROOT / ".env")  # geçiş dönemi: D:\kovan\.env yedeği
+    for envp in kp.env_files():   # runtime/.env + (varsa) eski ev .env yedeği
+        if envp.exists():
+            load_dotenv(envp)
     cl, model = client()
     rows = []
     async def run():
@@ -89,8 +93,8 @@ def main():
     report += [f"| {r['level']} | {r['ok']}/{CALLS_PER_LEVEL} | {r['throttled']} | "
                f"{r['errors']} | {r['mean_ms']} | {r['median_ms']} | {r['max_ms']} |" for r in rows]
     report += ["", f"**Önerilen çalışma eşzamanlılığı: {rec}**",
-               "", "> Bunu D:/kovan/.env → KOVAN_MAX_CONCURRENCY'e yaz."]
-    out = ROOT / "docs" / "hiz_kalibrasyon.md"
+               "", f"> Bunu {kp.env_file()} -> KOVAN_MAX_CONCURRENCY'ye yaz."]
+    out = kp.ensure_dir(ROOT / "docs") / "hiz_kalibrasyon.md"
     out.write_text("\n".join(report), encoding="utf-8")
     print(f"\nRapor: {out}\nÖNERİ: KOVAN_MAX_CONCURRENCY={rec}")
     (ROOT / "docs" / "kalibrasyon_raw.json").write_text(
