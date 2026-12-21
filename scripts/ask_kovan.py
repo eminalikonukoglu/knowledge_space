@@ -15,8 +15,10 @@ import numpy as np
 ROOT = Path("D:/kovan/spaces/aero-control")
 IDXD = ROOT / "index" / "vector"
 OUTD = ROOT / "outputs" / "testler"
+CARDSD = ROOT / "index" / "fact_cards"
 MODEL_EMB = Path("D:/kovan/models/hf/hub/models--BAAI--bge-m3/snapshots/5617a9f61b028005a4858fdac845db406aefb181")
 MODEL_RR = None  # ilklemede bulunur
+_CARDS = None     # (embeddings, meta) tembel yuklenir
 
 def rerank_model():
     global MODEL_RR
@@ -51,29 +53,83 @@ def retrieve(q, top_k=5, cand=24):
     order = np.argsort(-np.asarray(scores))[:top_k]
     return [(meta[top[i]], float(scores[i])) for i in order]
 
-def answer(q, hits):
+def _cards_data():
+    """Kaldıraç 3: fact-card indeksi (cards.npy + cards.jsonl) — yoksa None."""
+    global _CARDS
+    if _CARDS is None:
+        npy = CARDSD / "cards.npy"
+        js = CARDSD / "cards.jsonl"
+        if not (npy.exists() and js.exists()):
+            _CARDS = (None, None)
+        else:
+            E = np.load(npy, mmap_mode="r")
+            meta = [json.loads(l) for l in open(js, encoding="utf-8")]
+            _CARDS = (E, meta)
+    return _CARDS
+
+def retrieve_cards(q, top_k=3, cand=12, esik=0.05):
+    """Soruya en yakin graf varlik kartlari: embed -> on-secim -> rerank -> esik."""
+    E, meta = _cards_data()
+    if E is None:
+        return []
+    m = emb_model()
+    qv = m.encode([q], normalize_embeddings=True).astype(np.float32)[0]
+    sims = np.asarray(E @ qv)
+    top = np.argsort(-sims)[:cand]
+    rr = rerank_model()
+    scores = rr.predict([(q, meta[i]["text"]) for i in top], show_progress_bar=False)
+    order = np.argsort(-np.asarray(scores))[:top_k]
+    return [(meta[top[i]], float(scores[i])) for i in order if float(scores[i]) >= esik]
+
+def _persona():
+    p = ROOT / "persona.md"
+    return p.read_text(encoding="utf-8").strip() if p.exists() else ""
+
+def answer(q, hits, cards=None):
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from kovan_llm import KovanLLM
+    if cards is None:
+        try:
+            cards = retrieve_cards(q)
+        except Exception:
+            cards = []
     blocks = []
     for i, (mt, sc) in enumerate(hits, 1):
         src = f"{mt['book']} s.{mt['p0']}-{mt['p1']}" if mt["p0"] else f"{mt['book']}"
         blocks.append(f"[K{i}] ({src}) {mt['text']}")
-    prompt = ("Asagdaki kaynak parcalarina DAYANARAK soruyu cevapla. "
-              "Cevabinda kullandigin parcalari [K1], [K2] gibi isaret et. "
-              "Kaynaklarda olmayan bilgiyi uydurma; yoksa 'kaynaklarda yok' de.\n\n"
-              + "\n\n".join(blocks) + f"\n\nSORU: {q}")
+    gblocks = []
+    for j, (cd, cs) in enumerate(cards, 1):
+        gblocks.append(f"[G{j}] ({cd['name']} — {cd['type']}; kaynak: {cd.get('books', '')}) {cd['text']}")
+    persona = _persona()
+    gorev = ("GOREV: Asagidaki kaynak parcalarina DAYANARAK soruyu cevapla. "
+             "Cevabinda kullandigin parcalari [K1], [K2] gibi isaret et. "
+             "Graf bilgi kartlari ([G1], [G2]...) yapisal ozet sunar; onlardan yararlanirsan [G#] ile isaret et. "
+             "Kaynaklarda olmayan bilgiyi uydurma; yoksa 'kaynaklarda yok' de. "
+             "Kaynak gostergesi olarak daima [K1]/[K2]... (ve gerekirse [G1]...) bicimini kullan.")
+    parts = []
+    if persona:
+        parts.append(persona + "\n\n---")
+    parts.append(gorev)
+    parts.append("\n\n".join(blocks))
+    if gblocks:
+        parts.append("GRAF BILGI KARTLARI:\n" + "\n".join(gblocks))
+    parts.append(f"SORU: {q}")
+    prompt = "\n\n".join(parts)
     r = KovanLLM().ask(prompt)
     return r.get("text", ""), r.get("seconds")
 
 def run_one(q):
     t0 = time.time()
     hits = retrieve(q)
-    txt, secs = answer(q, hits)
+    cards = retrieve_cards(q)
+    txt, secs = answer(q, hits, cards)
     print(f"\n== {q}\n{txt[:900]}\n[Kaynaklar]")
     for i, (mt, sc) in enumerate(hits, 1):
         src = f"{mt['book']} s.{mt['p0']}-{mt['p1']}" if mt["p0"] else mt["book"]
         print(f"  K{i} {src} rr={sc:.2f}")
+    for j, (cd, cs) in enumerate(cards, 1):
+        print(f"  G{j} {cd['name']} ({cd['type']}) rr={cs:.2f}")
     print(f"(arama+cevap {time.time()-t0:.0f} sn, llm {secs} sn)")
 
 def main():
@@ -87,11 +143,14 @@ def main():
     for q in qs:
         print("###", q["id"], flush=True)
         hits = retrieve(q["soru"])
-        txt, secs = answer(q["soru"], hits)
+        cards = retrieve_cards(q["soru"])
+        txt, secs = answer(q["soru"], hits, cards)
         lines += [f"## [{q['id']}] {q['soru']}", "", txt, "", "Kaynaklar:"]
         for i, (mt, sc) in enumerate(hits, 1):
             src = f"{mt['book']} s.{mt['p0']}-{mt['p1']}" if mt["p0"] else mt["book"]
             lines.append(f"- K{i} {src} rr={sc:.2f}")
+        for j, (cd, cs) in enumerate(cards, 1):
+            lines.append(f"- G{j} {cd['name']} ({cd['type']}) rr={cs:.2f}")
         lines.append("")
     rp = OUTD / "cevap_raporu.md"
     rp.write_text("\n".join(lines), encoding="utf-8")

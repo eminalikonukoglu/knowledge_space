@@ -163,3 +163,18 @@ Red muhasebesi düzeltmesi: README'deki "26" hatalıydı → **42 reddedilen (17
 - LLM: `runtime\docs\api_kesif.md`, `runtime\docs\hiz_kalibrasyon.md`, `runtime\scripts\kovan_llm.py`
 - Cevap/yarış: `outputs\testler\cevap_raporu.md`, `outputs\testler\motor_yarisi.md`, `outputs\testler\motor_yarisi_cevaplari.md`, `outputs\testler\retrieval_full.md`, `runtime\docs\motor_yarisi_analiz.md`
 - Durum: `outputs\raporlar\sistem_durumu.md` (bu raporun 14:05 koşusu) · Bu rapor: `runtime\docs\gece_raporu.md`
+
+
+---
+
+# 14. 2026-12-21 turu (gündüz) — kapanış ekleri
+
+- **Graf 46/46:** gece dalgası bitti (11.803 chunk) → `graf_norm` (önek-tabanlı tip kanonikleştirme eklendi) → **88.000 varlık / 65.873 ilişki, %100 kanonik tip**.
+- **Vektör:** 22.477 chunk × 1024 (46 kitap).
+- **Kaldıraç 3 — fact-cards UYGULANDI (D18):** `build_fact_cards.py` → 82.947 kart (ad+tip+açıklama+ilişki kanıtları+kaynak) + bge-m3 1024d (`index/fact_cards/cards.{jsonl,npy}`). `ask_kovan.retrieve_cards`: embed→16 ön-seçim→rerank→eşik 0.05→top3; prompt'a [G#] kanalı (kartlar kullanılınca [G#] ile atıflanır).
+- **Persona wiring:** `persona.md` native prompt'un başına eklendi.
+- **Eval 10 soru + Faz 1 kabul:** 4 yeni soru (xtra4 LQR Q/R, xtra5 Kalman Q/R, xtra6 yanal-yönsel modlar, xtra7 kazanç/faz payı) → `hybrid_ask.py --eval` → **10/10 atıflı doğru**, 8 native + 2 fallback (ac002 rr=0.04, xtra2 rr=0.02), 0 RED. Rapor: `outputs/testler/faz1_kabul.md` (+ `hibrit_eval.md`).
+- **Hibrit dayanıklılık:** LightRAG embed worker timeout 60→240 sn (`default_embedding_timeout=240, default_llm_timeout=420`) + `hybrid_ask` fallback'te tek retry (ilk koşuda ac002, GPU paylaşımında 60 sn timeout yemişti; ikinci koşu temiz).
+- **Kimlik düzeltmeleri (D21):** DRM'e dönen 4 kitap incelendi → Padfield "Helicopter Flight Dynamics" 2. baskı (680 s) açılabilir kopya bulundu ve `sources/raw`'a kondu (43 PDF / 24.177 s). Diğer 3 md'nin içeriği kitap listesindeki başlıklarla uyuşmuyordu; içerik doğrulamasıyla doğru slug'larına taşındı: `helicopter-theory`=Spivak *Category Theory for the Sciences* → `category-theory-for-the-sciences`; `linear-systems`=Rugh *Linear System Theory* 2.b → `linear-system-theory-rugh`; `sense-and-avoid-in-uas`=JAPCC *Countering UAS* raporu → `countering-unmanned-aircraft-systems`. cleaned+indeks+graf+kartlar güncellendi; md↔indeks↔graf 46/46 uyum ✓. Beklenen 3 başlık (Helicopter Theory, Kailath Linear Systems, Angelov Sense and Avoid) için açılabilir kopya bulunamadı (archive.org kopyaları DRM'li).
+- **Ertelenenler (D17, D19, D20):** GraphRAG yarışı, Kaldıraç 2/4 (öngörülü cevap, streaming+prefix cache), LightRAG külliyat genişletme — karar günlüğü `knowledge_space_plan.md`.
+- **Yeni/değişen betikler:** `build_fact_cards.py` (yeni), `ask_kovan.py` (cards + persona), `hybrid_ask.py` (retry + dinamik eval sayacı), `lightrag_ingest.py` (timeout), `graf_norm.py` (önek kanonikleştirme).

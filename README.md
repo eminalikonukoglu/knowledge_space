@@ -34,10 +34,11 @@ PDF Toplama ──► Bütünlük Denetimi ──► Markdown ──► Çift İ
 
 | Katman | Ölçüm | Doğrulama |
 |--------|-------|-----------|
-| Korpus | **46 kitap** — 42 doğrulanmış PDF / 23.497 sayfa + 4 DRM-kaynaklı kitap (md'den) | SHA256 örnekleme; DRM/yanlış eşleşmeler `rejected\` altında ayrı |
+| Korpus | **46 kitap** — 43 doğrulanmış PDF / 24.177 sayfa + 3 md-kökenli kitap | SHA256 örnekleme; DRM/yanlış eşleşmeler `rejected\` altında ayrı |
 | Vektör indeks | **22.477 chunk × 1024** (46 kitap) | md↔indeks 46/46 birebir uyum |
 | Bilgi grafiği | **88.000 varlık / 65.873 ilişki** (46/46 kitap, %100 kanonik tip) | 11.803 chunk'dan kanıt sütunlu çıkarım + `graf_norm` |
-| Altın soru eval | **6/6 cevap, 2/6 fallback tetiklendi, 0 halüsinasyon** | `outputs/testler/hibrit_eval.md` |
+| Fact-cards (Kaldıraç 3) | **82.947 varlık kartı × 1024d** | 8/8 native yanıt [G#] kartlarını kullandı |
+| Altın soru eval | **10/10 atıflı doğru · 2/10 fallback · 0 RED** (kabul kriteri ≥7/10) | `outputs/testler/faz1_kabul.md` |
 | Motor yarışı | KOVAN native ↔ LightRAG: **ikisi de 3/3** | tamamlayıcı motorlar analizi (`docs/motor_yarisi_analiz.md`) |
 | LLM maliyeti | **0** (harness kanalı, 15 paralel / 0 hata) | `docs/hiz_kalibrasyon.md` |
 
@@ -59,6 +60,7 @@ python scripts/marker_runner.py                   # PDF -> sayfa-işaretli Markd
 python scripts/build_vector_index.py              # bge-m3 embedding (resume'lu)
 python scripts/batch_extract.py --workers 12      # ontology-constrained graf çıkarımı
 python scripts/graf_norm.py                       # tip kanonikleştirme
+python scripts/build_fact_cards.py                # Kaldıraç 3: graf → varlık kartları + embedding
 
 # 5) Cevap
 python scripts/ask_kovan.py "Phugoid modunun karakteristik özellikleri nelerdir?"
@@ -102,9 +104,12 @@ knowledge_space/
 ## Yol Haritası
 
 - [x] Graf kapsamını **46/46 kitaba** tamamlamak (11.803 chunk → 88.000 varlık / 65.873 ilişki)
-- [ ] Korpusu 100 eser planına ulaştırmak (archive.org turu sürdürülebilir)
+- [x] **Faz 1 kabul:** 10 soruluk altın set → **10/10 atıflı doğru** (hedef ≥7/10)
+- [x] **Kaldıraç 3 fact-cards** (82.947 kart) + **persona wiring**
+- [ ] Korpusu 100 eser planına ulaştırmak (archive.org turu sürdürülebilir; 3 başlık için açılabilir kopya aranıyor)
 - [ ] Hibrit yönlendiriciyi otomatik eşik-kalibrasyonuyla bağlamak
 - [ ] İkinci petek (aday: robottik/havacılık dışı alan) ile taşınabilirlik kanıtı
+- [ ] *(ertelendi — karar günlüğü D17-D20)* Kaldıraç 2/4, GraphRAG yarışı, LightRAG külliyat genişletme
 
 ## Lisans
 

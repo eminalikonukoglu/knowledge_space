@@ -1,0 +1,140 @@
+"""KOVAN — Kaldıraç 3: varlık fact-card üretici (graf → kart + embedding).
+
+Girdi : outputs/logs/graph_entities_clean.jsonl + graph_edges_clean.jsonl
+Çıktı : index/fact_cards/cards.jsonl  (her satır: {"name","type","text","books","deg"})
+        index/fact_cards/cards.npy    (float32, bge-m3 1024d; satır sırası = cards.jsonl)
+
+Kart = varlık adı + tip + açıklama(lar) + en iyi ilişkiler (kanıt kısaltmalı) + kaynak kitaplar.
+Seçim: en az bir ilişkisi olan (deg >= 1) veya açıklaması >= 40 karakter olan varlıklar.
+
+Kullanım: py build_fact_cards.py [--limit N]   (limit: sadece ilk N kart — hızlı test)
+"""
+import argparse, json, time
+from collections import Counter, defaultdict
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path("D:/kovan/spaces/aero-control")
+LOGS = ROOT / "outputs" / "logs"
+OUT = ROOT / "index" / "fact_cards"
+MODEL = Path("D:/kovan/models/hf/hub/models--BAAI--bge-m3/snapshots/5617a9f61b028005a4858fdac845db406aefb181")
+
+
+def load_jsonl(p):
+    rows, bad = [], 0
+    for ln in open(p, encoding="utf-8", errors="replace"):
+        try:
+            rows.append(json.loads(ln))
+        except Exception:
+            bad += 1
+    return rows, bad
+
+
+def build_cards(max_edges=5, edge_chars=110, desc_chars=260):
+    ents, ebad = load_jsonl(LOGS / "graph_entities_clean.jsonl")
+    edges, rbad = load_jsonl(LOGS / "graph_edges_clean.jsonl")
+    print(f"okunan: varlik {len(ents)} (bozuk {ebad}) | iliski {len(edges)} (bozuk {rbad})", flush=True)
+
+    names = defaultdict(Counter)     # key -> isim varyantlari
+    types = defaultdict(Counter)
+    descs = defaultdict(list)
+    books = defaultdict(Counter)
+    for e in ents:
+        nm = (e.get("name") or "").strip()
+        if not nm:
+            continue
+        k = nm.lower()
+        names[k][nm] += 1
+        types[k][e.get("type", "?")] += 1
+        d = (e.get("desc") or "").strip()
+        if d and d not in descs[k]:
+            descs[k].append(d)
+        if e.get("file"):
+            books[k][e["file"]] += 1
+
+    adj = defaultdict(list)          # key -> [(other, tip, kanit, dosya)]
+    for r in edges:
+        fr = (r.get("from") or "").strip()
+        to = (r.get("to") or "").strip()
+        if not fr or not to:
+            continue
+        fk, tk = fr.lower(), to.lower()
+        tip = r.get("type", "?")
+        ev = (r.get("evidence") or "").strip()
+        adj[fk].append((to, tip, ev, r.get("file", "")))
+        adj[tk].append((fr, tip, ev, r.get("file", "")))
+
+    cards = []
+    for k, nmc in names.items():
+        name = nmc.most_common(1)[0][0]
+        typ = types[k].most_common(1)[0][0]
+        dlist = descs.get(k, [])
+        dtext = " | ".join(dlist[:2])[:desc_chars]
+        deg = len(adj.get(k, []))
+        if deg == 0 and len(dtext) < 40:
+            continue
+        # iliskiler: kaniti olanlari one al, tekrarlari at
+        seen, rel = set(), []
+        for other, tip, ev, _f in sorted(adj.get(k, []), key=lambda x: (not x[2], -len(x[2]))):
+            sig = (other.lower(), tip, ev[:60])
+            if sig in seen:
+                continue
+            seen.add(sig)
+            evk = ev[:edge_chars].replace("\n", " ")
+            rel.append(f"{other} —[{tip}]→ {evk}" if evk else f"{other} —[{tip}]")
+            if len(rel) >= max_edges:
+                break
+        bk = ", ".join(b for b, _ in books[k].most_common(3))
+        parts = [f"{name} ({typ})."]
+        if dtext:
+            parts.append(dtext + ("" if dtext.endswith((".", "!", "?")) else "."))
+        if rel:
+            parts.append("İlişkiler: " + "; ".join(rel) + ".")
+        if bk:
+            parts.append(f"Kaynak: {bk}.")
+        text = " ".join(parts)
+        cards.append({"name": name, "type": typ, "text": text, "books": bk, "deg": deg})
+
+    # önem sırası: derece + açıklama uzunluğu (önemli olanlar başta; kesme yok)
+    cards.sort(key=lambda c: (-(c["deg"] * 2 + min(len(c["text"]), 400) / 50), c["name"].lower()))
+    return cards
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--limit", type=int, default=0, help="sadece ilk N kart (test)")
+    ap.add_argument("--batch-size", type=int, default=64)
+    args = ap.parse_args()
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    t0 = time.time()
+    cards = build_cards()
+    if args.limit:
+        cards = cards[: args.limit]
+    print(f"kart: {len(cards)} | metin ort. {sum(len(c['text']) for c in cards)//max(1,len(cards))} kar "
+          f"| hazirlik {time.time()-t0:.0f} sn", flush=True)
+
+    with open(OUT / "cards.jsonl", "w", encoding="utf-8") as f:
+        for c in cards:
+            f.write(json.dumps(c, ensure_ascii=False) + "\n")
+    if args.limit:
+        print("limit modu: embedding atlandi", flush=True)
+        return
+
+    import torch
+    from sentence_transformers import SentenceTransformer
+    print("GPU:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "YOK", flush=True)
+    m = SentenceTransformer(str(MODEL), device="cuda")
+    m.max_seq_length = 512
+    texts = [c["text"] for c in cards]
+    t1 = time.time()
+    E = m.encode(texts, batch_size=args.batch_size, normalize_embeddings=True,
+                 show_progress_bar=False).astype(np.float32)
+    np.save(OUT / "cards.npy", E)
+    print(f"embedding: {E.shape} | {time.time()-t1:.0f} sn | toplam {time.time()-t0:.0f} sn", flush=True)
+    print("BITTI:", OUT / "cards.npy", flush=True)
+
+
+if __name__ == "__main__":
+    main()

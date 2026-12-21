@@ -58,6 +58,9 @@ async def build_rag():
         llm_model_name="genel",
         embedding_func=EmbeddingFunc(embedding_dim=1024, max_token_size=8192, func=embed_func),
         enable_llm_cache=False,  # sorgu-fazı replay'i engelle (yaris gecerliligi)
+        # GPU paylasimi (eval sureci + shim ayni GPU'da): 60 sn'lik varsayilan timeout yetmiyor
+        default_embedding_timeout=240,
+        default_llm_timeout=420,
     )
     await rag.initialize_storages()
     return rag

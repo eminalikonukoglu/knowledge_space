@@ -83,9 +83,19 @@ def ask_hibrit(q):
                 "sources": sources, "fallback": False}
 
     # --- fallback: kanit zayif (rr < esik) -> LightRAG ---
-    try:
-        lr_txt, lr_s = lightrag_cevap(q)
-    except Exception as e:
+    # (gecici GPU/servis timeout'larina karsi tek retry)
+    lr_txt, lr_s = None, None
+    last_err = None
+    for deneme in (1, 2):
+        try:
+            lr_txt, lr_s = lightrag_cevap(q)
+            last_err = None
+            break
+        except Exception as e:
+            last_err = e
+            time.sleep(2)
+    if last_err is not None:
+        e = last_err
         return {"motor": "HATA-LightRAG",
                 "etiket": f"[MOTOR: HATA — LightRAG {type(e).__name__}]",
                 "best_rr": best_rr, "ret_s": round(ret_s, 1), "gen_s": None,
@@ -124,7 +134,9 @@ def main():
         return
 
     import yaml
+    from datetime import date
     qs = yaml.safe_load(open(ROOT / "eval" / "questions.yaml", encoding="utf-8"))
+    nq = len(qs)
     OUTD.mkdir(parents=True, exist_ok=True)
     rows, detay = [], []
     for qrow in qs:
@@ -143,7 +155,7 @@ def main():
         detay += [f"- {s}" for s in r["sources"]] + [""]
 
     lines = ["# Hibrit Yönlendirici Eval — KOVAN native → LightRAG fallback", "",
-             f"Tarih: 2026-12-18 · Eşik: best_rr < {RR_ESIK} → fallback · 6 soru", "",
+             f"Tarih: {date.today().isoformat()} · Eşik: best_rr < {RR_ESIK} → fallback · {nq} soru", "",
              "| Soru | Motor | En iyi rr | Arama sn | Üretim sn | Toplam sn |",
              "|---|---|---|---|---|---|"]
     for r in rows:
@@ -151,7 +163,7 @@ def main():
                      f"{r['best_rr']:.2f} | {r['ret_s']} | {r['gen_s']} | {r['wall_s']} |")
     fb = sum(1 for r in rows if r["fallback"])
     red = sum(1 for r in rows if r["motor"] == "RED")
-    lines += ["", f"**Fallback tetiklenen soru:** {fb}/6 · **RED:** {red}", "",
+    lines += ["", f"**Fallback tetiklenen soru:** {fb}/{nq} · **RED:** {red}", "",
               "---", "", "## Soru başına tam cevaplar", ""] + detay
     rp = OUTD / "hibrit_eval.md"
     rp.write_text("\n".join(lines), encoding="utf-8")
