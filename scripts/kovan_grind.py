@@ -734,10 +734,24 @@ def stage_cards(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
     elif not js.is_file():
         reason = "cards.jsonl yok"
     elif baseline is None:
-        # mevcut kartlar korunur; bu kitap listesi temel alinir (ilk kosuda 11 dk beklememek icin)
-        state["cards"] = {"books": current, "built_at": iso_now()}
-        save_state(space, state)
-        return {"ok": True, "rc": None, "note": f"gerek yok (temel alindi: {len(current)} kitap)", "error": False}
+        # Mevcut kartlar korunur; ancak cleaned md'ler cards.npy'den daha yeniyse kartlar bayat
+        # olabilir (araya kitap eklendiyse) -> yeniden uret.
+        newest_md = 0.0
+        try:
+            for md in (space / "cleaned").glob("*/*.md"):
+                try:
+                    newest_md = max(newest_md, md.stat().st_mtime)
+                except OSError:
+                    pass
+        except OSError:
+            pass
+        if newest_md > npy.stat().st_mtime + 1.0:
+            reason = "kartlar bayat (cleaned md cards.npy'den yeni)"
+        else:
+            # mevcut kartlar korunur; bu kitap listesi temel alinir (ilk kosuda 11 dk beklememek icin)
+            state["cards"] = {"books": current, "built_at": iso_now()}
+            save_state(space, state)
+            return {"ok": True, "rc": None, "note": f"gerek yok (temel alindi: {len(current)} kitap)", "error": False}
     else:
         new_books = sorted(set(current) - set(baseline))
         if new_books:

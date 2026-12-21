@@ -123,3 +123,21 @@ Veri katmanı (vektör + graf + 82.947 kart) ve hibrit cevap hattı **vizyonun �
 
 **Toplam test:** `python -m unittest discover -s tests -v` → 109+ test OK (torch gerektirmez).
 **Vizyon karnesi güncel:** "her makineye kurulum" 🟢, "kesintisiz öğütücü" 🟢 (PDF + txt/md/docx; `--watch`), "agent space gezgini" 🟢 (GPU'suz, token bütçeli, sayfa referanslı kanıt), "ikinci alanda taşınabilirlik" 🟢 (`makine-ogrenmesi`).
+
+
+---
+
+## 6. 3. tur (2026-12-21 akşam) — açık kalanların kapatılması
+
+| Açık madde | Durum | Kanıt |
+|---|---|---|
+| Kartsız varlıklar / kart→sayfa / `cards.npy` float16 | ✅ | 111.122 kart (tüm varlıklar), float16 217 MB, `cards.pages.tsv` %76,8; `docs/kart_verisi.md` |
+| `batch_extract` sessiz eksik | ✅ | rc=2 + sayaç + metrik; 11 test; bu turda 348 hatalı batch'i görünür kıldı, retry'larla %100 kapsama |
+| `kaynak_yer` doğrulaması | ✅ (otomatik) | 21 OK · 6 düzeltildi · 3 açık (ac002, xtra2, xtra3); `docs/kaynak_dogrulama.md` |
+| Ölçek (ANN/LanceDB · float16) | ✅ (not + bench) | `olcek_bench.py`; LanceDB IVF-PQ %100 Recall@24 @9,8 ms; 500k eşiği ~150-200k satır; `docs/olcek_notu.md` |
+| Korpus 46 → 100 / 3 eksik başlık | 🟡 46 → **60** | 14 açık erişimli PDF eklendi; Johnson/Prouty, Kailath, Angelov için yasal açık kopya yok; `docs/korpus_genisletme.md`, `docs/korpus_ogutme_2026-12-21.md` |
+| İkinci petek LightRAG + eval | ✅ | eval 10 soru; LightRAG 6 doküman/26 chunk/994 varlık/1.558 ilişki; eval 6 native + 4 fallback, 0 RED; `docs/ikinci_petek_eval.md` |
+| Eşik otomatik kalibrasyonu | ⏳ açık | rr<0.15 elle sabit; 60 kitapta 29 native + 1 fallback ile tutarlı |
+| `kaynak_yer` insan onayı · `ingest_bak` · naval kısmi içerik · D17-D20 | ⏳ açık | kullanıcı/karar veya kapsam dışı |
+
+**Güncel sayılar (60 kitap):** 23.380 chunk · 113.682 varlık · 85.581 ilişki · 111.122 kart · 57 PDF / 25.412 s. + 3 md · 30/30 kabul (29 native + 1 fallback) · 156 test.

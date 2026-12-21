@@ -466,7 +466,7 @@ bir gezginle (`space_explore.py`) gezilir.
 | metin | `cleaned/<kitap>/<kitap>.md` | Markdown; sayfa işaretleri `<!-- s.N -->` ({{books_with_pages}}/{{books}} kitapta var) |
 | vektör | `index/vector/_all.meta.jsonl` + `_all.npy` | {{chunks}} chunk `{book,p0,p1,text}` · `_all.npy` bge-m3 1024d (GPU'lu arama) |
 | graf | `outputs/logs/graph_entities_clean.jsonl` + `graph_edges_clean.jsonl` | {{entities}} varlık `{h,file,name,type,desc}` · {{relations}} ilişki `{h,file,from,to,type,evidence}` |
-| kart | `index/fact_cards/cards.jsonl` + `cards.npy` | {{cards}} kart `{name,type,text,books,deg}` — sayfa referansı yok |
+| kart | `index/fact_cards/cards.jsonl` + `cards.npy` (+ `cards.pages.tsv`) | {{cards}} kart `{name,type,text,books,deg}` · sayfa önerileri `cards.pages.tsv` (varsa; `space_explore.py card <ad>`) |
 | ham | `sources/raw/*.pdf` | {{pdfs}} PDF (taşımada çıkarılabilir) |
 | paket | `manifest.json` · `index/space_map.json` · `index/toc.jsonl` · `index/entity_index.tsv` | bu paketle üretilen harita/dizinler |
 
@@ -564,7 +564,7 @@ sayımlar: `manifest.json`.
 | `sources/` | ham kaynaklar: `raw/*.pdf`, `manifest.yaml`, `kitap_listesi.csv` |
 | `cleaned/` | kitap başına Markdown: `<kitap>/<kitap>.md` (sayfa işaretleri `<!-- s.N -->`) |
 | `index/vector/` | `_all.meta.jsonl` (chunk metni + sayfa) + `_all.npy` (bge-m3 1024d) |
-| `index/fact_cards/` | `cards.jsonl` + `cards.npy` (sayfa referansı yok; kitap adı var) |
+| `index/fact_cards/` | `cards.jsonl` + `cards.npy` (bge-m3 vektörleri) + `cards.pages.tsv` (kart→sayfa önerileri, varsa) |
 | `index/lightrag/` | LightRAG deposu (hibrit fallback) |
 | `index/space_map.json` · `index/toc.jsonl` · `index/entity_index.tsv` | bu paketin gezinme dosyaları |
 | `outputs/logs/` | `graph_entities_clean.jsonl`, `graph_edges_clean.jsonl`, marker logları |
@@ -698,7 +698,12 @@ def main(argv=None):
     no_pdf = [b["slug"] for b in books if not b["has_raw_pdf"]]
     notes.append(f"sources/raw: {len(raw_slugs)} PDF; ham PDF'i olmayan {len(no_pdf)} kitap: {', '.join(no_pdf) if no_pdf else 'yok'}."
                  if no_pdf else f"sources/raw: {len(raw_slugs)} PDF (tüm kitapların ham PDF'i var).")
-    notes.append(f"fact_cards: {fmt_n(n_cards)} kart; sayfa referansı yok (yalnız kitap adı: books alanı).")
+    cards_pages = index_dir / "fact_cards" / "cards.pages.tsv"
+    if cards_pages.exists():
+        cp_n = max(0, count_lines(cards_pages) - 1)
+        notes.append(f"fact_cards: {fmt_n(n_cards)} kart; kart→sayfa önerileri index/fact_cards/cards.pages.tsv ({fmt_n(cp_n)} satır).")
+    else:
+        notes.append(f"fact_cards: {fmt_n(n_cards)} kart; sayfa referansı yok (yalnız kitap adı: books alanı).")
     notes.append(
         f"entity_index.tsv: {fmt_n(len(ent_rows))} tekil varlık adı ({fmt_n(n_entities)} kayıt); derece "
         "graph_edges_clean.jsonl'den ada göre (Türkçe-duyarlı fold) hesaplandı; sütunlar: name, type, degree, "
@@ -805,7 +810,7 @@ def main(argv=None):
             },
             "cards": {
                 "path": "index/fact_cards/cards.jsonl + cards.npy",
-                "what": "fact-card {name,type,text,books,deg}; cards.npy satırı = cards.jsonl satırı; sayfa referansı yok",
+                "what": "fact-card {name,type,text,books,deg}; cards.npy satırı = cards.jsonl satırı; sayfa önerileri cards.pages.tsv (varsa)",
                 "cards": counts["cards"],
             },
             "cleaned": {
@@ -853,7 +858,7 @@ def main(argv=None):
             "search LEXICAL'dir (BM25, GPU'suz): Türkçe büyük/küçük harf ve diakritik duyarsız (ucak = Uçak, phugoid = Phugoid).",
             "Chunk metinleri ağırlıklı İngilizcedir; Türkçe kavram adları için card/entity kullan (kartlar Türkçe özet içerir).",
             "Atıf: [K: kitap, s.X]; sayfa bilgisi yoksa (p0=0) [K: kitap].",
-            "Kartlarda sayfa referansı yoktur; sayfa bulmak için search bağlamı + read <kitap> <sayfa> kullan.",
+            "Kart sayfa önerileri cards.pages.tsv'de (varsa) — space_explore.py card <ad> gösterir; tam metin için read <kitap> <sayfa>.",
         ],
     }
 

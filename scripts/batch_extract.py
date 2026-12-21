@@ -10,6 +10,15 @@ Kullanım:
   <petek>/outputs/logs/graph_entities.jsonl / graph_edges.jsonl
   <petek>/outputs/logs/extract_state.json (checkpoint) / extract_metrics.csv
 
+extract_metrics.csv (mevcut 5 sutun; baslik yok):
+  bnum, chunk_sayisi, sure_sn, durum(ok|err), hata (bos ya da orn. hata:None / json:JSONDecodeError /
+  ask-istisna:RuntimeError / eksik-chunk:1/5)
+
+Cikis kodu: 0 = tum batch'ler basarili; 2 = en az bir batch basarisiz (bos yanit, istisna, JSON/sema
+hatasi ya da eksik chunk). Basarisiz batch'lerin chunk'lari extract_state.json'a YAZILMAZ; sonraki
+calistirmada resume ile otomatik yeniden denenir. Boylece eksik sessiz kalmaz (kovan_grind rc=2'yi
+hata olarak isler).
+
 Petek koku: --petek adı -> <KOVAN_SPACES_DIR>/<ad>; verilmezse kovan_paths.space_root()
 (KOVAN_SPACE -> KOVAN_SPACE_NAME -> config.yaml içeren ilk petek).
 """
@@ -118,8 +127,24 @@ def parse_json(s):
     return json.loads(s)
 
 LOCK = threading.Lock()
+RETRY_DELAY_S = 2.0  # gecici ag/servis hatalarina karsi tek retry oncesi bekleme (sn)
+RC_FAIL = 2          # en az bir batch basarisiz -> CLI cikis kodu
+
+
+def _dict_items(v):
+    """LLM yanitindaki liste alani guvenli oku: yalniz dict ogeler (bozuk tip -> bos)."""
+    return [x for x in v if isinstance(x, dict)] if isinstance(v, (list, tuple)) else []
+
+
+def retry_sleep(seconds=None):
+    """Retry oncesi bekleme (testler RETRY_DELAY_S=0 ile aninda gecer)."""
+    s = RETRY_DELAY_S if seconds is None else seconds
+    if s and s > 0:
+        time.sleep(s)
+
 
 def run_batch(llm, batch, ents, rels):
+    """Tek batch: (hs, res|None, sure_sn, hata|None). Hata durumunda res None'dir."""
     prompt = (SYSTEM + "\n\n" + USER_TMPL.format(
         entities=ents, relations=rels, n=len(batch),
         chunks="\n\n".join(f"--- PARÇA {i} ({b['file']}:{b['idx']}) ---\n{b['text']}"
@@ -134,16 +159,23 @@ def run_batch(llm, batch, ents, rels):
         except Exception as e:
             if deneme == 2:
                 return hs, None, time.time() - t0, f"ask-istisna:{type(e).__name__}"
-            time.sleep(2)
+            retry_sleep()
     dt = time.time() - t0
+    if not isinstance(r, dict):
+        return hs, None, dt, f"hata:yanit-tipi:{type(r).__name__}"
     if r.get("error") or not r.get("text"):
         return hs, None, dt, f"hata:{r.get('error')}"
     try:
-        return hs, parse_json(r["text"]), dt, None
+        res = parse_json(r["text"])
     except Exception as e:
         return hs, None, dt, f"json:{type(e).__name__}"
+    if not isinstance(res, dict) or not isinstance(res.get("chunks"), list):
+        return hs, None, dt, "json:sema (chunks listesi yok)"
+    return hs, res, dt, None
 
-def main():
+
+def main(argv=None, llm=None):
+    """Toplu çıkarım. Dönüş: 0 (tüm batch'ler ok) ya da RC_FAIL=2 (en az bir başarısız batch)."""
     global PETEK_ROOT
     ap = argparse.ArgumentParser()
     ap.add_argument("--petek", default="", help="petek adi (bos: KOVAN_SPACE / varsayilan petek)")
@@ -151,14 +183,14 @@ def main():
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--book", default="")
     ap.add_argument("--workers", type=int, default=0)
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     if args.petek:
         PETEK_ROOT = kp.space_root(args.petek)
 
-    from kovan_llm import KovanLLM
-
-    llm = KovanLLM(poll_interval=0.5)
-    workers = args.workers or int(__import__("os").environ.get("KOVAN_MAX_CONCURRENCY", "8"))
+    if llm is None:
+        from kovan_llm import KovanLLM
+        llm = KovanLLM(poll_interval=0.5)
+    workers = args.workers or int(os.environ.get("KOVAN_MAX_CONCURRENCY", "8"))
     chunks = load_chunks(args.book or None)
     if args.limit:
         chunks = chunks[: args.limit]
@@ -172,32 +204,67 @@ def main():
     kp.ensure_dir(PETEK_ROOT / "outputs" / "logs")
     metrics = open(PETEK_ROOT / "outputs" / "logs" / "extract_metrics.csv", "a", encoding="utf-8")
     done = [0]
+    stats = {"ok": 0, "fail": 0, "chunk_ok": 0, "chunk_fail": 0}
+    fail_reasons = {}
+
     def work(bnum, batch):
-        hs, res, dt, err = run_batch(llm, batch, ents, rels)
+        try:
+            hs, res, dt, err = run_batch(llm, batch, ents, rels)
+        except Exception as e:  # beklenmedik istisna kosuyu cokertmez; batch basarisiz sayilir
+            hs = [hashlib.sha1(b["text"].encode()).hexdigest()[:12] for b in batch]
+            res, dt, err = None, 0.0, f"ic-istisna:{type(e).__name__}"
         with LOCK:
-            if res:
+            ok_n = 0
+            if res is not None:
+                seen = {}
                 for item in res.get("chunks", []):
+                    if not isinstance(item, dict):
+                        continue
                     i = item.get("index", -1)
-                    if 0 <= i < len(batch):
-                        for e in item.get("entities", []):
-                            jdump("graph_entities.jsonl", {"h": hs[i], "file": batch[i]["file"], **e})
-                        for rel in item.get("relations", []):
-                            jdump("graph_edges.jsonl", {"h": hs[i], "file": batch[i]["file"], **rel})
-                for h in hs:
-                    st[h] = "ok"
+                    if isinstance(i, int) and 0 <= i < len(batch) and i not in seen:
+                        seen[i] = item
+                for i in range(len(batch)):
+                    item = seen.get(i)
+                    if item is None:
+                        continue
+                    for e in _dict_items(item.get("entities")):
+                        jdump("graph_entities.jsonl", {"h": hs[i], "file": batch[i]["file"], **e})
+                    for rel in _dict_items(item.get("relations")):
+                        jdump("graph_edges.jsonl", {"h": hs[i], "file": batch[i]["file"], **rel})
+                    st[hs[i]] = "ok"
+                    ok_n += 1
+                missing = len(batch) - ok_n
+                if missing > 0 and err is None:
+                    err = f"eksik-chunk:{missing}/{len(batch)}"
+            if err is None:
+                stats["ok"] += 1
+                stats["chunk_ok"] += len(batch)
                 metrics.write(f"{bnum},{len(batch)},{dt:.1f},ok,\n")
             else:
+                stats["fail"] += 1
+                stats["chunk_ok"] += ok_n
+                stats["chunk_fail"] += len(batch) - ok_n
+                fail_reasons[err] = fail_reasons.get(err, 0) + 1
                 metrics.write(f"{bnum},{len(batch)},{dt:.1f},err,{err}\n")
+            metrics.flush()
             done[0] += 1
             if done[0] % 5 == 0:
                 state_save(st)
                 print(f"  ilerleme: {done[0]}/{len(batches)} batch", flush=True)
 
-    with cf.ThreadPoolExecutor(max_workers=workers) as ex:
-        list(ex.map(lambda t: work(*t), enumerate(batches)))
-    state_save(st)
-    metrics.close()
+    try:
+        with cf.ThreadPoolExecutor(max_workers=workers) as ex:
+            list(ex.map(lambda t: work(*t), enumerate(batches)))
+    finally:
+        state_save(st)
+        metrics.close()
+    print(f"batch: {len(batches)} | ok: {stats['ok']} | basarisiz: {stats['fail']} | "
+          f"chunk: {stats['chunk_ok']}/{len(todo)} islendi, {stats['chunk_fail']} basarisiz", flush=True)
+    if fail_reasons:
+        print("basarisiz nedenler: " + ", ".join(f"{k}={v}" for k, v in sorted(fail_reasons.items())),
+              flush=True)
     print("BITTI. state:", len(st), "chunk islendi.", flush=True)
+    return RC_FAIL if stats["fail"] else 0
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

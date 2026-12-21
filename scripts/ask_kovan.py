@@ -24,6 +24,7 @@ CARDSD = ROOT / "index" / "fact_cards"
 MODEL_EMB = kp.resolve_model_dir(kp.MODEL_EMB_REPO, default=None)
 MODEL_RR = None  # ilklemede bulunur (kp.reranker_model_dir)
 _CARDS = None     # (embeddings, meta) tembel yuklenir
+_CARD_SIM_CHUNK = 8192  # cards.npy (float16 mmap) benzerlik hesabi: blok blok float32'ye cevrilir
 
 def rerank_model():
     global MODEL_RR
@@ -60,7 +61,10 @@ def retrieve(q, top_k=5, cand=24):
     return [(meta[top[i]], float(scores[i])) for i in order]
 
 def _cards_data():
-    """Kaldıraç 3: fact-card indeksi (cards.npy + cards.jsonl) — yoksa None."""
+    """Kaldıraç 3: fact-card indeksi (cards.npy + cards.jsonl) — yoksa None.
+
+    cards.npy float16 (veya eski float32) olabilir; mmap ile okunur, satır sırası cards.jsonl ile aynıdır.
+    """
     global _CARDS
     if _CARDS is None:
         npy = CARDSD / "cards.npy"
@@ -69,9 +73,23 @@ def _cards_data():
             _CARDS = (None, None)
         else:
             E = np.load(npy, mmap_mode="r")
-            meta = [json.loads(l) for l in open(js, encoding="utf-8")]
+            with open(js, encoding="utf-8") as f:
+                meta = [json.loads(l) for l in f]
             _CARDS = (E, meta)
     return _CARDS
+
+def _card_sims(E, qv, chunk=_CARD_SIM_CHUNK):
+    """E (n×d, mmap; float16/float32) @ qv (float32) → float32 benzerlik vektoru.
+
+    Blok blok float32'ye çevrilir: float16 mmap tümüyle belleğe yüklenmez, matmul float32'de yapılır.
+    """
+    n = int(E.shape[0])
+    out = np.empty(n, dtype=np.float32)
+    step = max(1, int(chunk))
+    for s in range(0, n, step):
+        blk = np.asarray(E[s:s + step], dtype=np.float32)
+        out[s:s + blk.shape[0]] = blk @ qv
+    return out
 
 def retrieve_cards(q, top_k=3, cand=12, esik=0.05):
     """Soruya en yakin graf varlik kartlari: embed -> on-secim -> rerank -> esik."""
@@ -80,7 +98,7 @@ def retrieve_cards(q, top_k=3, cand=12, esik=0.05):
         return []
     m = emb_model()
     qv = m.encode([q], normalize_embeddings=True).astype(np.float32)[0]
-    sims = np.asarray(E @ qv)
+    sims = _card_sims(E, qv)
     top = np.argsort(-sims)[:cand]
     rr = rerank_model()
     scores = rr.predict([(q, meta[i]["text"]) for i in top], show_progress_bar=False)

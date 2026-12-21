@@ -299,6 +299,19 @@ bge-m3 ile yenilendi). Kanıt→sayfa eşlemesi `runtime/scripts/kanit_sayfa.py`
 `cards.npy`'ye dokunulmadı; 2. maddedeki kart sayfası yan dosyası yapılmadı. Ayrıntı, öncesi/sonrası tablo, geri alma
 ve kalan sınırlar: `runtime/docs/veri_onarimi.md` (space kopyası: `outputs/raporlar/veri_onarimi_2026-12-21.md`).
 
+**Durum notu (2026-12-21, A1 — kart verisi, uygulandı):** Kartlar tüm varlıkları kapsayacak şekilde genişletildi
+(`cards.jsonl` 82.947 → **86.171 kart**; 88.000 varlık kaydının tamamı; seçim dışı kalan 3.224 anahtar eklendi, eski
+82.947 kartın ad/tip/metin/`deg` içeriği korundu — 88.000 kayıt `name.lower()` ile 86.171 karta gruplanır) ve
+`cards.npy` **float16** kaydedildi (339,8 MB → 176,5 MB; `ask_kovan.py` blok blok float32'ye çevirip kullanır;
+NaN 0, smoke top-3 alâkalı, alan dışı skorlar < 0.05). 2. maddedeki kart→sayfa yan dosyası bu kez üretildi:
+`runtime/scripts/kart_sayfa.py` → `index/fact_cards/cards.pages.tsv` (66.448 ad satırı; biçim `name\ttype\tpages`,
+`pages=kitap:s.N,...`, en iyi 6 çift / 220 kar; **86.171 kartın 65.783'ünde (%76,3)** sayfa önerisi).
+`space_explore.py card` `cards.pages.tsv` varsa her eşleşen kartın altında `sayfa: kitap s.N, s.M · …` satırı gösterir
+(dosya yoksa eski çıktı birebir). `space_pack.py` yeniden koşuldu (`manifest.json` kart 86.171, index 663,5 MB;
+`toc.jsonl`/`entity_index.tsv` bayt bayt aynı). `space_pack.py` ve `SPACE_GUIDE.template.md` içindeki sabit
+"sayfa referansı yok" metinleri A1'in dosya kapsamı dışında kaldığı için güncellenmedi (bilinen doküman artığı).
+Ayrıntı, öncesi/sonrası, smoke kanıtları, geri alma: `runtime/docs/kart_verisi.md`.
+
 ---
 
 ## 7. Bilinen sınırlar / notlar

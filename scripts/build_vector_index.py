@@ -69,6 +69,7 @@ def main():
 
     books = sorted(d for d in CLEAN.iterdir() if d.is_dir())
     all_meta, all_emb = [], []
+    seen_texts = set()  # birebir ayni metinli kopya chunk'lar _all'da bir kez tutulur
     for bi, d in enumerate(books, 1):
         md = d / f"{d.name}.md"
         if not md.exists():
@@ -92,9 +93,24 @@ def main():
                     w.write(json.dumps({"book": b, "p0": a, "p1": z, "text": t[:500]},
                                        ensure_ascii=False) + "\n")
             print(f"[{bi}/{len(books)}] {d.name}: {E.shape[0]} chunk ({time.time()-t0:.0f} sn)", flush=True)
-        for ln in met.read_text(encoding="utf-8").splitlines():
-            all_meta.append(ln)
-        all_emb.append(E)
+        met_lines = met.read_text(encoding="utf-8").splitlines()
+        if len(met_lines) != E.shape[0]:
+            # beklenmedik uyumsuzluk: dokunmadan ekle (satır hizası korunur)
+            all_meta.extend(met_lines)
+            all_emb.append(E)
+            continue
+        keep_idx = []
+        for j, ln in enumerate(met_lines):
+            try:
+                txt = json.loads(ln).get("text", "")
+            except Exception:
+                txt = ln
+            if txt in seen_texts:
+                continue
+            seen_texts.add(txt)
+            keep_idx.append(j)
+        all_meta.extend(met_lines[j] for j in keep_idx)
+        all_emb.append(E[keep_idx] if len(keep_idx) != len(met_lines) else E)
 
     E_all = np.vstack(all_emb)
     np.save(IDXD / "_all.npy", E_all)
@@ -104,9 +120,11 @@ def main():
     # altin sorular butun indekse karsi
     qs = yaml.safe_load(open(ROOT / "eval" / "questions.yaml", encoding="utf-8"))
     queries = [(q["id"], q["soru"]) for q in qs]
-    queries += [("xtra1", "roll damping nedir ve hangi parametreler etkiler?"),
-                ("xtra2", "PID kontroloru ucun aracta neden yeterli olur ya da olmaz?"),
-                ("xtra3", "Kalman filtresi UAV navigasyonunda nerede kullanilir?")]
+    _ids = {qid for qid, _ in queries}
+    queries += [(qid, q) for qid, q in [("xtra1", "roll damping nedir ve hangi parametreler etkiler?"),
+                                        ("xtra2", "PID kontroloru ucun aracta neden yeterli olur ya da olmaz?"),
+                                        ("xtra3", "Kalman filtresi UAV navigasyonunda nerede kullanilir?")]
+                if qid not in _ids]
     Q = model.encode([q for _, q in queries], batch_size=8, normalize_embeddings=True,
                      show_progress_bar=False).astype(np.float32)
     S = Q @ E_all.T

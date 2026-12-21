@@ -2,10 +2,16 @@
 
 Girdi : outputs/logs/graph_entities_clean.jsonl + graph_edges_clean.jsonl
 Çıktı : index/fact_cards/cards.jsonl  (her satır: {"name","type","text","books","deg"})
-        index/fact_cards/cards.npy    (float32, bge-m3 1024d; satır sırası = cards.jsonl)
+        index/fact_cards/cards.pages.tsv (opsiyonel yan dosya; kart_sayfa.py üretir —
+                                          kart adı → kitap:sayfa önerileri; bu script yazmaz)
+        index/fact_cards/cards.npy    (float16, bge-m3 1024d; satır sırası = cards.jsonl)
 
 Kart = varlık adı + tip + açıklama(lar) + en iyi ilişkiler (kanıt kısaltmalı) + kaynak kitaplar.
-Seçim: en az bir ilişkisi olan (deg >= 1) veya açıklaması >= 40 karakter olan varlıklar.
+Seçim: TÜM varlıklar (eski "deg >= 1 veya açıklama >= 40 kar" süzgeci kaldırıldı). Varlıklar
+eskisi gibi `name.lower()` ile gruplanır (aynı adın büyük/küçük harf varyantları tek kartta;
+88.000 kayıt → 86.171 kart). İlişkisiz/kısa açıklamalı varlıklarda da metin anlamlıdır:
+"ad (tip). [açıklama.] [Kaynak: kitaplar.]".
+Embedding float16 kaydedilir (dosya ~yarı boyut; ask_kovan.py float16 mmap'i destekler).
 
 Kullanım: py build_fact_cards.py [--limit N]   (limit: sadece ilk N kart — hızlı test)
 """
@@ -22,21 +28,24 @@ ROOT = kp.space_root()
 LOGS = ROOT / "outputs" / "logs"
 OUT = ROOT / "index" / "fact_cards"
 MODEL = kp.resolve_model_dir(kp.MODEL_EMB_REPO, default=None)
+EMB_DTYPE = np.float16          # cards.npy dtype'i (float32 → float16: ~340 MB → ~170 MB)
 
 
 def load_jsonl(p):
     rows, bad = [], 0
-    for ln in open(p, encoding="utf-8", errors="replace"):
-        try:
-            rows.append(json.loads(ln))
-        except Exception:
-            bad += 1
+    with open(p, encoding="utf-8", errors="replace") as f:
+        for ln in f:
+            try:
+                rows.append(json.loads(ln))
+            except Exception:
+                bad += 1
     return rows, bad
 
 
-def build_cards(max_edges=5, edge_chars=110, desc_chars=260):
-    ents, ebad = load_jsonl(LOGS / "graph_entities_clean.jsonl")
-    edges, rbad = load_jsonl(LOGS / "graph_edges_clean.jsonl")
+def build_cards(max_edges=5, edge_chars=110, desc_chars=260, logs_dir=None):
+    logs = Path(logs_dir) if logs_dir is not None else LOGS
+    ents, ebad = load_jsonl(logs / "graph_entities_clean.jsonl")
+    edges, rbad = load_jsonl(logs / "graph_edges_clean.jsonl")
     print(f"okunan: varlik {len(ents)} (bozuk {ebad}) | iliski {len(edges)} (bozuk {rbad})", flush=True)
 
     names = defaultdict(Counter)     # key -> isim varyantlari
@@ -75,8 +84,7 @@ def build_cards(max_edges=5, edge_chars=110, desc_chars=260):
         dlist = descs.get(k, [])
         dtext = " | ".join(dlist[:2])[:desc_chars]
         deg = len(adj.get(k, []))
-        if deg == 0 and len(dtext) < 40:
-            continue
+        # eski suzgec (deg == 0 ve len(dtext) < 40 → atla) kaldirildi: her varlik anahtari kart olur.
         # iliskiler: kaniti olanlari one al, tekrarlari at
         seen, rel = set(), []
         for other, tip, ev, _f in sorted(adj.get(k, []), key=lambda x: (not x[2], -len(x[2]))):
@@ -102,6 +110,13 @@ def build_cards(max_edges=5, edge_chars=110, desc_chars=260):
     # önem sırası: derece + açıklama uzunluğu (önemli olanlar başta; kesme yok)
     cards.sort(key=lambda c: (-(c["deg"] * 2 + min(len(c["text"]), 400) / 50), c["name"].lower()))
     return cards
+
+
+def save_card_vectors(path, E):
+    """Kart vektörlerini EMB_DTYPE (float16) olarak kaydeder; kaydedilen diziyi döndürür."""
+    E16 = np.asarray(E, dtype=EMB_DTYPE)
+    np.save(path, E16)
+    return E16
 
 
 def main():
@@ -135,8 +150,13 @@ def main():
     t1 = time.time()
     E = m.encode(texts, batch_size=args.batch_size, normalize_embeddings=True,
                  show_progress_bar=False).astype(np.float32)
-    np.save(OUT / "cards.npy", E)
-    print(f"embedding: {E.shape} | {time.time()-t1:.0f} sn | toplam {time.time()-t0:.0f} sn", flush=True)
+    E16 = save_card_vectors(OUT / "cards.npy", E)
+    npy_mb = (OUT / "cards.npy").stat().st_size / 1048576
+    nan = int(np.isnan(E16).sum())
+    print(f"embedding: {E16.shape} dtype {E16.dtype} | {npy_mb:.1f} MB | NaN {nan} | "
+          f"{time.time()-t1:.0f} sn | toplam {time.time()-t0:.0f} sn", flush=True)
+    print(f"dogrulama: cards.jsonl {len(cards)} satir · cards.npy {E16.shape[0]} satir · esit={len(cards) == E16.shape[0]}",
+          flush=True)
     print("BITTI:", OUT / "cards.npy", flush=True)
 
 

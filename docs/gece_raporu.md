@@ -248,3 +248,30 @@ Red muhasebesi düzeltmesi: README'deki "26" hatalıydı → **42 reddedilen (17
 - **Desktop `server_start.bat` + `server_start/world-map.mjs` düzeltildi:** CLI keşfi (PATH → `%LOCALAPPDATA%\ivmeX\cli\ivme.exe`), `spawn(ivme.exe, ["serve","--port","4096"])` (shell yok, gerçek PID), mevcut sunucu varsa çift başlatma yok + `taskkill` mevcut sunucuya dokunmuyor, durum paneli PID/mevcut sunucu gösterir. Yedek: `Temp\ivmex\server_start_yedek_2026-12-21\`.
 - **Canlı doğrulama:** 4096'da gerçek `ivme.exe serve --port 4096` (OPENCODE_PASSWORD=test123) çalışıyor; geçici proxy kaldırıldı. KovanLLM: (1) `.env` → 4096 OK (~1.6 sn), (2) ölü port 4095 → keşif 32344 OK, (3) yanlış şifre 401 → keşif 32344 OK. Orijinal hata senaryosu (ac002 LightRAG fallback) varsayılan `.env` ile başarıyla cevaplandı.
 - **Docs:** `docs/api_kesif.md` güncelleme bölümü, README LLM kanalı notu.
+
+
+---
+
+# 18. 2026-12-21 (3. tur, akşam) — Açık kalanların kapatılması: kart verisi, doğrulama, ölçek, korpus 46→60, 2. petek eval/LightRAG
+
+**A1 — Kart verisi (tamamlandı)**
+- "5.053 kartsız varlık" = `88.000 − 82.947` çıkarmasıydı; gerçek: `name.lower()` gruplamasıyla 86.171 tekil anahtar, eski süzgeç 3.224'ünü dışarıda bırakmış. Süzgeç kaldırıldı → **tüm varlıklar kapsanır**; `cards.npy` **float16** (324 MB → 168 MB @ 86.171; yeni grafla 111.122 kart · 217 MB).
+- `kart_sayfa.py` → `cards.pages.tsv` (kart→sayfa önerileri; %76,8 kapsama; `space_explore card` gösterir). `ask_kovan` float16 uyumu (`_card_sims` blok blok float32). `tests/test_kart_sayfa.py` 14 + `tests/test_fact_cards.py` 15. `docs/kart_verisi.md`.
+
+**A2 — Dayanıklılık + doğrulama + ölçek (tamamlandı)**
+- `batch_extract.py`: başarısız batch sayacı + `extract_metrics.csv` satırı + özet; başarısız batch varsa **rc=2** (başarısız chunk'lar state'e yazılmaz → resume); `tests/test_batch_extract.py` 11 test.
+- **30 sorunun `kaynak_yer` otomatik doğrulaması:** **21 OK · 6 düzeltildi · 3 açık** (xtra1 s.385-387, xtra6 s.206-211, xtra4 s.242-246, xtra15 s.283-288, xtra16 s.161-165, xtra18 s.309-310; ac002/xtra2/xtra3 doğrulanamadı — önerilerle). `eval/questions.yaml`'a `dogrulama` alanı. `docs/kaynak_dogrulama.md`, `docs/soru_seti_30.md` güncel.
+- **Ölçek (`olcek_bench.py`, 37,8 sn):** `_all` brute-force 3,5 ms/sorgu (87 MB); mmap+chunk 3,3 ms; `cards.npy` float16 → float32 dökümle 13,7 ms; LanceDB IVF-PQ (nprobes=16, refine=5) **9,8 ms · Recall@24 %100**; 500k projeksiyonu: `_all` 1,9 GB + cards 3,7 GB; ANN eşiği ~150-200k satır. `docs/olcek_notu.md`.
+
+**A3 — Korpus genişletme kaynakları + ikinci petek (tamamlandı)**
+- 3 eksik başlık (Johnson/Prouty, Kailath, Angelov) için yasal açık tam kopya **yok** (archive.org lending/DRM, Wiley paywall; korsan kullanılmadı). Stepniewski & Keys *Rotary-Wing Aerodynamics* Cilt I–II (NASA CR-3082/3083, kamu malı) bulundu.
+- `inbox`'a **14 PDF / 1.235 sayfa / 50,4 MB**: 2 Stepniewski cildi + 6 NASA NTRS raporu + 6 arXiv makalesi (hepsi doğrulanmış, açık lisanslı). `docs/korpus_genisletme.md`, `sources/manifest.yaml` (+14 kayıt).
+- `makine-ogrenmesi`: eval **3 → 10 soru** (6 makale); LightRAG indeksi **6 doküman · 26 chunk · 994 varlık · 1.558 ilişki** (~31,7 dk); `hybrid_ask --eval`: **6 native + 4 LightRAG-fallback, 0 RED** (236 sn); alan dışı 2 soru → dürüst RED. `docs/ikinci_petek_eval.md`.
+
+**Lead — 14 PDF'in öğütülmesi + final doğrulama**
+- `kovan_grind` ile: intake 8,4 sn (14/14) · verify 2,1 sn · convert 55,5 sn (marker native) → **60 kitap**; vector 103 sn → `_all` **23.380 chunk** (12 kopya `_all`'dan düşürüldü; `build_vector_index.py`'ye kalıcı dedupe); graph → 13.425/13.425 chunk (%100; 4096 çöküşü **gateway keşfi** ile atlatıldı; 530 chunk'lık kalan kısım retry'larla tamamlandı, 5 index sayfası `--batch-size 1` ile geçti) → norm: **113.682 varlık / 85.581 ilişki**; `kanit_sayfa`: 85.581 kenar, **%88,9** sayfa eşleşmesi; cards: **111.122 kart** (float16, 217 MB, 726 sn); `kart_sayfa`: 85.978 satır; pack: toc 1.544 · entity_index 110.650 · index 740,8 MB.
+- **Bulunan hata:** `kovan_grind` kart kapısı, `cards` state'i yokken eski kartları "temel alındı" diye atlıyordu → cleaned md `cards.npy`'den yeniyse yeniden üretme kontrolü eklendi (kart kapısı testleri 2/2 OK). Ayrıca `space_pack.py`/`SPACE_GUIDE`/`space_explore` "kartlarda sayfa yok" metinleri güncellendi.
+- **30 soruluk kabul (60 kitaplık korpus): 30/30 — 29 KOVAN-native + 1 LightRAG-fallback (ac002 rr=0.06), 0 RED, 0 hata.** Toplam 707 sn (~11,8 dk) · medyan 22,2 sn/soru · sıcak arama 0,4–0,8 sn · native 29/29 `[K#]`+`[G#]` · 25/30 dürüstlük notu. 14 yeni kitapla **xtra2 (PID) ve xtra3 (Kalman/UAV) native'e geçti** (önceki koşuda fallback).
+- **Testler:** 156 test OK. **Docs:** `korpus_ogutme_2026-12-21.md`, README güncel.
+
+**Kalan (dürüstlük):** korpus 100 (3 başlık açık kopya yok) · otomatik eşik kalibrasyonu (elle 0.15) · 3 sorunun insan onayı · naval kısmi içerik · ertelenenler (D17-D20) · `ingest_bak` (kullanıcı kararı).

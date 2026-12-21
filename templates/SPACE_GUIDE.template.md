@@ -13,7 +13,7 @@ bir gezginle (`space_explore.py`) gezilir.
 | metin | `cleaned/<kitap>/<kitap>.md` | Markdown; sayfa işaretleri `<!-- s.N -->` ({{books_with_pages}}/{{books}} kitapta var) |
 | vektör | `index/vector/_all.meta.jsonl` + `_all.npy` | {{chunks}} chunk `{book,p0,p1,text}` · `_all.npy` bge-m3 1024d (GPU'lu arama) |
 | graf | `outputs/logs/graph_entities_clean.jsonl` + `graph_edges_clean.jsonl` | {{entities}} varlık `{h,file,name,type,desc}` · {{relations}} ilişki `{h,file,from,to,type,evidence}` |
-| kart | `index/fact_cards/cards.jsonl` + `cards.npy` | {{cards}} kart `{name,type,text,books,deg}` — sayfa referansı yok |
+| kart | `index/fact_cards/cards.jsonl` + `cards.npy` (+ `cards.pages.tsv`) | {{cards}} kart `{name,type,text,books,deg}` · sayfa önerileri `cards.pages.tsv` (varsa; `space_explore.py card <ad>`) |
 | ham | `sources/raw/*.pdf` | {{pdfs}} PDF (taşımada çıkarılabilir) |
 | paket | `manifest.json` · `index/space_map.json` · `index/toc.jsonl` · `index/entity_index.tsv` | bu paketle üretilen harita/dizinler |
 

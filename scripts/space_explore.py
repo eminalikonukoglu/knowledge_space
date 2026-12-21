@@ -7,7 +7,7 @@ Bir KOVAN space klasörünün içinde context'i doldurmadan gezilmek için komut
   books                                   kitap listesi: slug, chunk, sayfa, md KB, PDF
   toc <kitap> [--page N]                  kitabın başlıkları (index/toc.jsonl)
   search "<sorgu>" [--k 5]                lexical BM25 araması (_all.meta.jsonl; Türkçe-duyarlı)
-  card "<ad>"                             fact-card arama (cards.jsonl; en fazla 3 kart)
+  card "<ad>"                             fact-card arama (cards.jsonl; en fazla 3 kart; cards.pages.tsv varsa sayfa önerisi)
   entity "<ad>"                           graf varlığı + ilişkileri (en fazla 10 ilişki; index/edge_pages.tsv varsa kanıt sayfası da)
   read <kitap> <sayfa>                    sayfanın chunk metni (p0 <= sayfa <= p1)
   stats                                   dosya bazlı sayımlar
@@ -32,6 +32,7 @@ DEFAULT_MAX_TOKENS = 1200
 K1, B = 1.5, 0.75              # BM25 parametreleri
 CONTEXT_CHARS = 300            # search sonuç bağlamı (~300 kar)
 MAX_CARD_CHARS = 1100          # tek kart metni üst sınırı
+CARD_PAGE_LINE_CHARS = 160     # kart altındaki "sayfa: ..." satırı üst sınırı (cards.pages.tsv varsa)
 MAX_ENTITY_CHARS = 160         # varlık açıklaması üst sınırı
 MAX_EVIDENCE_CHARS = 110       # ilişki kanıtı üst sınırı
 
@@ -42,7 +43,7 @@ komutlar:
   books                                 kitap listesi (chunk, sayfa, md KB, PDF)
   toc <kitap> [--page N]                kitabın başlıkları (index/toc.jsonl)
   search "<sorgu>" [--k N]              lexical BM25 araması (_all.meta.jsonl; GPU'suz)
-  card "<ad>"                           fact-card arama (cards.jsonl; en fazla 3)
+  card "<ad>"                           fact-card arama (cards.jsonl; en fazla 3; sayfa önerisi)
   entity "<ad>"                         graf varlığı + ilişkileri (en fazla 10)
   read <kitap> <sayfa>                  sayfanın chunk metni (p0<=sayfa<=p1)
   stats                                 dosya bazlı sayımlar
@@ -307,6 +308,8 @@ def cmd_overview(space, budget):
     if toc_file.exists():
         toc_rows = count_lines(toc_file)
         toc_note = f"{fmt_n(toc_rows)} satır"
+    cards_pages_var = (space / "index" / "fact_cards" / "cards.pages.tsv").exists()
+    cards_layer_note = "sayfa önerileri cards.pages.tsv" if cards_pages_var else "sayfa referansı yok, kitap adı var"
     lines = [
         f"KOVAN space: {slug}" + (f" — {title}" if title else ""),
         f"format {man.get('format_version', 'kovan-space/1') if man else 'kovan-space/1'} · üretim {gen} · {genby}"
@@ -320,7 +323,7 @@ def cmd_overview(space, budget):
         f"  metin   cleaned/<kitap>/<kitap>.md          ({with_pages}/{n_books} kitapta sayfa işareti <!-- s.N -->)",
         f"  vector  index/vector/_all.*                ({fmt_n(counts.get('chunks', 0))} chunk {{book,p0,p1,text}}; .npy = GPU'lu arama)",
         f"  graph   outputs/logs/graph_*_clean.jsonl   ({fmt_n(counts.get('entities', 0))} varlık, {fmt_n(counts.get('relations', 0))} ilişki; kanıt metinli)",
-        f"  cards   index/fact_cards/cards.*           ({fmt_n(counts.get('cards', 0))} kart; sayfa referansı yok, kitap adı var)",
+        f"  cards   index/fact_cards/cards.*           ({fmt_n(counts.get('cards', 0))} kart; {cards_layer_note})",
         f"  ham     sources/raw/*.pdf                  ({n_pdf} PDF)",
         "paket: manifest.json · SPACE_GUIDE.md · index/space_map.json · index/toc.jsonl · index/entity_index.tsv"
         + (f" · toc: {toc_note}" if toc_note else ""),
@@ -530,8 +533,62 @@ def cmd_search(space, query, k, budget):
 
 
 # --------------------------------------------------------------------------- #
-# Komut: card (cards.jsonl)
+# Komut: card (cards.jsonl + opsiyonel cards.pages.tsv)
 # --------------------------------------------------------------------------- #
+def load_card_pages(space):
+    """index/fact_cards/cards.pages.tsv varsa {fold(ad): [(kitap, sayfa), ...]}; yoksa {} → eski çıktı."""
+    p = space / "index" / "fact_cards" / "cards.pages.tsv"
+    if not p.is_file():
+        return {}
+    out = {}
+    try:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            f.readline()  # başlık: name\ttype\tpages
+            for line in f:
+                parts = line.rstrip("\r\n").split("\t")
+                if len(parts) < 3:
+                    continue
+                key = fold(parts[0].strip())
+                if not key:
+                    continue
+                pairs = []
+                for item in parts[2].split(","):
+                    item = item.strip()
+                    if not item:
+                        continue
+                    book, sep, pg = item.rpartition(":s.")
+                    if not sep:
+                        book, sep, pg = item.rpartition(":")
+                        if not sep:
+                            continue
+                    try:
+                        page = int(pg)
+                    except ValueError:
+                        continue
+                    if book and page > 0 and (book, page) not in pairs:
+                        pairs.append((book, page))
+                if pairs:
+                    out[key] = pairs
+    except OSError:
+        return {}
+    return out
+
+
+def format_card_pages(pairs, max_len=CARD_PAGE_LINE_CHARS):
+    """[(kitap, sayfa)] → 'sayfa: kitap s.N, s.M · kitap2 s.K' (kitap sırası korunur; max_len'e kırpılır)."""
+    groups, order = {}, []
+    for book, page in pairs:
+        if book not in groups:
+            groups[book] = []
+            order.append(book)
+        if page not in groups[book]:
+            groups[book].append(page)
+    s = " · ".join(f"{b} " + ", ".join(f"s.{p}" for p in groups[b]) for b in order)
+    if max_len and len(s) > max_len:
+        s = s[: max_len - 1].rstrip() + "…"
+    return "sayfa: " + s
+
+
 def cmd_card(space, name, budget):
     t0 = time.time()
     p = space / "index" / "fact_cards" / "cards.jsonl"
@@ -566,7 +623,9 @@ def cmd_card(space, name, budget):
                f"metin araması için: search \"{clean_text(name)}\"", budget)
         return 0
     top = matches[:3]
-    per_text = max(200, min(MAX_CARD_CHARS, (budget * 4) // len(top) - 260))
+    card_pages = load_card_pages(space)      # yoksa {} → çıktı eski davranışla birebir aynı
+    reserve = CARD_PAGE_LINE_CHARS + 6 if card_pages else 0
+    per_text = max(200, min(MAX_CARD_CHARS, (budget * 4) // len(top) - 260 - reserve))
     lines = [f"\"{clean_text(name)}\" → {len(matches)} kart (en iyi {len(top)} gösteriliyor; {elapsed:.2f} sn):"]
     for i, (_g, _nd, _l, _nm, c) in enumerate(top, 1):
         lines.append(f"[{i}] {clean_text(c.get('name'))} · {clean_text(c.get('type'))} · deg {c.get('deg', 0)} · "
@@ -576,7 +635,14 @@ def cmd_card(space, name, budget):
             lines.append("    " + full[: per_text - 1].rstrip() + f"… (+{len(full) - per_text + 1} kar)")
         else:
             lines.append("    " + full)
-    lines.append("not: kartlarda sayfa referansı yoktur (kitap adı var); sayfa için search → read <kitap> <sayfa>.")
+        pairs = card_pages.get(fold(clean_text(c.get("name")))) if card_pages else None
+        if pairs:
+            lines.append("    " + format_card_pages(pairs))
+    if card_pages:
+        lines.append("not: sayfa önerileri kanıt→sayfa eşlemesinden (cards.pages.tsv; en sık sayfa önce); "
+                     "tam metin için read <kitap> <sayfa>.")
+    else:
+        lines.append("not: kartlarda sayfa referansı yoktur (kitap adı var); sayfa için search → read <kitap> <sayfa>.")
     finish("\n".join(lines), budget)
     return 0
 
