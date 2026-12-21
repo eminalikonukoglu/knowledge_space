@@ -84,6 +84,14 @@ Model snapshot yolları hash'e sabitlenmez: `KOVAN_MODELS_DIR`/`HF_HOME` altınd
 embedding/reranker CPU'da çalışır (yavaş ama çalışır); `marker_runner` cihazı
 `TORCH_DEVICE` ile alt sürece geçirir.
 
+**LLM kanalı:** `.env` içindeki `KOVAN_GATEWAY_URL` / `KOVAN_GATEWAY_USER` /
+`KOVAN_GATEWAY_PASSWORD` (ivmeX harness Basic auth; örn. Desktop `server_start.bat` →
+`ivme serve --port 4096`, şifre `test123`). Adres cevapsız kalır veya 401/403 dönerse
+`kovan_llm.KovanLLM` `~/.local/state/ivmex/service.json` (`{"url","password"}`) gibi
+ivmeX servis dosyalarından çalışan gateway'i **otomatik keşfeder** (özel yol:
+`KOVAN_IVME_SERVICE_JSON`). Model, harness'ın varsayılan modelidir
+(2026-12-21: `genel/deepseek`; KovanLLM model seçmez).
+
 ```bash
 # 4) Korpus hattı
 python scripts/pdf_bul_ve_indir.py --archive      # archive.org API ile aday toplama

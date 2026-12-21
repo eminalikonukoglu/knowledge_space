@@ -237,3 +237,14 @@ Red muhasebesi düzeltmesi: README'deki "26" hatalıydı → **42 reddedilen (17
 **Test:** `python -m unittest discover -s tests` → **109 test OK** (test_portability 15 · test_fixes 14 · test_grinder 29 · test_metin 15 · test_kanit_sayfa 21 · test_ret_kalite 15).
 
 **Kalan (P4 sonrası):** kartlara sayfa yan dosyası · yetim (14.679) / kartsız (5.053) varlıklar · ölçek (ANN/LanceDB, `cards.npy` float16) · `aerodynamics-for-naval-aviators` kısmi içerik (~42 s. md / 420 s. PDF) · `batch_extract` başarısız batch sayacının rc'ye yansıması · ikinci petek için LightRAG fallback · 3 eksik başlık · korpus 100 · `kaynak_yer` insan doğrulaması.
+
+
+---
+
+# 17. 2026-12-21 (akşam) — Gateway dayanıklılığı + server_start düzeltmesi
+
+- **Olay:** 30 soruluk ilk eval koşusunda 2 fallback sorusu (`ac002`, `xtra2`) `HATA-LightRAG: HTTP 500` aldı. Kök neden: makine yeniden başlatılınca ivmeX arka plan servisi 4096'dan 32344'e (kendi token'ıyla) taşınmıştı; geçici CLI-köprüsü proxy'si uzun LightRAG prompt'unu argv ile geçirdiği için WinError 206 (32767 karakter sınırı) → 500. Model değişimi (artık `genel/deepseek`; GLM-5.3-Flash katalogda yok) hatanın nedeni değildi — 28 native cevap aynı modelle üretildi ve koşu 30/30 tamamlandı.
+- **`kovan_llm.py` — otomatik gateway keşfi:** Birincil gateway bağlantısı yoksa veya 401/403 dönerse servis dosyaları (`~/.local/state/ivmex/service.json` vb.) okunur, `GET /api/session` ile doğrulanır, istek çalışan adres+şifreyle tekrarlanır (iş parçacığı güvenli; `ask_many` yarışı dahil). `tests/test_kovan_llm.py` (7 test). Toplam test: **116 OK**.
+- **Desktop `server_start.bat` + `server_start/world-map.mjs` düzeltildi:** CLI keşfi (PATH → `%LOCALAPPDATA%\ivmeX\cli\ivme.exe`), `spawn(ivme.exe, ["serve","--port","4096"])` (shell yok, gerçek PID), mevcut sunucu varsa çift başlatma yok + `taskkill` mevcut sunucuya dokunmuyor, durum paneli PID/mevcut sunucu gösterir. Yedek: `Temp\ivmex\server_start_yedek_2026-12-21\`.
+- **Canlı doğrulama:** 4096'da gerçek `ivme.exe serve --port 4096` (OPENCODE_PASSWORD=test123) çalışıyor; geçici proxy kaldırıldı. KovanLLM: (1) `.env` → 4096 OK (~1.6 sn), (2) ölü port 4095 → keşif 32344 OK, (3) yanlış şifre 401 → keşif 32344 OK. Orijinal hata senaryosu (ac002 LightRAG fallback) varsayılan `.env` ile başarıyla cevaplandı.
+- **Docs:** `docs/api_kesif.md` güncelleme bölümü, README LLM kanalı notu.
