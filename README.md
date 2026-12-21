@@ -34,9 +34,9 @@ PDF Toplama ──► Bütünlük Denetimi ──► Markdown ──► Çift İ
 
 | Katman | Ölçüm | Doğrulama |
 |--------|-------|-----------|
-| Korpus | **44 PDF / 24.456 sayfa** | SHA256 kopya taraması + 5 nokta derin örnekleme; 42 reddedilen (17 DRM + 25 yanlış eşleşme) |
-| Vektör indeks | **21.574 chunk × 1024** | md↔indeks 44/44 birebir uyum denetimi |
-| Bilgi grafiği | **29.037 varlık / 22.178 ilişki** (14 kitap) | kanonik tip dağılımı, kanıt sütunlu çıkarım |
+| Korpus | **46 kitap** — 42 doğrulanmış PDF / 23.497 sayfa + 4 DRM-kaynaklı kitap (md'den) | SHA256 örnekleme; DRM/yanlış eşleşmeler `rejected\` altında ayrı |
+| Vektör indeks | **22.477 chunk × 1024** (46 kitap) | md↔indeks 46/46 birebir uyum |
+| Bilgi grafiği | **88.000 varlık / 65.873 ilişki** (46/46 kitap, %100 kanonik tip) | 11.803 chunk'dan kanıt sütunlu çıkarım + `graf_norm` |
 | Altın soru eval | **6/6 cevap, 2/6 fallback tetiklendi, 0 halüsinasyon** | `outputs/testler/hibrit_eval.md` |
 | Motor yarışı | KOVAN native ↔ LightRAG: **ikisi de 3/3** | tamamlayıcı motorlar analizi (`docs/motor_yarisi_analiz.md`) |
 | LLM maliyeti | **0** (harness kanalı, 15 paralel / 0 hata) | `docs/hiz_kalibrasyon.md` |
@@ -101,7 +101,7 @@ knowledge_space/
 
 ## Yol Haritası
 
-- [ ] Graf kapsamını 14/44 → 44/44 kitaba tamamlamak
+- [x] Graf kapsamını **46/46 kitaba** tamamlamak (11.803 chunk → 88.000 varlık / 65.873 ilişki)
 - [ ] Korpusu 100 eser planına ulaştırmak (archive.org turu sürdürülebilir)
 - [ ] Hibrit yönlendiriciyi otomatik eşik-kalibrasyonuyla bağlamak
 - [ ] İkinci petek (aday: robottik/havacılık dışı alan) ile taşınabilirlik kanıtı

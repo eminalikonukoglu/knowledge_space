@@ -20,7 +20,29 @@ TYPE_FIX = {
     "UÇUŞ_ARACI": "UCUS_ARACI", "KAYNAK_KIŞI": "KAYNAK_KISI",
     "DÖNGÜ_YAPISI": "DONGU_YAPISI", "KONTROL_YÖNTEMİ": "KONTROL_YONTEMI",
     "DINAMIK_MODE": "DINAMIK_MOD",
+    "OLCU_KOSUL": "OLGU_KOSUL",
+    "OLGO_KOSUL": "OLGU_KOSUL", "OLGO_KOSUL_X": "OLGU_KOSUL", "OLGE_KOSUL": "OLGU_KOSUL",
+    "DİNAMİK_MOD": "DINAMIK_MOD", "DINAMIC_MOD_DUMMY": "DINAMIK_MOD",
+    "KONTROK_YONTEMI": "KONTROL_YONTEMI", "KOSULLAR_YERINE_KAYNAK_KISI": "KAYNAK_KISI",
 }
+# LLM'in urettigi sinirli yazim varyantlari icin onek-tabanli kanoniklestirme
+TYPE_PREFIX = [
+    (re.compile(r"^(ÖLÇÜ|OLCU|OLCO)", re.I), "OLCU_BIRIM"),
+    (re.compile(r"^KAYNAK", re.I), "KAYNAK_KISI"),
+    (re.compile(r"^(OLGU|OLGU_)", re.I), "OLGU_KOSUL"),
+    (re.compile(r"^KONTROL", re.I), "KONTROL_YONTEMI"),
+]
+
+def canonical_type(t):
+    t = TYPE_FIX.get(t, t)
+    if t in ("OLGU_KOSUL", "KONTROL_YONTEMI", "OLCU_BIRIM", "DINAMIK_MOD",
+             "DONGU_YAPISI", "KAYNAK_KISI", "UCUS_ARACI"):
+        return t
+    for rx, hedef in TYPE_PREFIX:
+        if rx.match(t or ""):
+            return hedef
+    return t
+
 NAME_DROP = re.compile(r"^(n/?a|yok|belirsiz|unknown|-{1,3}|\.+)$", re.I)
 
 def safe_jsonl(path):
@@ -44,7 +66,7 @@ def main():
 
     ents, seen, drop = [], set(), 0
     for e in raw_ents:
-        e["type"] = TYPE_FIX.get(e.get("type", ""), e.get("type"))
+        e["type"] = canonical_type(e.get("type", ""))
         nm = (e.get("name") or "").strip()
         if not nm or NAME_DROP.match(nm) or len(nm) < 2:
             drop += 1
@@ -58,7 +80,7 @@ def main():
 
     edges, eseen = [], set()
     for r in raw_edges:
-        r["type"] = TYPE_FIX.get(r.get("type", ""), r.get("type"))
+        r["type"] = canonical_type(r.get("type", ""))
         fr, to = (r.get("from") or "").strip().lower(), (r.get("to") or "").strip().lower()
         if not fr or not to or fr == to:
             drop += 1
