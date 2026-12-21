@@ -1,8 +1,8 @@
 # KOVAN Öğütücü (`kovan_grind.py`) — Kesintisiz Toplu İşleme Orkestratörü
 
-**Sürüm:** P2 iş paketi · 2026-12-21
-**Dosya:** `scripts/kovan_grind.py` (yalnız stdlib + `subprocess`; torch/numpy import etmez)
-**Test:** `tests/test_grinder.py`
+**Sürüm:** P2 iş paketi + P4-C çoklu format (txt/md/docx) · 2026-12-21
+**Dosya:** `scripts/kovan_grind.py` + `scripts/metin_donustur.py` (yalnız stdlib + `subprocess`; torch/numpy import etmez)
+**Test:** `tests/test_grinder.py` + `tests/test_metin.py`
 
 ---
 
@@ -12,7 +12,8 @@
 hataya dayanıklı biçimde uçtan uca işleyen orkestratördür:
 
 ```
-inbox → intake (sha256 dedupe) → doğrulama → PDF→MD → vektör (artımlı)
+inbox → intake (sha256 dedupe) → doğrulama → PDF→MD (marker_runner)
+      + txt/md/docx→MD (metin_donustur) → vektör (artımlı)
       → graf (resume'lı) → norm → kartlar (kapılı) → paket → durum
 ```
 
@@ -90,7 +91,7 @@ python scripts/kovan_grind.py --space <space> --watch --poll 1 --max-cycles 2
 |---|---|---|---|
 | 1 | `intake` | Öğütücünün kendisi (süreç içi): inbox üst düzey dosyaları | inbox yoksa/boşsa "boş" |
 | 2 | `verify` | `python scripts/korpus_zemin.py` (açılabilirlik → `rejected/drm/`) | — |
-| 3 | `convert` | `python scripts/marker_runner.py` (PDF→MD, resume'lı) | — |
+| 3 | `convert` | `python scripts/marker_runner.py` (PDF→MD, resume'lı) + `python scripts/metin_donustur.py <space>` (`.txt/.md/.docx`→MD, resume'lı; kaynak yoksa hızlı no-op) | — |
 | 4 | `vector` | `python scripts/build_vector_index.py` (kitap-başına resume) | `--skip-vector`; vector hata verirse `graph` atlanır |
 | 5 | `graph` | `python scripts/batch_extract.py --batch-size 5 --workers <workers>` | `--skip-graph`; vector denenip başarısız olduysa `atlandi: vector basarisiz` |
 | 6 | `norm` | `python scripts/graf_norm.py` | her zaman koşar |
@@ -105,24 +106,58 @@ Her aşama kendi sürecinde koşar; alt sürecin stdout+stderr'i **satır satır
 
 ### 3.1 Intake kuralları
 
+Desteklenen formatlar: **`.pdf`, `.txt`, `.md`, `.docx`** (küçük/büyük harf fark etmez).
 Yalnız **üst düzey dosyalar** taranır (alt klasörlere girilmez; `_kopyalar`,
 `_desteklenmeyen` gibi klasörler bu yüzden kendi kendini taramaz). Dosya adına göre sıralı işlenir:
 
 | Girdi | Sonuç |
 |---|---|
-| `.pdf` (küçük/büyük harf) ve geçerli | sha256 hesaplanır; `sources/raw/` içindeki PDF'lerle aynı hash varsa **kopya**: `inbox/_kopyalar/<ad>`'a taşınır, loglanır, atlanır. Aynı ada sahip **farklı** içerik varsa ad `ad_2.pdf`, `ad_3.pdf` ... yapılır. Yeni dosya `sources/raw/`'a **taşınır** (`shutil.move`). Aynı turda gelen iki özdeş PDF'ten ilki alınır, ikincisi kopya sayılır. |
-| `.pdf` ama 0 byte | `sources/raw/rejected/on_kontrol/<ad>`'a taşınır + log ("RED bos dosya"). |
+| `.pdf` / `.txt` / `.md` / `.docx` ve geçerli | sha256 hesaplanır; `sources/raw/` kökündeki **tüm dosyalarla** (yalnız PDF değil) aynı hash varsa **kopya**: `inbox/_kopyalar/<ad>`'a taşınır, loglanır, atlanır. Aynı ada sahip **farklı** içerik varsa ad `ad_2.<uzantı>`, `ad_3.<uzantı>` ... yapılır. Yeni dosya `sources/raw/`'a **taşınır** (`shutil.move`). Aynı turda gelen iki özdeş dosyadan ilki alınır, ikincisi kopya sayılır. |
+| Herhangi bir desteklenen dosya, 0 byte | `sources/raw/rejected/on_kontrol/<ad>`'a taşınır + log ("RED bos dosya (0 byte)"). |
+| `.txt` / `.md` ama içerik yalnız boşluk (satır sonu, sekme, boşluk) | `sources/raw/rejected/on_kontrol/<ad>`'a taşınır + log ("RED bos dosya (yalniz bosluk)"). |
 | `.pdf` ama ilk 1024 byte içinde `%PDF-` yok | `sources/raw/rejected/on_kontrol/<ad>`'a taşınır + log ("RED PDF imzasi yok"). |
-| Diğer her uzantı (`.txt`, `.md`, `.docx` ...) | `inbox/_desteklenmeyen/<ad>`'a taşınır + log ("desteklenmeyen format"). |
+| `.docx` ama zip imzası (`PK`) yok, zip bozuk ya da içinde `word/document.xml` yok | `sources/raw/rejected/on_kontrol/<ad>`'a taşınır + log ("RED DOCX gecersiz (..."). |
+| Diğer her uzantı (ör. `.png`, `.xyz`, `.part`, `.crdownload`) | `inbox/_desteklenmeyen/<ad>`'a taşınır + log ("desteklenmeyen format"). |
 
 Notlar:
-- Mevcut `sources/raw/*.pdf` hash haritası yalnız inbox'ta işlenecek PDF varken (tembel) kurulur;
+- Mevcut `sources/raw/` hash haritası yalnız inbox'ta işlenecek desteklenen dosya varken (tembel) kurulur;
   boş inbox turlarında GB'larca dosya yeniden hash'lenmez.
-- Bozuk/DRM'li ama `%PDF-` başlığı taşıyan dosyalar `verify` aşamasında (`korpus_zemin.py`) `rejected/drm/`'e gider.
+- Bozuk/DRM'li ama `%PDF-` başlığı taşıyan PDF'ler `verify` aşamasında (`korpus_zemin.py`) `rejected/drm/`'e gider;
+  `korpus_zemin.py` ve `marker_runner.py` yalnız `*.pdf` glob'lar — non-PDF kaynaklara dokunmaz.
 - Hedef klasörlerde ad çakışması `_2`, `_3` ... ekiyle çözülür.
-- 0 byte veya `%PDF-` olmayan dosya hiçbir zaman `sources/raw/` köküne yazılmaz.
+- 0 byte, boşluk-only metin, imzasız PDF veya geçersiz DOCX hiçbir zaman `sources/raw/` köküne yazılmaz.
 
-### 3.2 Kart (cards) kapısı
+### 3.2 Çoklu format dönüştürme (`scripts/metin_donustur.py`)
+
+`convert` aşaması `marker_runner.py`'dan **sonra** `python scripts/metin_donustur.py <space>` çağırır
+(alt süreç, `KOVAN_SPACE` + `PYTHONIOENCODING=utf-8` ortamıyla). Script stdlib + `kovan_paths` kullanır;
+GPU/torch yoktur. Space'te `.txt/.md/.docx` kaynağı yoksa hızlı no-op yapar.
+
+| Kaynak | Dönüşüm |
+|---|---|
+| `sources/raw/*.txt`, `*.md` | UTF-8 okunur (`utf-8-sig`; UTF-8 değilse `cp1254`, o da olmazsa `errors="replace"`). `\f` (form-feed) varsa her dilim ayrı sayfa, yoksa tek sayfa. |
+| `sources/raw/*.docx` | `zipfile` + `xml.etree.ElementTree` ile `word/document.xml`: `w:p` paragrafları metne çevrilir (`w:t`, `w:tab`→sekme, `w:br/w:cr`→satır sonu), `w:tbl` satırları `hücre | hücre` biçiminde birleştirilir; gövde sırası korunur (`w:sdt` sarmalı açılır). `Heading1`/`Title` gibi stiller `#`, `##` ... başlığa dönüşür. Tek sayfa (`<!-- s.1 -->`). |
+| Çıktı | `cleaned/<slug>/<slug>.md` — `marker_runner.native_extract` ile aynı biçim: `# <slug>` + `<!-- s.N -->` sayfa blokları (bu işaretleri `build_vector_index.chunk_book` okur). |
+
+Kurallar:
+- **Slug:** dosya adı küçük harfe çevrilir, Türkçe harfler ASCII'ye katlanır (`ç→c, ğ→g, ı→i, ö→o, ş→s, ü→u`),
+  alnum-dışı her karakter `-` olur, baştaki/sondaki `-` atılır; boşsa `belge`. Çakışma varsa `-2`, `-3` ...
+  (sıralı tarama deterministiktir; aynı ada sahip `.md`/`.txt` gibi). PDF'in `cleaned/<stem>` klasörünü
+  sahiplendiği slug'lar ezilmez (non-PDF kaynak `-2` alır).
+- **Sayfa işareti kuralı:** form-feed `\f` sayfa ayırıcıdır (`sayfa 1\fsayfa 2` → `<!-- s.1 -->`, `<!-- s.2 -->`);
+  sondaki boş sayfalar atılır, aradaki boş sayfa korunur. Form-feed yoksa tek `<!-- s.1 -->`. DOCX tek sayfadır.
+  `marker_runner.native_extract` ile birebir aynı düzen kullanıldığı için vektör indeksi aynı sayfa aralıklarını üretir.
+- **Resume / idempotent:** `cleaned/<slug>/<slug>.md` varsa ve `mtime(md) >= mtime(kaynak)` ise atlanır
+  (`--redo` zorlar). Kaynak güncellenirse md yeniden üretilir.
+- **Hata izolasyonu:** bozuk docx (bozuk zip, geçersiz XML, `word/document.xml` eksik) veya okunamayan dosya
+  `HATA <dosya>: <Tip>: <mesaj>` olarak stdout'a (öğütücüde `grind.log`'a) ve `outputs/logs/metin_donustur.csv`'ye
+  yazılır; diğer dosyalar işlenmeye devam eder, script 0 ile çıkar.
+- **Rapor:** `METIN DONUSTUR: islenen=N atlanan=N hatali=N` özet satırı; ayrıntılar `outputs/logs/metin_donustur.csv`
+  (`file,slug,status,note,at`).
+- `convert` aşaması iki alt adımı da dener; biri hata verse bile diğeri koşar. Sonuç tek `convert` kaydında birleşir:
+  ikisi de başarılıysa `note="tamam"`, değilse `note="pdf: ... | metin: ..."` ve `rc` başarısız ilk alt adımın rc'si.
+
+### 3.3 Kart (cards) kapısı
 
 `build_fact_cards.py` tüm kartları ve `cards.npy`'yi baştan ürettiği için (~11 dk) her turda koşmaz:
 
@@ -166,7 +201,7 @@ Notlar:
   "status":  {"ok": true,  "started": "...", "duration_s": 0.0,   "rc": 0,    "note": "grind_status.json yazildi"}
  },
  "inbox_pending": 2,
- "counts": {"raw_pdf": 47, "cleaned_md": 47, "chunks": 23001, "entities": 88120, "cards": 82947},
+ "counts": {"raw_pdf": 47, "raw_docs": 47, "cleaned_md": 47, "chunks": 23001, "entities": 88120, "cards": 82947},
  "recent_errors": [
   {"at": "...", "cycle": 2, "stage": "graph", "rc": 1, "note": "rc=1 | son satir: ..."}
  ],
@@ -175,7 +210,8 @@ Notlar:
 ```
 
 - `counts` (dosya/byte sayımı; torch/numpy yüklenmez):
-  `raw_pdf` = `sources/raw/*.pdf` (üst düzey) · `cleaned_md` = `cleaned/**/*.md` ·
+  `raw_pdf` = `sources/raw/*.pdf` (üst düzey) · `raw_docs` = `sources/raw/` üst düzeyindeki tüm desteklenen
+  kaynaklar (`.pdf + .txt + .md + .docx`) · `cleaned_md` = `cleaned/**/*.md` ·
   `chunks` = `index/vector/_all.meta.jsonl` satır sayısı (yoksa `*.meta.jsonl` toplamı) ·
   `entities` = `graph_entities_clean.jsonl` (yoksa `graph_entities.jsonl`) satır sayısı ·
   `cards` = `index/fact_cards/cards.jsonl` satır sayısı.
@@ -237,19 +273,30 @@ Aşama hataları öğütücünün çıkış kodunu değiştirmez (0); koşunun s
 
 ```powershell
 # runtime kökünden (C:\...\knowledge_space\runtime)
-python -m unittest tests.test_grinder -v
+python -m unittest tests.test_grinder tests.test_metin -v
 ```
 
 - Torch/model gerekmez; tüm koşular `C:\Users\108097\AppData\Local\Temp\ivmex` altındaki geçici
   mini-space'lerde yapılır, `tearDown`'da silinir. Gerçek space'e yalnız **okuma** (pypdf ile
   ilk 2 sayfa çıkarma) yapılır; bulunamazsa stdlib ile üretilen geçerli bir mini PDF kullanılır.
-- Kapsam: intake kovaları (sağlam PDF / bozuk / 0 byte / `.txt` / tuhaf ad: boşluk + Türkçe
-  karakter), sha256 kopya (`_kopyalar`), ad çakışması (`_2`), varsayılan/özel/olmayan inbox,
-  kilit (canlı pid → rc 2, bayat pid → devam, bozuk kilit), `--watch --max-cycles`, `--status`,
-  log rotasyonu, hatalı kullanım, gerçek alt süreçte `run_script` (rc, zaman aşımı, çıktı akışı,
-  env), sahte scriptlerle tam sıra/argüman/`KOVAN_SPACE` aktarımı, `--skip-*`, kart kapısı
-  (cards.npy yok / temel alma / yeni kitap / gerek yok), vector hatası → graph atlama,
-  verify hatası → convert devam, zaman aşımı izolasyonu, eksik script, `recent_errors` son 5.
+- `test_grinder` kapsamı: intake kovaları (sağlam PDF + `.txt` / bozuk PDF / bozuk docx / 0 byte /
+  boşluk-only metin / `.png` desteklenmeyen / tuhaf ad: boşluk + Türkçe karakter), `.txt/.md/.docx`
+  kabulü + txt sha256 kopya (`_kopyalar`; mevcut raw non-pdf'e ve aynı tura karşı), non-pdf ad
+  çakışması (`_2`), varsayılan/özel/olmayan inbox, kilit (canlı pid → rc 2, bayat pid → devam,
+  bozuk kilit), `--watch --max-cycles`, `--status`, log rotasyonu, hatalı kullanım, gerçek alt
+  süreçte `run_script` (rc, zaman aşımı, çıktı akışı, env), sahte scriptlerle tam sıra/argüman/
+  `KOVAN_SPACE` aktarımı (`metin_donustur.py <space>` dahil), `.txt/.md/.docx` uçtan uca hat
+  (intake → convert → vector → graph → norm → cards → pack), convert'in gerçek `metin_donustur.py`
+  ile koşması, convert kısmi hata raporu, `--skip-*`, kart kapısı (cards.npy yok / temel alma /
+  yeni kitap / gerek yok), vector hatası → graph atlama, verify hatası → convert devam, zaman
+  aşımı izolasyonu, eksik script, `recent_errors` son 5.
+- `test_metin` kapsamı: `slugify` (Türkçe → ASCII, boş → `belge`), `sayfala` (form-feed, sondaki
+  boş sayfa, `\r\n`), `md_kur` sayfa işaretleri (`build_vector_index.chunk_book` regex'i ile),
+  UTF-8-SIG BOM + cp1254 fallback, sentetik docx (paragraf, Heading/Title stili, `w:tbl` satırları
+  ` | ` ile), txt/md/docx uçtan uca üretim, resume (güncel → atla; kaynak yeni → yeniden üret;
+  `--redo`), bozuk docx izolasyonu (bozuk zip, geçersiz XML, `word/document.xml` yok; diğer dosya
+  işlenir, rc 0), slug çakışması + PDF sahipliğinin korunması, boş/olmayan space, `KOVAN_SPACE`
+  varsayılanı.
 - Hız notu: Bazı makinelerde Python süreç başlatma yavaştır (~4–12 sn). Bu yüzden testlerin çoğu
   `kovan_grind.main()`'i süreç içinde çağırır ve sahte aşama scriptlerini süreç içi
   `FakeRunner` ile koşar; gerçek alt süreç davranışı `RunScriptTests` ve gerçek CLI testi
@@ -259,8 +306,21 @@ python -m unittest tests.test_grinder -v
 
 ## 8. Bilinen sınırlar / notlar
 
-- **Bu tur kapsamı yalnız PDF'dir.** `.txt`/`.md`/`.docx` gibi diğer formatlar intake'te
-  `inbox/_desteklenmeyen/` klasörüne taşınır ve loglanır (çoklu format P2-3 kapsamındadır).
+- **Çoklu format kapsamı:** `.pdf` + `.txt` + `.md` + `.docx`. Eski `.doc`, `.odt`, `.epub`,
+  `.xlsx` gibi biçimler desteklenmez → `inbox/_desteklenmeyen/`.
+- **DOCX sınırları:** yalnız `word/document.xml` gövdesi okunur (paragraflar + tablolar + Heading
+  stilleri). Üstbilgi/altbilgi, dipnot, resim/OCR, yorum ve izlenen değişiklikler çıkarılmaz;
+  Word'ün sayfa sonu işaretlerinden sayfa bölünmesi yapılmaz → docx tek sayfa (`<!-- s.1 -->`)
+  olarak işaretlenir. Txt/md'de sayfa yalnız `\f` (form-feed) ile bölünür; sayfa işareti olmayan
+  uzun metinler vektör indeksinde tek sayfa (s.1) olarak chunk'lanır.
+- **`space_pack.py` (değiştirilmedi):** paket/gezgin `has_raw_pdf` alanını yalnız
+  `sources/raw/<slug>.pdf` varlığına bakarak doldurur; bu yüzden yalnız `.txt/.md/.docx`
+  kaynağı olan kitaplarda `has_raw_pdf=false` görünür (kitap yine cleaned/vektör/graf/kart
+  katmanlarında yer alır). Raporlama/istatistik amaçlı bu alan P4 kapsamında `space_pack.py`'de
+  düzeltilebilir.
+- `korpus_zemin.py` (verify) ve `marker_runner.py` yalnız `sources/raw/*.pdf` dosyalarını işler;
+  `.txt/.md/.docx` dosyalarına dokunmaz (onların doğrulaması intake'te, dönüşümü
+  `metin_donustur.py`'dedir).
 - Aşama scriptleri (`korpus_zemin.py`, `marker_runner.py`, `build_vector_index.py`,
   `batch_extract.py`, `graf_norm.py`, `build_fact_cards.py`) öğütücü tarafından düzenlenmez;
   space'i `KOVAN_SPACE` ortam değişkeninden okurlar (P1 refactor'u). Eski, gömülü yollu bir
@@ -275,11 +335,41 @@ python -m unittest tests.test_grinder -v
 - `intake` inbox'ta bekleyen yarım indirme (`.part`, `.crdownload`) gibi geçici dosyaları da
   "desteklenmeyen" sayıp `_desteklenmeyen/`'e taşır; dosyaları inbox'a yalnız kopyalama
   tamamlandıktan sonra bırakın.
+- `metin_donustur.py` kaynak dosyaları `sources/raw`'dan **silmez/taşımaz** (salt okur); hedef
+  `cleaned/<slug>/<slug>.md`'yi üretir. PDF dönüşümüyle aynı `cleaned/` ağacını paylaşır.
 - Inbox'ta alt klasörler taranmaz; `_kopyalar`, `_desteklenmeyen` klasörleri öğütücünün kendi
   arşivleridir.
 
 
-## Uçtan uca kanıt (2026-12-21, mini petek)
+## Uçtan uca kanıt — P4-C çoklu format (2026-12-21, geçici mini petek)
+
+Gerçek `kovan_grind.py` + gerçek `metin_donustur.py` ile geçici mini petekte (dosya komutlarıyla,
+torch/model gerektirmeyen aşamalar için `--skip-vector --skip-graph --skip-cards`):
+
+- Girdi: `notlar.txt` (form-feed ile 2 sayfa), `ders-notu.md`, sentetik `belge.docx`
+  (paragraf + Heading + tablo), bir de desteklenmeyen `resim.png` ve bozuk `bozuk.docx`.
+- intake: `alinan=3 kopya=0 red=1 desteklenmeyen=1` (txt/md/docx `sources/raw`'a; bozuk docx
+  `rejected/on_kontrol`'e; png `_desteklenmeyen`'e).
+- convert: `marker_runner.py` (PDF yok → hızlı) + `metin_donustur.py <space>` →
+  `cleaned/notlar/notlar.md` (`<!-- s.1 -->`, `<!-- s.2 -->`),
+  `cleaned/ders-notu/ders-notu.md` (tek `<!-- s.1 -->`), `cleaned/belge/belge.md` (tek
+  `<!-- s.1 -->`, `# Giris` başlığı, `Ad | Değer` tablo satırı).
+- `status`: `counts.raw_docs=3`, `raw_pdf=0`, `cleaned_md=3`.
+- İkinci koşu: `metin_donustur` hedefleri güncel olduğu için `ATLA` (idempotent).
+- Not: mini kanıtta `--skip-graph` verildiği için `graph_entities.jsonl` hiç oluşmadı; `norm`
+  aşaması (mevcut davranış, bu iş paketinin dışı) bu dosya yokken `FileNotFoundError` ile
+  `HATA` verdi. Intake/convert/vector-skip/pack/status katmanları beklendiği gibi çalıştı
+  (`counts.raw_docs=3, raw_pdf=0, cleaned_md=3`). Graf+norm birlikte gerçek ikinci petekte
+  (`docs/ikinci_petek_kaniti.md`) doğrulandı.
+- **Gerçek ikinci petek (6 arXiv makalesi, PDF hattı + tüm aşamalar):**
+  `D:\kovan\spaces\makine-ogrenmesi` — `docs/ikinci_petek_kaniti.md`.
+- **Unit:** `python -m unittest tests.test_grinder tests.test_metin -v` → 29 + 15 = 44 test OK;
+  `python -m unittest discover -s tests` → 88 test OK (diğer ajanların testleri dahil).
+
+## Uçtan uca kanıt (2026-12-21, P2 mini petek)
+
+> Not: Bu koşu P2 döneminde, çoklu format desteğinden önce yapıldı; o zaman `.txt` dosyaları
+> `_desteklenmeyen/`'e gidiyordu. P4-C ile `.txt/.md/.docx` artık kabul edilir (yukarıdaki kanıt).
 
 Gerçek aşama scriptleriyle, geçici mini petekte (yeni_petek.py iskeleti) çalıştırıldı:
 

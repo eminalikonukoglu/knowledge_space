@@ -1,3 +1,5 @@
+> **Not:** Bu, 10 soruluk ilk kabul koşusudur (tarihsel). Genişletilmiş 30 soruluk güncel kabul: [`faz1_kabul_30.md`](faz1_kabul_30.md) — 30/30.
+
 # Faz 1 Kabul Raporu — aero-control (10 altın soru)
 
 Tarih: 2026-12-21 · Motor: hibrit yönlendirici (`hybrid_ask.py`, eşik rr < 0.15 → LightRAG fallback)

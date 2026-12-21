@@ -114,7 +114,12 @@ Veri katmanı (vektör + graf + 82.947 kart) ve hibrit cevap hattı **vizyonun �
 | **P1** Taşınabilirlik + kurulum | ✅ Tamamlandı | `kovan_paths.py` + 23 script refactor (gömülü `D:/kovan` 0) · `kur_kovan.py --check`: 17 PASS / 2 WARN / 0 FAIL · CPU smoke ✓ · GPU smoke ✓ · `tests/test_portability.py` (15) + `tests/test_fixes.py` (14) |
 | **P2** Öğütücü | ✅ Tamamlandı | `kovan_grind.py` (intake→verify→convert→vector→graph→norm→cards→pack→status; kilit, `--watch`, `--stages`, hata izolasyonu, kart kapısı) · `tests/test_grinder.py` (23) · `docs/grinder.md` · gerçek space `--status`: raw_pdf=43, cleaned=46, chunks=22.477, entities=88.000, cards=82.947 |
 | **P3** Space paketi + gezgin | ✅ Tamamlandı | `space_pack.py` → `manifest.json`, `SPACE_GUIDE.md`, `index/space_map.json`, `index/toc.jsonl` (1.462), `index/entity_index.tsv` (85.823) · `space_explore.py` 8 komut · light kopya ile taşıma kanıtı · `docs/space_paketi.md` |
-| **P4** Küçükler | ⏳ Açık | RED imza listesi, sayfasız chunk onarımı, sayfa referanslı kanıt eşlemesi, yetim/kartsız varlıklar, ölçek (ANN) notu |
+| **P4-A** Ret kalitesi + 30 soru | ✅ Tamamlandı | `hybrid_ask.py` RED kalıpları (pencere 500 + TR/EN normalize) · `tests/test_ret_kalite.py` (15) · `eval/questions.yaml` 30 soru (18 kitap) · `docs/soru_seti_30.md` |
+| **P4-B** Veri onarımı + sayfa eşleme | ✅ Tamamlandı | 46/46 kitapta sayfa işareti (`p0=0`: 1.264→0) · `_all` 22.477→22.298 (12 kopya düşürüldü) · TOC 1.462→1.530 (`page=0`: 0) · `index/edge_pages.tsv` (65.873 kenar; %88,5 sayfa eşleşmesi) · `entity` sayfa gösterir · `docs/veri_onarimi.md` |
+| **P4-C** Çoklu format + ikinci petek | ✅ Tamamlandı | `.txt/.md/.docx` intake + `metin_donustur.py` (15 test) · ikinci petek `makine-ogrenmesi`: 6 arXiv makalesi → 83 chunk · 926 varlık · 868 ilişki · 857 kart; `space_explore` + `ask_kovan` smoke ✓ · `docs/ikinci_petek_kaniti.md` |
+| **D22** Kimlik düzeltmesi | ✅ Tamamlandı | `helicopter-performance-…` = Mallick *Fiber-Reinforced Composites* → `fiber-reinforced-composites-mallick` (tüm katmanlar + pack + edge_pages; eski slug artıkları 0) |
 
-**Toplam test:** `python -m unittest discover -s tests -v` → 52 test OK (torch gerektirmez).
-**Vizyon karnesi güncel:** "her makineye kurulum" 🟢, "kesintisiz öğütücü" 🟡→🟢 (PDF kapsamı; çoklu format P4), "agent space gezgini" 🟢 (GPU'suz, token bütçeli).
+**Kalan P4 sonrası küçükler:** kartlara sayfa referansı (yan dosya), yetim (14.679) / kartsız (5.053) varlıklar, ölçek (ANN/LanceDB, `cards.npy` float16), `aerodynamics-for-naval-aviators` kısmi içerik (420 s. PDF → ~42 s. md), `batch_extract` başarısız batch sayacının rc'ye yansıması, ikinci petek için LightRAG fallback kurulumu.
+
+**Toplam test:** `python -m unittest discover -s tests -v` → 109+ test OK (torch gerektirmez).
+**Vizyon karnesi güncel:** "her makineye kurulum" 🟢, "kesintisiz öğütücü" 🟢 (PDF + txt/md/docx; `--watch`), "agent space gezgini" 🟢 (GPU'suz, token bütçeli, sayfa referanslı kanıt), "ikinci alanda taşınabilirlik" 🟢 (`makine-ogrenmesi`).

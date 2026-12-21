@@ -75,6 +75,15 @@ def md_path(space, slug):
     return space / "cleaned" / slug / f"{slug}.md"
 
 
+def meta_toc_path(space, slug):
+    """cleaned/<slug>/*_meta.json (marker meta dosyası; eski slug adıyla da olabilir)."""
+    d = space / "cleaned" / slug
+    if not d.is_dir():
+        return None
+    cands = sorted(d.glob("*_meta.json"))
+    return cands[0] if cands else None
+
+
 # --------------------------------------------------------------------------- #
 # config.yaml (basit regex; PyYAML yok)
 # --------------------------------------------------------------------------- #
@@ -339,6 +348,78 @@ def extract_toc(md_text):
     return rows
 
 
+def _toc_norm(title):
+    """Başlık karşılaştırma anahtarı: fold + alnum-dışı → boşluk."""
+    return re.sub(r"[^a-z0-9]+", " ", fold(title or "")).strip()
+
+
+def extract_meta_toc(meta):
+    """_meta.json table_of_contents → [(page, level, title)] (page = page_id + 1).
+
+    - Başlıklar clean_title ile temizlenir (HTML/markdown vurguları, 200 kar).
+    - heading_level 1..6 değilse 2; page_id negatif/tam sayı değilse page=0.
+    - Tekrarlar (aynı sayfa + aynı normalize başlık) atılır; sıra meta sırasıdır.
+    """
+    rows, seen = [], set()
+    toc = meta.get("table_of_contents") if isinstance(meta, dict) else None
+    if not isinstance(toc, list):
+        return rows
+    for e in toc:
+        if not isinstance(e, dict):
+            continue
+        title = clean_title(e.get("title") or "")
+        if len(title) < 2 or not any(c.isalpha() for c in title):
+            continue
+        pid = e.get("page_id")
+        page = pid + 1 if isinstance(pid, int) and not isinstance(pid, bool) and pid >= 0 else 0
+        lvl = e.get("heading_level")
+        level = lvl if isinstance(lvl, int) and not isinstance(lvl, bool) and 1 <= lvl <= 6 else 2
+        key = (page, _toc_norm(title))
+        if key in seen:
+            continue
+        seen.add(key)
+        rows.append((page, level, title))
+    return rows
+
+
+def merge_toc_rows(md_rows, meta_rows):
+    """md başlıkları (page, level, title, is_doc_title) + marker meta TOC (page, level, title).
+
+    - meta_rows yoksa md_rows aynen döner (eski davranış).
+    - meta_rows varsa: meta satırları temel alınır; md'de olup meta'da olmayan başlıklar
+      eklenir. Aynı sayfadaki aynı/parçalı başlıklar (ör. md'de iki satıra bölünmüş
+      "Part Five" + "Data Links" ↔ meta "Part Five Data Links") tekrar sayılmaz.
+    - Sonuç (page, level) sıralıdır; eşitlikte özgün sıra korunur (deterministik).
+    """
+    if not meta_rows:
+        return list(md_rows)
+    rows = [(page, level, title, False) for page, level, title in meta_rows]
+    meta_toks = defaultdict(list)      # page -> [normalize başlık token listesi]
+    meta_keys = set()
+    for page, _level, title in meta_rows:
+        nt = _toc_norm(title)
+        meta_keys.add((page, nt))
+        meta_toks[page].append(tuple(nt.split()))
+    seen_md = set()
+    for page, level, title, is_doc in md_rows:
+        nt = _toc_norm(title)
+        if not nt or (page, nt) in meta_keys or (page, nt) in seen_md:
+            continue
+        toks = tuple(nt.split())
+        covered = False
+        for mt in meta_toks.get(page, ()):
+            n = len(toks)
+            if n and any(mt[i:i + n] == toks for i in range(len(mt) - n + 1)):
+                covered = True
+                break
+        if covered:
+            continue
+        seen_md.add((page, nt))
+        rows.append((page, level, title, is_doc))
+    rows.sort(key=lambda r: (r[0], r[1]))
+    return rows
+
+
 def scan_toc(space, book_slugs):
     toc, info = [], {}
     for slug in sorted(book_slugs):
@@ -346,11 +427,21 @@ def scan_toc(space, book_slugs):
         if not p.exists():
             continue
         text = p.read_text(encoding="utf-8", errors="replace")
-        rows = extract_toc(text)
+        md_rows = extract_toc(text)
+        meta_rows = []
+        mp = meta_toc_path(space, slug)
+        if mp is not None:
+            try:
+                meta = json.loads(mp.read_text(encoding="utf-8", errors="replace"))
+                meta_rows = extract_meta_toc(meta)
+            except Exception:
+                meta_rows = []
+        rows = merge_toc_rows(md_rows, meta_rows)
         info[slug] = {
             "rows": len(rows),
             "sections": sum(1 for r in rows if not r[3]),
             "has_pages": PAGE_RE.search(text) is not None,
+            "meta_rows": len(meta_rows),
         }
         for page, level, title, _dt in rows:
             toc.append({"book": slug, "page": page, "level": level, "title": title})
@@ -580,16 +671,22 @@ def main(argv=None):
 
     # --- 6) notlar -----------------------------------------------------------
     notes = []
+    meta_toc_books = sorted(b for b, i in toc_info.items() if i.get("meta_rows", 0) > 0)
+    meta_toc_note = (
+        f" {len(meta_toc_books)} kitapta cleaned/<kitap>/*_meta.json table_of_contents'undan (title, heading_level, "
+        f"page_id → sayfa=page_id+1) bölüm başlıkları eklendi/tekmil edildi: {', '.join(meta_toc_books)}."
+        if meta_toc_books else ""
+    )
     if section_books:
         notes.append(
             f"toc: {fmt_n(len(toc_rows))} satır; {len(section_books)}/{len(books)} kitapta bölüm başlığı var "
             f"({', '.join(section_books)}). " +
             (f"{len(title_only_books)} kitapta yalnız belge başlığı (# <slug>) var; " if title_only_books else "") +
             "sayfa işaretli (pypdf/native) dosyalarda işaretlerden sonraki # satırları kod/OCR artığı sayılıp atıldı; "
-            "sayfa işareti olmayan kitaplarda page=0 (sayfa bilgisi yok)."
+            "sayfa işareti olmayan kitaplarda page=0 (sayfa bilgisi yok)." + meta_toc_note
         )
     else:
-        notes.append(f"toc: {fmt_n(len(toc_rows))} satır; hiçbir kitapta bölüm başlığı bulunamadı (cleaned md'de # / ## / ### yok).")
+        notes.append(f"toc: {fmt_n(len(toc_rows))} satır; hiçbir kitapta bölüm başlığı bulunamadı (cleaned md'de # / ## / ### yok)." + meta_toc_note)
     if no_toc_books:
         notes.append(f"toc: başlığı olmayan {len(no_toc_books)} kitap (toc.jsonl'a satır yazılmadı): {', '.join(no_toc_books)}.")
     zero_books = sorted(s for s, mb in meta_books.items() if mb["chunks"] and mb["pages"] == 0)
@@ -732,7 +829,8 @@ def main(argv=None):
             "file": "index/toc.jsonl",
             "rows": len(toc_rows),
             "books_with_sections": section_books,
-            "note": "page=0 → sayfa işareti yok (kitap pypdf/native değil); başlığı olmayan kitap için satır yoktur.",
+            "note": "page=0 → sayfa işareti yok (kitap pypdf/native değil); başlığı olmayan kitap için satır yoktur; "
+                    "_meta.json table_of_contents olan kitaplarda başlıklar oradan da zenginleştirilir (page=page_id+1).",
         },
         "entity_index": {
             "file": "index/entity_index.tsv",

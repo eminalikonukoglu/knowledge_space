@@ -184,6 +184,33 @@ def read_trace(path: Path) -> list:
     return [json.loads(ln) for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
 
 
+def make_docx_bytes(paragraphs=("Merhaba docx",), table=None) -> bytes:
+    """Stdlib zipfile ile gecerli, kucuk bir .docx uretir (word/document.xml)."""
+    import io
+    import zipfile as _zipfile
+    from xml.sax.saxutils import escape as _esc
+
+    def _p(txt, style=None):
+        ppr = f'<w:pPr><w:pStyle w:val="{style}"/></w:pPr>' if style else ""
+        return f"<w:p>{ppr}<w:r><w:t>{_esc(txt)}</w:t></w:r></w:p>"
+
+    body = "".join(_p(t) for t in paragraphs)
+    if table:
+        rows = []
+        for row in table:
+            cells = "".join(f"<w:tc>{_p(str(c))}</w:tc>" for c in row)
+            rows.append(f"<w:tr>{cells}</w:tr>")
+        body += "<w:tbl>" + "".join(rows) + "</w:tbl>"
+    doc = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+           '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+           f"<w:body>{body}</w:body></w:document>")
+    buf = io.BytesIO()
+    with _zipfile.ZipFile(buf, "w", _zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>')
+        z.writestr("word/document.xml", doc)
+    return buf.getvalue()
+
+
 # --------------------------------------------------------------------------- #
 # Sahte (fake) asama scriptleri - torch/model yok, sadece stdlib
 # --------------------------------------------------------------------------- #
@@ -210,6 +237,23 @@ for p in sorted((space / "sources" / "raw").glob("*.pdf")):
     if not md.exists():
         md.write_text("# " + p.stem + "\n\n<!-- s.1 -->\nmetin\n", encoding="utf-8")
 print("fake convert ok", len(list((space / "sources" / "raw").glob("*.pdf"))), "pdf")
+''',
+    "metin_donustur.py": r'''
+import os
+from pathlib import Path
+space = Path(os.environ.get("KOVAN_SPACE", ""))
+raw = space / "sources" / "raw"
+n = 0
+for p in sorted(raw.iterdir()):
+    if p.is_file() and p.suffix.lower() in (".txt", ".md", ".docx"):
+        slug = p.stem.lower().replace(" ", "-")
+        d = space / "cleaned" / slug
+        d.mkdir(parents=True, exist_ok=True)
+        md = d / (slug + ".md")
+        if not md.exists():
+            md.write_text("# " + slug + "\n\n<!-- s.1 -->\nmetin\n", encoding="utf-8")
+        n += 1
+print("fake metin ok", n)
 ''',
     "build_vector_index.py": r'''
 import os
@@ -376,13 +420,14 @@ class GrinderTestBase(unittest.TestCase):
 # --------------------------------------------------------------------------- #
 class IntakeTests(GrinderTestBase):
     def test_intake_once_all_buckets_cli(self):
-        """Gercek CLI (alt surec): saglam PDF, bozuk PDF, .txt ve durum dosyasi."""
+        """Gercek CLI (alt surec): saglam PDF + .txt, bozuk PDF, desteklenmeyen (.png) ve durum dosyasi."""
         space = self.new_space()
         inbox = space / "inbox"
         good = "Uçuş Notları ışık.pdf"  # bosluk + Turkce karakter
         make_good_pdf(inbox / good, variant=1)
         (inbox / "bozuk.pdf").write_bytes(b"not a pdf")
         (inbox / "notlar.txt").write_text("merhaba", encoding="utf-8")
+        (inbox / "resim.png").write_bytes(b"\x89PNG\r\n\x1a\n")
 
         env = os.environ.copy()
         env["PYTHONIOENCODING"] = "utf-8"
@@ -396,11 +441,14 @@ class IntakeTests(GrinderTestBase):
         # saglam PDF -> sources/raw
         self.assertTrue((space / "sources" / "raw" / good).is_file())
         self.assertFalse((inbox / good).exists())
+        # .txt artik desteklenen format -> sources/raw
+        self.assertTrue((space / "sources" / "raw" / "notlar.txt").is_file())
+        self.assertEqual((space / "sources" / "raw" / "notlar.txt").read_text(encoding="utf-8"), "merhaba")
         # bozuk PDF -> rejected/on_kontrol
         self.assertTrue((space / "sources" / "raw" / "rejected" / "on_kontrol" / "bozuk.pdf").is_file())
         self.assertFalse((space / "sources" / "raw" / "bozuk.pdf").exists())
-        # .txt -> inbox/_desteklenmeyen
-        self.assertTrue((inbox / "_desteklenmeyen" / "notlar.txt").is_file())
+        # .png -> inbox/_desteklenmeyen
+        self.assertTrue((inbox / "_desteklenmeyen" / "resim.png").is_file())
         # inbox bosaldi
         self.assertEqual([p.name for p in inbox.iterdir() if p.is_file()], [])
 
@@ -416,9 +464,10 @@ class IntakeTests(GrinderTestBase):
             self.assertIn(k, entry)
         self.assertTrue(entry["ok"])
         self.assertEqual(entry["rc"], 0)
-        self.assertEqual(entry["note"], "alinan=1 kopya=0 red=1 desteklenmeyen=1")
+        self.assertEqual(entry["note"], "alinan=2 kopya=0 red=1 desteklenmeyen=1")
         self.assertEqual(st["inbox_pending"], 0)
-        self.assertEqual(st["counts"], {"raw_pdf": 1, "cleaned_md": 0, "chunks": 0, "entities": 0, "cards": 0})
+        self.assertEqual(st["counts"], {"raw_pdf": 1, "raw_docs": 2, "cleaned_md": 0, "chunks": 0,
+                                        "entities": 0, "cards": 0})
         self.assertEqual(st["recent_errors"], [])
 
         log = read_log(space)
@@ -427,6 +476,72 @@ class IntakeTests(GrinderTestBase):
         self.assertIn("PDF imzasi yok", log)
         self.assertIn("desteklenmeyen format", log)
         self.assertFalse((space / "outputs" / "logs" / "grind.lock").exists())
+
+    def test_txt_md_docx_accepted_and_txt_dedupe(self):
+        """txt/md/docx kabul; txt icin sha256 dedupe (mevcut raw'a ve ayni tura karsi)."""
+        space = self.new_space()
+        inbox = space / "inbox"
+        (inbox / "notlar.txt").write_text("aynı içerik", encoding="utf-8")
+        (inbox / "zz-kopya.txt").write_text("aynı içerik", encoding="utf-8")  # sirali taramada sonra -> kopya
+        (inbox / "ozet.md").write_text("# Özet\n\nmetin\n", encoding="utf-8")
+        (inbox / "belge.docx").write_bytes(make_docx_bytes(["Merhaba docx"]))
+        rc, out = self.run_inproc(space, "--once", "--stages", "intake,status")
+        self.assertEqual(rc, 0, out)
+        raw = space / "sources" / "raw"
+        self.assertTrue((raw / "notlar.txt").is_file())
+        self.assertTrue((raw / "ozet.md").is_file())
+        self.assertTrue((raw / "belge.docx").is_file())
+        self.assertTrue((inbox / "_kopyalar" / "zz-kopya.txt").is_file())
+        st = read_status(space)
+        self.assertEqual(st["stages"]["intake"]["note"], "alinan=3 kopya=1 red=0 desteklenmeyen=0")
+        self.assertEqual(st["counts"]["raw_pdf"], 0)
+        self.assertEqual(st["counts"]["raw_docs"], 3)
+        self.assertIn("kopya, atla: zz-kopya.txt", read_log(space))
+
+        # mevcut raw non-pdf dosyayla ayni icerik, farkli ad -> kopya
+        (inbox / "ozet-kopya.md").write_text("# Özet\n\nmetin\n", encoding="utf-8")
+        rc, out = self.run_inproc(space, "--once", "--stages", "intake,status")
+        self.assertEqual(rc, 0, out)
+        self.assertTrue((inbox / "_kopyalar" / "ozet-kopya.md").is_file())
+        self.assertEqual(read_status(space)["stages"]["intake"]["note"], "alinan=0 kopya=1 red=0 desteklenmeyen=0")
+        self.assertIn("mevcut 3 dosya ozeti tarandi", read_log(space))
+
+    def test_docx_invalid_and_empty_text_rejected(self):
+        """Bozuk docx (PK yok / word/document.xml yok), 0 byte ve yalniz bosluk -> on_kontrol."""
+        space = self.new_space()
+        inbox = space / "inbox"
+        (inbox / "bozuk.docx").write_bytes(b"bu bir docx degil")
+        # gecerli zip ama word/document.xml yok
+        import zipfile as _zipfile
+        with _zipfile.ZipFile(inbox / "eksik.docx", "w") as z:
+            z.writestr("word/baska.xml", "<x/>")
+        (inbox / "bos.txt").write_bytes(b"")
+        (inbox / "bosluk.md").write_text("  \n\t\n", encoding="utf-8")
+        rc, out = self.run_inproc(space, "--once", "--stages", "intake,status")
+        self.assertEqual(rc, 0, out)
+        rej = space / "sources" / "raw" / "rejected" / "on_kontrol"
+        for name in ("bozuk.docx", "eksik.docx", "bos.txt", "bosluk.md"):
+            self.assertTrue((rej / name).is_file(), name)
+            self.assertFalse((space / "sources" / "raw" / name).exists(), name)
+        st = read_status(space)
+        self.assertEqual(st["stages"]["intake"]["note"], "alinan=0 kopya=0 red=4 desteklenmeyen=0")
+        self.assertEqual(st["counts"]["raw_docs"], 0)
+        log = read_log(space)
+        self.assertIn("DOCX gecersiz", log)
+        self.assertIn("0 byte", log)
+        self.assertIn("yalniz bosluk", log)
+
+    def test_txt_name_collision_gets_suffix(self):
+        space = self.new_space()
+        raw = space / "sources" / "raw"
+        (raw / "notlar.txt").write_text("eski icerik", encoding="utf-8")
+        (space / "inbox" / "notlar.txt").write_text("yeni icerik", encoding="utf-8")
+        rc, out = self.run_inproc(space, "--once", "--stages", "intake,status")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((raw / "notlar.txt").read_text(encoding="utf-8"), "eski icerik")
+        self.assertEqual((raw / "notlar_2.txt").read_text(encoding="utf-8"), "yeni icerik")
+        self.assertIn("ad cakismasi", read_log(space))
+        self.assertEqual(read_status(space)["counts"]["raw_docs"], 2)
 
     def test_duplicate_hash_goes_to_kopyalar(self):
         space = self.new_space()
@@ -740,12 +855,14 @@ class PipelineTests(GrinderTestBase):
         self.assertEqual(rc, 0, out)
         tr = read_trace(self.trace_file())
         self.assertEqual([t["script"] for t in tr],
-                         ["korpus_zemin.py", "marker_runner.py", "build_vector_index.py",
+                         ["korpus_zemin.py", "marker_runner.py", "metin_donustur.py",
+                          "build_vector_index.py",
                           "batch_extract.py", "graf_norm.py", "build_fact_cards.py", "space_pack.py"])
         for t in tr:
             self.assertEqual(Path(t["space"]).resolve(), space.resolve())
             self.assertEqual(Path(t["cwd"]).resolve(), fake.resolve())
         by = {t["script"]: t for t in tr}
+        self.assertEqual(by["metin_donustur.py"]["argv"], [str(space.resolve())])
         self.assertEqual(by["batch_extract.py"]["argv"], ["--batch-size", "5", "--workers", "12"])
         self.assertEqual(by["space_pack.py"]["argv"], [str(space.resolve())])
 
@@ -754,7 +871,8 @@ class PipelineTests(GrinderTestBase):
         for name, e in st["stages"].items():
             self.assertTrue(e["ok"], f"{name}: {e}")
         self.assertEqual(st["stages"]["cards"]["note"], "yeniden uretildi (cards.npy yok)")
-        self.assertEqual(st["counts"], {"raw_pdf": 2, "cleaned_md": 2, "chunks": 4, "entities": 2, "cards": 2})
+        self.assertEqual(st["counts"], {"raw_pdf": 2, "raw_docs": 2, "cleaned_md": 2, "chunks": 4,
+                                        "entities": 2, "cards": 2})
         self.assertEqual(st["inbox_pending"], 0)
         self.assertEqual(st["recent_errors"], [])
         self.assertEqual(sorted(read_state(space)["cards"]["books"]), ["kitap-bir", "kitap-iki"])
@@ -769,7 +887,8 @@ class PipelineTests(GrinderTestBase):
         self.assertEqual(rc, 0, out)
         tr2 = [t["script"] for t in read_trace(self.trace_file())]
         self.assertNotIn("build_fact_cards.py", tr2)
-        self.assertEqual(tr2, ["korpus_zemin.py", "marker_runner.py", "build_vector_index.py",
+        self.assertEqual(tr2, ["korpus_zemin.py", "marker_runner.py", "metin_donustur.py",
+                               "build_vector_index.py",
                                "batch_extract.py", "graf_norm.py", "space_pack.py"])
         st2 = read_status(space)
         self.assertTrue(st2["stages"]["cards"]["ok"])
@@ -799,7 +918,8 @@ class PipelineTests(GrinderTestBase):
                                 "--skip-cards")
         self.assertEqual(rc, 0, out)
         tr = [t["script"] for t in read_trace(self.trace_file())]
-        self.assertEqual(tr, ["korpus_zemin.py", "marker_runner.py", "graf_norm.py", "space_pack.py"])
+        self.assertEqual(tr, ["korpus_zemin.py", "marker_runner.py", "metin_donustur.py",
+                              "graf_norm.py", "space_pack.py"])
         st = read_status(space)
         self.assertEqual(st["stages"]["vector"]["note"], "atlandi (--skip-vector)")
         self.assertEqual(st["stages"]["graph"]["note"], "atlandi (--skip-graph)")
@@ -872,7 +992,8 @@ class PipelineTests(GrinderTestBase):
         self.assertEqual(rc, 0, out)
         tr = [t["script"] for t in read_trace(self.trace_file())]
         self.assertNotIn("batch_extract.py", tr)
-        self.assertEqual(tr, ["korpus_zemin.py", "marker_runner.py", "build_vector_index.py",
+        self.assertEqual(tr, ["korpus_zemin.py", "marker_runner.py", "metin_donustur.py",
+                              "build_vector_index.py",
                               "graf_norm.py", "build_fact_cards.py", "space_pack.py"])
         st = read_status(space)
         self.assertFalse(st["stages"]["vector"]["ok"])
@@ -896,7 +1017,8 @@ class PipelineTests(GrinderTestBase):
                                 "--skip-vector", "--skip-graph", "--skip-cards")
         self.assertEqual(rc, 0, out)
         tr = [t["script"] for t in read_trace(self.trace_file())]
-        self.assertEqual(tr, ["korpus_zemin.py", "marker_runner.py", "graf_norm.py", "space_pack.py"])
+        self.assertEqual(tr, ["korpus_zemin.py", "marker_runner.py", "metin_donustur.py",
+                              "graf_norm.py", "space_pack.py"])
         st = read_status(space)
         self.assertFalse(st["stages"]["verify"]["ok"])
         self.assertEqual(st["stages"]["verify"]["rc"], 2)
@@ -950,6 +1072,82 @@ class PipelineTests(GrinderTestBase):
         self.assertEqual(st2["stages"]["norm"]["note"], "script yok: graf_norm.py")
         self.assertIn("build_vector_index.py", [t["script"] for t in read_trace(self.trace_file())])
         self.assertEqual([e["stage"] for e in st2["recent_errors"]], ["norm"])
+
+    def test_non_pdf_pipeline_txt_md_docx_end_to_end(self):
+        """txt/md/docx kaynaklar intake -> convert(metin_donustur) -> vector/graph/norm/cards/pack hattina girer."""
+        space = self.new_space()
+        fake = self.fake()
+        inbox = space / "inbox"
+        (inbox / "notlar.txt").write_text("Makine ogrenmesi notlari", encoding="utf-8")
+        (inbox / "ozet.md").write_text("# Özet\n\ndikkat mekanizmasi\n", encoding="utf-8")
+        (inbox / "belge.docx").write_bytes(make_docx_bytes(["Transformer", "self-attention"]))
+        rc, out = self.run_pipe(space, "--once", "--scripts-dir", fake)
+        self.assertEqual(rc, 0, out)
+        tr = read_trace(self.trace_file())
+        scripts = [t["script"] for t in tr]
+        self.assertEqual(scripts, ["korpus_zemin.py", "marker_runner.py", "metin_donustur.py",
+                                   "build_vector_index.py", "batch_extract.py", "graf_norm.py",
+                                   "build_fact_cards.py", "space_pack.py"])
+        by = {t["script"]: t for t in tr}
+        self.assertEqual(by["metin_donustur.py"]["argv"], [str(space.resolve())])
+        st = read_status(space)
+        self.assertEqual(st["stages"]["convert"]["note"], "tamam")
+        self.assertTrue(st["stages"]["convert"]["ok"])
+        self.assertEqual(st["stages"]["intake"]["note"], "alinan=3 kopya=0 red=0 desteklenmeyen=0")
+        self.assertEqual(st["counts"], {"raw_pdf": 0, "raw_docs": 3, "cleaned_md": 3, "chunks": 6,
+                                        "entities": 3, "cards": 3})
+        self.assertIn("fake metin ok 3", read_log(space))
+        for slug in ("notlar", "ozet", "belge"):
+            self.assertTrue((space / "cleaned" / slug / f"{slug}.md").is_file(), slug)
+
+    def test_convert_stage_runs_real_metin_donustur(self):
+        """convert asamasi gercek metin_donustur.py'yi <space> argumaniyla kosar (fake marker ile)."""
+        space = self.new_space()
+        fake = make_fake_scripts(self.tmp / "fake_scripts2", skip=("metin_donustur.py",))
+        shutil.copyfile(RUNTIME / "scripts" / "metin_donustur.py", fake / "metin_donustur.py")
+        shutil.copyfile(RUNTIME / "scripts" / "kovan_paths.py", fake / "kovan_paths.py")
+        inbox = space / "inbox"
+        (inbox / "Ders Notları.txt").write_text("Birinci sayfa\fİkinci sayfa", encoding="utf-8")
+        (inbox / "makale.docx").write_bytes(make_docx_bytes(["Giris paragrafi"], table=[["A", "B"], ["1", "2"]]))
+        self.use_fake_runner(self.trace_file())
+        rc, out = self.run_inproc(space, "--once", "--stages", "intake,convert,status",
+                                  "--scripts-dir", fake)
+        self.assertEqual(rc, 0, out)
+        md = space / "cleaned" / "ders-notlari" / "ders-notlari.md"
+        self.assertTrue(md.is_file())
+        text = md.read_text(encoding="utf-8")
+        self.assertIn("# ders-notlari", text)
+        self.assertIn("<!-- s.1 -->", text)
+        self.assertIn("<!-- s.2 -->", text)
+        self.assertIn("İkinci sayfa", text)
+        docx_md = (space / "cleaned" / "makale" / "makale.md").read_text(encoding="utf-8")
+        self.assertIn("Giris paragrafi", docx_md)
+        self.assertIn("A | B", docx_md)
+        st = read_status(space)
+        self.assertTrue(st["stages"]["convert"]["ok"], st["stages"]["convert"])
+        self.assertEqual(st["stages"]["convert"]["note"], "tamam")
+        self.assertEqual(st["counts"]["raw_docs"], 2)
+        self.assertEqual(st["counts"]["cleaned_md"], 2)
+        self.assertIn("METIN DONUSTUR: islenen=2 atlanan=0 hatali=0", read_log(space))
+
+    def test_convert_partial_failure_reports_both_substeps(self):
+        """metin_donustur basarisiz, marker basarili -> convert ok=false, rc metin'den, sonraki asamalar surer."""
+        space = self.new_space()
+        fake = self.fake(overrides={"metin_donustur.py": "# FAKE:FAIL 4\nprint('metin patladi')\n"})
+        make_good_pdf(space / "inbox" / "a.pdf", variant=2)
+        rc, out = self.run_pipe(space, "--once", "--scripts-dir", fake, "--skip-vector",
+                                "--skip-graph", "--skip-cards")
+        self.assertEqual(rc, 0, out)
+        tr = [t["script"] for t in read_trace(self.trace_file())]
+        self.assertEqual(tr, ["korpus_zemin.py", "marker_runner.py", "metin_donustur.py",
+                              "graf_norm.py", "space_pack.py"])
+        st = read_status(space)
+        self.assertFalse(st["stages"]["convert"]["ok"])
+        self.assertEqual(st["stages"]["convert"]["rc"], 4)
+        self.assertIn("metin: rc=4", st["stages"]["convert"]["note"])
+        self.assertIn("metin patladi", st["stages"]["convert"]["note"])
+        self.assertTrue(st["stages"]["norm"]["ok"])
+        self.assertEqual([e["stage"] for e in st["recent_errors"]], ["convert"])
 
     def test_watch_uses_state_cycle_counter(self):
         space = self.new_space()

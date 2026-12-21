@@ -35,10 +35,12 @@ PDF Toplama ──► Bütünlük Denetimi ──► Markdown ──► Çift İ
 | Katman | Ölçüm | Doğrulama |
 |--------|-------|-----------|
 | Korpus | **46 kitap** — 43 doğrulanmış PDF / 24.177 sayfa + 3 md-kökenli kitap | SHA256 örnekleme; DRM/yanlış eşleşmeler `rejected\` altında ayrı |
-| Vektör indeks | **22.477 chunk × 1024** (46 kitap) | md↔indeks 46/46 birebir uyum |
+| Vektör indeks | **22.298 chunk × 1024** (46 kitap, **46/46 sayfa işaretli**, 0 sayfasız) | md↔indeks 46/46 birebir uyum; 12 birebir kopya düşürüldü |
 | Bilgi grafiği | **88.000 varlık / 65.873 ilişki** (46/46 kitap, %100 kanonik tip) | 11.803 chunk'dan kanıt sütunlu çıkarım + `graf_norm` |
+| Kanıt→sayfa | **65.873 kenar → %88,5 sayfa eşleşmesi** (`index/edge_pages.tsv`) | `kanit_sayfa.py`; `entity` çıktısı `kitap s.N` gösterir |
 | Fact-cards (Kaldıraç 3) | **82.947 varlık kartı × 1024d** | 8/8 native yanıt [G#] kartlarını kullandı |
-| Altın soru eval | **10/10 atıflı doğru · 2/10 fallback · 0 RED** (kabul kriteri ≥7/10) | `outputs/testler/faz1_kabul.md` |
+| Altın soru eval | **30/30 atıflı doğru · 28 native + 2 fallback · 0 RED · 0 hata** (medyan 27.9 sn/soru) | `outputs/testler/faz1_kabul_30.md` · `docs/faz1_kabul_30.md` |
+| **İkinci petek** (`makine-ogrenmesi`) | 6 arXiv makalesi → **83 chunk · 926 varlık · 868 ilişki · 857 kart**; `space_explore` + `ask_kovan` ✓ | `docs/ikinci_petek_kaniti.md` |
 | Motor yarışı | KOVAN native ↔ LightRAG: **ikisi de 3/3** | tamamlayıcı motorlar analizi (`docs/motor_yarisi_analiz.md`) |
 | LLM maliyeti | **0** (harness kanalı, 15 paralel / 0 hata) | `docs/hiz_kalibrasyon.md` |
 
@@ -87,18 +89,20 @@ embedding/reranker CPU'da çalışır (yavaş ama çalışır); `marker_runner` 
 python scripts/pdf_bul_ve_indir.py --archive      # archive.org API ile aday toplama
 python scripts/verify_corpus.py                   # SHA256 + sahtelik denetimi
 python scripts/marker_runner.py                   # PDF -> sayfa-işaretli Markdown
+python scripts/metin_donustur.py                  # .txt/.md/.docx -> sayfa-işaretli Markdown
 
 # 5) İndeksler
 python scripts/build_vector_index.py              # bge-m3 embedding (resume'lu)
 python scripts/batch_extract.py --workers 12      # ontology-constrained graf çıkarımı
 python scripts/graf_norm.py                       # tip kanonikleştirme
 python scripts/build_fact_cards.py                # Kaldıraç 3: graf → varlık kartları + embedding
+python scripts/kanit_sayfa.py spaces/aero-control # graf kenarı → sayfa eşlemesi (index/edge_pages.tsv)
 
 # 6) Cevap
 python scripts/ask_kovan.py "Phugoid modunun karakteristik özellikleri nelerdir?"
 python scripts/hybrid_ask.py --eval               # 10 altın soru + otomatik fallback
 
-# 7) Öğütücü — inbox'a atılan PDF'leri kesintisiz işler (intake→...→kart→paket)
+# 7) Öğütücü — inbox'a atılan PDF/txt/md/docx dosyalarını kesintisiz işler (intake→...→kart→paket)
 python scripts/kovan_grind.py --space spaces/aero-control --inbox gelen --watch --poll 60
 python scripts/kovan_grind.py --space spaces/aero-control --once --skip-cards
 python scripts/kovan_grind.py --space spaces/aero-control --status
@@ -142,6 +146,8 @@ knowledge_space/
 │   ├── kovan_paths.py    # yol/ortam sözleşmesi (KOVAN_SPACE, KOVAN_MODELS_DIR, cihaz)
 │   ├── kur_kovan.py      # kurulum + --check doğrulama
 │   ├── kovan_grind.py    # öğütücü orkestratörü (inbox → vektör → graf → kart → paket)
+│   ├── metin_donustur.py # .txt/.md/.docx → sayfa-işaretli Markdown (stdlib)
+│   ├── kanit_sayfa.py    # graf kenarı → sayfa eşlemesi (edge_pages.tsv)
 │   ├── space_pack.py     # space paketi (manifest, harita, TOC, varlık indeksi, rehber)
 │   └── space_explore.py  # GPU'suz agent gezgini (overview/search/card/entity/read…)
 ├── tests/          # unittest (torch gerektirmez): portabilite, düzeltmeler, öğütücü
@@ -161,23 +167,31 @@ knowledge_space/
 | [`docs/hiz_kalibrasyon.md`](docs/hiz_kalibrasyon.md) | Eşzamanlılık rampası: 2→15 worker, 1.82 istek/sn |
 | [`docs/motor_yarisi_analiz.md`](docs/motor_yarisi_analiz.md) | KOVAN native vs LightRAG ölçümü + hibrit karar |
 | [`docs/gece_raporu.md`](docs/gece_raporu.md) | Sıfırdan-çalışan-sisteme tam inşa günlüğü + katman denetimi |
-| [`docs/faz1_kabul.md`](docs/faz1_kabul.md) | Faz 1 kabul koşusu: 10 altın soru, 10/10 atıflı doğru |
-| [`docs/grinder.md`](docs/grinder.md) | Öğütücü (`kovan_grind.py`): aşamalar, kilit, `--watch`, hata izolasyonu |
+| [`docs/faz1_kabul_30.md`](docs/faz1_kabul_30.md) | **Faz 1 kabul (30 soru): 30/30 atıflı doğru** · 28 native + 2 fallback · 0 RED |
+| [`docs/faz1_kabul.md`](docs/faz1_kabul.md) | İlk kabul koşusu (10 soru, tarihsel): 10/10 atıflı doğru |
+| [`docs/soru_seti_30.md`](docs/soru_seti_30.md) | 30 altın soru: kaynak, doğrulama, kapsam dağılımı |
+| [`docs/veri_onarimi.md`](docs/veri_onarimi.md) | Sayfa işaretleri, kopya temizliği, TOC, kanıt→sayfa eşlemesi (öncesi/sonrası) |
+| [`docs/ikinci_petek_kaniti.md`](docs/ikinci_petek_kaniti.md) | İkinci petek `makine-ogrenmesi`: sıfırdan kurulum → öğütme → gezme → soru |
+| [`docs/grinder.md`](docs/grinder.md) | Öğütücü (`kovan_grind.py`): aşamalar, çoklu format, kilit, `--watch`, hata izolasyonu |
 | [`docs/space_paketi.md`](docs/space_paketi.md) | Space paketi + agent gezgini: şemalar, taşıma, token bütçesi |
 | [`docs/sistem_denetimi_2026-12-21.md`](docs/sistem_denetimi_2026-12-21.md) | Vizyon uyum denetimi + boşluk listesi (P1-P4) + canlı test bulguları |
 
 ## Yol Haritası
 
 - [x] Graf kapsamını **46/46 kitaba** tamamlamak (11.803 chunk → 88.000 varlık / 65.873 ilişki)
-- [x] **Faz 1 kabul:** 10 soruluk altın set → **10/10 atıflı doğru** (hedef ≥7/10)
+- [x] **Faz 1 kabul:** 10 soruluk altın set → **10/10 atıflı doğru** (hedef ≥7/10) · **30 soruluk genişletilmiş set → 30/30** (28 native + 2 fallback, 0 RED)
 - [x] **Kaldıraç 3 fact-cards** (82.947 kart) + **persona wiring**
 - [x] **P1 — Taşınabilirlik + kurulum:** `kovan_paths.py`, `kur_kovan.py`, gömülü yol yok, CPU fallback, `tests/`
 - [x] **P2 — Öğütücü:** `kovan_grind.py` (inbox → intake → verify → convert → vector → graph → norm → cards → pack; `--watch`, kilit, hata izolasyonu)
 - [x] **P3 — Space paketi + agent gezgini:** `space_pack.py` (manifest, space_map, toc, entity_index, SPACE_GUIDE) + `space_explore.py` (GPU'suz, token bütçeli)
-- [ ] P4 küçükler: RED imza listesi, 1.264 sayfasız chunk, sayfa referanslı kart/kanıt eşlemesi, yetim/kartsız varlıklar
+- [x] **P4-A — Ret kalitesi + 30 soruluk altın set:** RED imza kalıpları (`hybrid_ask.py`), `tests/test_ret_kalite.py`, `eval/questions.yaml` 30 soru (18 kitap)
+- [x] **P4-B — Veri onarımı + kanıt→sayfa:** 46/46 sayfa işaretli kitap (`p0=0`: 0), `_all` 22.298 chunk, TOC 1.530, `edge_pages.tsv` (%88,5), `entity` çıktısında `s.N`
+- [x] **P4-C — Çoklu format + ikinci petek:** `.txt/.md/.docx` (`metin_donustur.py`), `makine-ogrenmesi` peteği uçtan uca kanıtlandı
+- [x] **D22 — Kimlik düzeltmesi:** `fiber-reinforced-composites-mallick` (eski `helicopter-performance-…`), eski slug artığı 0
+- [ ] P4-sonrası küçükler: kartlara sayfa yan dosyası, yetim (14.679) / kartsız (5.053) varlıklar, ölçek (ANN/LanceDB · `cards.npy` float16), kısmi içerikli `aerodynamics-for-naval-aviators`
 - [ ] Korpusu 100 eser planına ulaştırmak (archive.org turu sürdürülebilir; 3 başlık için açılabilir kopya aranıyor)
 - [ ] Hibrit yönlendiriciyi otomatik eşik-kalibrasyonuyla bağlamak
-- [ ] İkinci petek (aday: robottik/havacılık dışı alan) ile taşınabilirlik kanıtı
+- [ ] İkinci petek için LightRAG fallback kurulumu + eval setini 30→50 soruya büyütme + `kaynak_yer` insan doğrulaması
 - [ ] *(ertelendi — karar günlüğü D17-D20)* Kaldıraç 2/4, GraphRAG yarışı, LightRAG külliyat genişletme
 
 ## Lisans

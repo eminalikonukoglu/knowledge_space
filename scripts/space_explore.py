@@ -8,7 +8,7 @@ Bir KOVAN space klasörünün içinde context'i doldurmadan gezilmek için komut
   toc <kitap> [--page N]                  kitabın başlıkları (index/toc.jsonl)
   search "<sorgu>" [--k 5]                lexical BM25 araması (_all.meta.jsonl; Türkçe-duyarlı)
   card "<ad>"                             fact-card arama (cards.jsonl; en fazla 3 kart)
-  entity "<ad>"                           graf varlığı + ilişkileri (en fazla 10 ilişki)
+  entity "<ad>"                           graf varlığı + ilişkileri (en fazla 10 ilişki; index/edge_pages.tsv varsa kanıt sayfası da)
   read <kitap> <sayfa>                    sayfanın chunk metni (p0 <= sayfa <= p1)
   stats                                   dosya bazlı sayımlar
 
@@ -584,6 +584,31 @@ def cmd_card(space, name, budget):
 # --------------------------------------------------------------------------- #
 # Komut: entity (graf varlıkları + ilişkiler)
 # --------------------------------------------------------------------------- #
+def load_edge_pages(space):
+    """index/edge_pages.tsv (kanit_sayfa.py) varsa {edge_idx: sayfa}; yoksa {} → eski çıktı."""
+    p = space / "index" / "edge_pages.tsv"
+    if not p.is_file():
+        return {}
+    out = {}
+    try:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            f.readline()  # başlık: edge_idx\tbook\tpage\tmatch_len
+            for line in f:
+                parts = line.rstrip("\r\n").split("\t")
+                if len(parts) < 3:
+                    continue
+                try:
+                    ei = int(parts[0])
+                    pg = int(parts[2]) if parts[2].strip() else 0
+                except ValueError:
+                    continue
+                if pg > 0:
+                    out[ei] = pg
+    except OSError:
+        return {}
+    return out
+
+
 def cmd_entity(space, name, budget):
     t0 = time.time()
     logs = space / "outputs" / "logs"
@@ -627,14 +652,18 @@ def cmd_entity(space, name, budget):
     exact = bool(exact_names)
 
     edges, edge_total = [], 0
+    edge_pages = load_edge_pages(space)
     if edges_path.exists():
         raw = edges_path.read_text(encoding="utf-8", errors="replace")
-        for fl, line in zip(fold(raw).splitlines(), raw.splitlines()):
-            if needle not in fl:
+        # edge_idx = graph_edges_clean.jsonl'daki 0-tabanlı fiziksel satır sırası (kanit_sayfa.py ile aynı)
+        for edge_idx, (fl, line) in enumerate(zip(fold(raw).split("\n"), raw.split("\n"))):
+            if needle not in fl or not line.strip():
                 continue
             try:
                 r = json.loads(line)
             except Exception:
+                continue
+            if not isinstance(r, dict):
                 continue
             fr, to = fold(clean_text(r.get("from"))), fold(clean_text(r.get("to")))
             if exact:
@@ -643,7 +672,7 @@ def cmd_entity(space, name, budget):
                 hit = needle in fr or needle in to
             if hit:
                 edge_total += 1
-                edges.append(r)
+                edges.append((edge_idx, r))
     elapsed = time.time() - t0
     if not uniq and not edges:
         finish(f"\"{clean_text(name)}\" graf varlıklarında/ilişkilerinde bulunamadı ({elapsed:.2f} sn).\n"
@@ -660,10 +689,13 @@ def cmd_entity(space, name, budget):
             lines.append(f"  … +{len(uniq) - 6} varlık daha")
     if edges:
         lines.append(f"ilişkiler (ilk {min(10, len(edges))} / {fmt_n(len(edges))}):")
-        for i, r in enumerate(edges[:10], 1):
+        for i, (edge_idx, r) in enumerate(edges[:10], 1):
             ev = cut(r.get("evidence"), MAX_EVIDENCE_CHARS)
+            file_s = clean_text(r.get("file")) or "-"
+            page = edge_pages.get(edge_idx)
+            where = f"{file_s} s.{page}" if page is not None else file_s
             lines.append(f"  {i}. {clean_text(r.get('from'))} —[{clean_text(r.get('type')) or '?'}]→ {clean_text(r.get('to'))}"
-                         f" · {clean_text(r.get('file')) or '-'}" + (f" · \"{ev}\"" if ev else ""))
+                         f" · {where}" + (f" · \"{ev}\"" if ev else ""))
         if len(edges) > 10:
             lines.append(f"  … +{len(edges) - 10} ilişki daha (entity_index.tsv'de derece: {edge_total})")
     finish("\n".join(lines), budget)

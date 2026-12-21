@@ -208,3 +208,32 @@ Red muhasebesi düzeltmesi: README'deki "26" hatalıydı → **42 reddedilen (17
 **Test:** `python -m unittest discover -s tests -v` → 52 test (P1 29 + P2 23), tamamı geçti.
 
 **Açık kalanlar (P4):** hybrid RED imza listesi genişletme · 1.264 sayfasız chunk için sayfa işareti onarımı · kart/kanıt sayfa referansı (lazy eşleme önerisi) · 14.679 yetim varlık + 5.053 kartsız varlık · 12 kopya chunk · ölçek uyarısı (1.000 dokümanda brute-force `_all.npy` → ANN/LanceDB; `cards.npy` float16) · LightRAG 7/46 · eval 10→30-50 · `kaynak_yer` insan doğrulaması.
+
+
+---
+
+# 16. 2026-12-21 (2. tur) — P4 paketleri + 30 soruluk kabul + ikinci petek
+
+**P4-A — Ret kalitesi + 30 soruluk altın set (tamamlandı)**
+- `hybrid_ask.py`: `LR_RED_IMZALAR` → normalize (`_lr_norm`: TR İ/ı + NFKD) + ilk 500 karakter penceresi + TR/EN `LR_RED_KALIPLAR` (bilgi bulunmamaktadır / yanıtlayamıyorum / do not have enough information / cannot answer …). Kaynaklı cevaplarda yanlış pozitif yok (gerçek `hibrit_eval.md` cevaplarıyla doğrulandı).
+- `tests/test_ret_kalite.py` (15 test). `eval/questions.yaml` 10 → **30 soru** (`xtra8`–`xtra27`; 16 yeni kitap; 30'da 18 kitap), `docs/soru_seti_30.md`.
+
+**P4-B — Veri onarımı + kanıt→sayfa eşlemesi (tamamlandı)**
+- Sayfa işareti: 42/46 → **46/46 kitap**; `p0=0` chunk **1.264 → 0**; `_all` **22.477 → 22.298** (12 birebir kopya düşürüldü); TOC **1.462 → 1.530** (`page=0`: 0; `space_pack` artık `_meta.json` table_of_contents kullanır).
+- `scripts/kanit_sayfa.py` → `index/edge_pages.tsv`: 65.873 kenar, **58.310 sayfa eşleşmesi (%88,5)**, 54,6 sn. `space_explore.py entity` artık `kitap s.N` gösterir. `tests/test_kanit_sayfa.py` (21 test). `docs/veri_onarimi.md`.
+- **D22 kimlik düzeltmesi (lead):** `helicopter-performance-stability-and-control` = Mallick *Fiber-Reinforced Composites* (616 s., pypdf başlık doğrulaması) → **`fiber-reinforced-composites-mallick`**; cleaned + raw PDF + per-book vektör + `_all` + graf (ham+temiz) + kartlar + `edge_pages.tsv` + pack yenilendi. 3 eski kimlik düzeltmesinin per-book meta `book` artıkları ve md başlangıç başlıkları da temizlendi (artık taraması: 0).
+
+**P4-C — Öğütücü v2: çoklu format + ikinci petek (tamamlandı)**
+- `scripts/metin_donustur.py` (yeni; stdlib): `.txt/.md/.docx` → `cleaned/<slug>/<slug>.md` (form-feed veya tek `s.1`; docx zipfile+XML; resume/`--redo`; bozuk dosya izolasyonu). `kovan_grind.py` intake `.pdf/.txt/.md/.docx` kabul eder, tüm raw dosyalara sha256 dedupe yapar, `raw_docs` sayar; `convert` = marker_runner + metin_donustur.
+- **İkinci petek `D:\kovan\spaces\makine-ogrenmesi`:** 6 açık erişimli arXiv makalesi (Attention, ResNet, Adam, GAN, Dropout, BERT) → gerçek öğütücüyle tam hat → **83 chunk · 926 varlık · 868 ilişki · 857 kart · 12,2 MB**; `space_explore` + `ask_kovan` (kaynaklı cevap, 44 sn) + `kur_kovan --check` ✓. `docs/ikinci_petek_kaniti.md`.
+- Testler: `test_metin.py` (15) + `test_grinder.py` (29, güncellendi).
+
+**30 soruluk Faz 1 kabul koşusu (gerçek space, 2026-12-21)**
+- **30/30 atıflı doğru** — 28 KOVAN-native + 2 LightRAG-fallback (ac002 rr=0.06, xtra2 rr=0.02), **0 RED, 0 hata**. Native 28/28'de `[K#]` + `[G#]` birlikte; 21/30 yanıt kaynakta olmayanı açıkça belirtti.
+- Süre: toplam 1053 sn (~17,5 dk; soğuk ilk arama dahil) · medyan 27,9 sn/soru · sıcak arama 0,3–0,8 sn (ort 0,58) · üretim 10–93 sn.
+- Rapor: `outputs/testler/faz1_kabul_30.md` (+ `docs/faz1_kabul_30.md`), tam cevaplar `hibrit_eval.md` (30 soru); 10 soruluk eski koşu `hibrit_eval_10soru_2026-12-21.md` olarak saklandı.
+- Ortam notu: makine yeniden başlatması sonrası harness 4096 → 32344'e taşındı; geçici CLI-köprüsü proxy'sinin argv sınırı (WinError 206) 2 fallback'i HATA'ya düşürdü → `KOVAN_GATEWAY_URL`/`KOVAN_GATEWAY_PASSWORD` gerçek servis adresi+token'ına (`~/.local/state/ivmex/service.json`) yönlendirilip koşu tekrarlandı; kod değişikliği gerekmedi. Shim (`shim_server.py`, 8787) yeniden başlatıldı.
+
+**Test:** `python -m unittest discover -s tests` → **109 test OK** (test_portability 15 · test_fixes 14 · test_grinder 29 · test_metin 15 · test_kanit_sayfa 21 · test_ret_kalite 15).
+
+**Kalan (P4 sonrası):** kartlara sayfa yan dosyası · yetim (14.679) / kartsız (5.053) varlıklar · ölçek (ANN/LanceDB, `cards.npy` float16) · `aerodynamics-for-naval-aviators` kısmi içerik (~42 s. md / 420 s. PDF) · `batch_extract` başarısız batch sayacının rc'ye yansıması · ikinci petek için LightRAG fallback · 3 eksik başlık · korpus 100 · `kaynak_yer` insan doğrulaması.

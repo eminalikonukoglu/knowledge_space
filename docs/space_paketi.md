@@ -289,6 +289,16 @@ onun için bir kazanç sağlamaz. **Öneri: kart metnini/npy'yi değiştirmeyin.
 Riskler: aynı kanıt birden çok sayfada geçebilir (ilk eşleşme + `file` filtresi kullanılmalı), OCR/ligatür farkları, sayfa
 işareti olmayan 4 kitapta (1.264 chunk) sayfa çıkarılamaz.
 
+**Durum notu (2026-12-21, P4-B — uygulandı):** Yukarıdaki araştırma uygulamaya geçti; bu bölümdeki "bugünkü durum"
+ve riskler kısmen eskidi. 4 sayfa işaretsiz kitabın md'leri onarıldı (42/46 → **46/46** kitapta sayfa işareti;
+`_all` 22.477 → **22.298** chunk, `p0=0` chunk 1.264 → **0**; 12 birebir kopya `_all`'dan düşürüldü; vektörler
+bge-m3 ile yenilendi). Kanıt→sayfa eşlemesi `runtime/scripts/kanit_sayfa.py` ile toplu üretildi →
+`index/edge_pages.tsv` (65.873 kenar; **58.310 eşleşen = %88,5**, tamamı sayfalı; 7.563 eşleşmeyen). `space_explore.py entity`
+`edge_pages.tsv` varsa ilişkileri `· kitap s.N · "kanıt"` biçiminde gösterir (sayfa yoksa eski biçim). TOC,
+`_meta.json` `table_of_contents` ile zenginleştirildi (1.462 → **1.530** satır; `page=0` satır: 0). Kartlara ve
+`cards.npy`'ye dokunulmadı; 2. maddedeki kart sayfası yan dosyası yapılmadı. Ayrıntı, öncesi/sonrası tablo, geri alma
+ve kalan sınırlar: `runtime/docs/veri_onarimi.md` (space kopyası: `outputs/raporlar/veri_onarimi_2026-12-21.md`).
+
 ---
 
 ## 7. Bilinen sınırlar / notlar

@@ -2,8 +2,10 @@
 """KOVAN - Ogutucu: kesintisiz toplu isleme orkestratoru (P2).
 
 Tek giris noktasi:
-  inbox -> intake (sha256 dedupe) -> dogrulama -> PDF->MD -> vektor -> graf ->
-  norm -> kartlar -> paket -> durum
+  inbox -> intake (sha256 dedupe) -> dogrulama -> PDF->MD (marker_runner) +
+  txt/md/docx->MD (metin_donustur) -> vektor -> graf -> norm -> kartlar -> paket -> durum
+
+Intake: .pdf, .txt, .md, .docx kabul edilir (diger uzantilar inbox/_desteklenmeyen/).
 
 Kullanim:
   python kovan_grind.py --space <petek-koku> [--inbox <klasor>] [--once | --watch]
@@ -29,6 +31,7 @@ import subprocess
 import sys
 import threading
 import time
+import zipfile
 from datetime import datetime
 from pathlib import Path
 
@@ -36,6 +39,7 @@ ALL_STAGES = ["intake", "verify", "convert", "vector", "graph", "norm", "cards",
 LOG_MAX_BYTES = 5 * 1024 * 1024
 DEFAULT_TIMEOUT_S = 3 * 3600
 BATCH_SIZE = 5
+SUPPORTED_EXTS = (".pdf", ".txt", ".md", ".docx")
 
 
 # --------------------------------------------------------------------------- #
@@ -423,11 +427,16 @@ def inbox_files(inbox: Path) -> list:
 def compute_counts(space: Path) -> dict:
     raw = space / "sources" / "raw"
     raw_pdf = 0
+    raw_docs = 0
     if raw.is_dir():
         try:
-            raw_pdf = sum(1 for p in raw.iterdir() if p.is_file() and p.suffix.lower() == ".pdf")
+            for p in raw.iterdir():
+                if p.is_file() and p.suffix.lower() in SUPPORTED_EXTS:
+                    raw_docs += 1
+                    if p.suffix.lower() == ".pdf":
+                        raw_pdf += 1
         except OSError:
-            raw_pdf = 0
+            raw_pdf = raw_docs = 0
     cleaned = space / "cleaned"
     cleaned_md = 0
     if cleaned.is_dir():
@@ -447,7 +456,7 @@ def compute_counts(space: Path) -> dict:
     logs = space / "outputs" / "logs"
     entities = count_lines(logs / "graph_entities_clean.jsonl") or count_lines(logs / "graph_entities.jsonl")
     cards = count_lines(space / "index" / "fact_cards" / "cards.jsonl")
-    return {"raw_pdf": raw_pdf, "cleaned_md": cleaned_md, "chunks": chunks,
+    return {"raw_pdf": raw_pdf, "raw_docs": raw_docs, "cleaned_md": cleaned_md, "chunks": chunks,
             "entities": entities, "cards": cards}
 
 
@@ -525,8 +534,28 @@ def _skip(flag: str) -> dict:
     return {"ok": True, "rc": None, "note": f"atlandi ({flag})", "error": False}
 
 
+def _docx_imzasi_gecerli(path: Path) -> tuple:
+    """(gecerli_mi, neden): zip imzasi (PK) + word/document.xml var mi."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(4)
+    except OSError as e:
+        return False, f"okunamadi: {e}"
+    if not head.startswith(b"PK"):
+        return False, "zip imzasi yok"
+    try:
+        with zipfile.ZipFile(path) as z:
+            if "word/document.xml" not in z.namelist():
+                return False, "word/document.xml yok"
+    except zipfile.BadZipFile:
+        return False, "zip okunamadi"
+    except OSError as e:
+        return False, f"zip okunamadi: {e}"
+    return True, ""
+
+
 def stage_intake(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
-    """inbox ust duzey dosyalari: .pdf -> sha256 dedupe -> sources/raw; digerleri ayrilir."""
+    """inbox ust duzey dosyalari: .pdf/.txt/.md/.docx -> on kontrol -> sha256 dedupe -> sources/raw."""
     inbox = ctx.inbox
     tag = f"[tur {cycle_no}]"
     log = ctx.log
@@ -545,12 +574,19 @@ def stage_intake(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
     raw.mkdir(parents=True, exist_ok=True)
 
     n = {"alinan": 0, "kopya": 0, "red": 0, "desteklenmeyen": 0, "hata": 0}
-    known_hashes = None  # {sha256: raw_dosya_adi} - ilk PDF geldiginde tembel kurulur
+    known_hashes = None  # {sha256: raw_dosya_adi} - ilk desteklenen dosyada tembel kurulur
     log.write(f"intake: {len(files)} dosya bulundu", tag)
+
+    def reddet(src: Path, neden: str) -> None:
+        dst = unique_dest(onkontrol, src.name)
+        move_file(src, dst)
+        n["red"] += 1
+        log.write(f"intake: RED {neden}: {src.name} -> rejected/on_kontrol/{dst.name}", tag)
 
     for src in files:
         try:
-            if src.suffix.lower() != ".pdf":
+            ext = src.suffix.lower()
+            if ext not in SUPPORTED_EXTS:
                 dst = unique_dest(desteklenmeyen, src.name)
                 move_file(src, dst)
                 n["desteklenmeyen"] += 1
@@ -563,31 +599,39 @@ def stage_intake(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
                 raise RuntimeError(f"boyut okunamadi: {e}") from e
 
             if size == 0:
-                dst = unique_dest(onkontrol, src.name)
-                move_file(src, dst)
-                n["red"] += 1
-                log.write(f"intake: RED bos dosya (0 byte): {src.name} -> rejected/on_kontrol/{dst.name}", tag)
+                reddet(src, "bos dosya (0 byte)")
                 continue
 
-            with open(src, "rb") as f:
-                head = f.read(1024)
-            if b"%PDF-" not in head:
-                dst = unique_dest(onkontrol, src.name)
-                move_file(src, dst)
-                n["red"] += 1
-                log.write(f"intake: RED PDF imzasi yok: {src.name} -> rejected/on_kontrol/{dst.name}", tag)
-                continue
+            if ext == ".pdf":
+                with open(src, "rb") as f:
+                    head = f.read(1024)
+                if b"%PDF-" not in head:
+                    reddet(src, "PDF imzasi yok")
+                    continue
+            elif ext == ".docx":
+                ok_docx, neden = _docx_imzasi_gecerli(src)
+                if not ok_docx:
+                    reddet(src, f"DOCX gecersiz ({neden})")
+                    continue
+            else:  # .txt / .md: yalniz bosluktan olusan icerik bos sayilir
+                try:
+                    data = src.read_bytes()
+                except OSError as e:
+                    raise RuntimeError(f"okunamadi: {e}") from e
+                if not data.strip():
+                    reddet(src, "bos dosya (yalniz bosluk)")
+                    continue
 
             digest = sha256_file(src)
             if known_hashes is None:
                 known_hashes = {}
                 for p in sorted(raw.iterdir()):
-                    if p.is_file() and p.suffix.lower() == ".pdf":
+                    if p.is_file():
                         try:
                             known_hashes.setdefault(sha256_file(p), p.name)
                         except OSError:
                             pass
-                log.write(f"intake: mevcut {len(known_hashes)} PDF ozeti tarandi", tag)
+                log.write(f"intake: mevcut {len(known_hashes)} dosya ozeti tarandi", tag)
 
             if digest in known_hashes:
                 dst = unique_dest(kopyalar, src.name)
@@ -623,8 +667,35 @@ def _script_stage(script_name: str):
 
 
 stage_verify = _script_stage("korpus_zemin.py")
-stage_convert = _script_stage("marker_runner.py")
 stage_norm = _script_stage("graf_norm.py")
+
+
+def stage_convert(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
+    """PDF -> MD (marker_runner.py) ardindan .txt/.md/.docx -> MD (metin_donustur.py <space>).
+
+    Iki alt adim da denenir; biri hata verse bile digeri kosar. Sonuc tek 'convert'
+    kaydinda birlesir: ikisi de basariliysa note='tamam', degilse hatali alt adimlar
+    'pdf: ... | metin: ...' biciminde raporlanir.
+    """
+    tag = f"[tur {cycle_no}]"
+    r_pdf = run_script(ctx.scripts_dir / "marker_runner.py", [], ctx.env, ctx.timeout, ctx.log, tag)
+    r_txt = run_script(ctx.scripts_dir / "metin_donustur.py", [str(ctx.space)], ctx.env,
+                       ctx.timeout, ctx.log, tag)
+    ok = bool(r_pdf.get("ok")) and bool(r_txt.get("ok"))
+    if ok:
+        return {"ok": True, "rc": 0, "note": "tamam", "error": False}
+    parts = []
+    if not r_pdf.get("ok"):
+        parts.append(f"pdf: {r_pdf.get('note', '')}")
+    if not r_txt.get("ok"):
+        parts.append(f"metin: {r_txt.get('note', '')}")
+    rc = None
+    for r in (r_pdf, r_txt):
+        if not r.get("ok") and r.get("rc") not in (None, 0):
+            rc = r.get("rc")
+            break
+    error = bool(r_pdf.get("error")) or bool(r_txt.get("error"))
+    return {"ok": False, "rc": rc, "note": " | ".join(parts) or "hata", "error": error}
 
 
 def stage_vector(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
@@ -823,7 +894,7 @@ def cmd_status(space: Path, inbox: Path) -> int:
             lines.append("    (henuz asama kaydi yok)")
         c = st.get("counts") if isinstance(st.get("counts"), dict) else {}
         lines.append("  sayimlar: " + " ".join(f"{k}={c.get(k, 0)}" for k in
-                                                ("raw_pdf", "cleaned_md", "chunks", "entities", "cards")))
+                                                ("raw_pdf", "raw_docs", "cleaned_md", "chunks", "entities", "cards")))
         errs = st.get("recent_errors") if isinstance(st.get("recent_errors"), list) else []
         lines.append(f"  son hatalar ({len(errs)}):")
         for er in errs:
@@ -838,7 +909,7 @@ def cmd_status(space: Path, inbox: Path) -> int:
         lines.append("  grind_status.json henuz yok (henuz kosu yapilmamis).")
         c = compute_counts(space)
         lines.append("  canli sayimlar: " + " ".join(f"{k}={c.get(k, 0)}" for k in
-                                                    ("raw_pdf", "cleaned_md", "chunks", "entities", "cards")))
+                                                    ("raw_pdf", "raw_docs", "cleaned_md", "chunks", "entities", "cards")))
 
     pend = inbox_files(inbox)
     if inbox.is_dir():
