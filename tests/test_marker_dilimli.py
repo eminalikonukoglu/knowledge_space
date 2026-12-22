@@ -8,11 +8,16 @@ cikis kodlari test edilir.
 
 Kosu: python -m unittest tests.test_marker_dilimli -v
 """
+import contextlib
+import io
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 RUNTIME = Path(__file__).resolve().parent.parent
 SCRIPTS = RUNTIME / "scripts"
@@ -23,6 +28,7 @@ if str(SCRIPTS) not in sys.path:
 os.environ.setdefault("KOVAN_RAM_LIMIT_BEKCI", "0")
 
 import marker_dilimli as md  # noqa: E402
+import marker_runner as mr  # noqa: E402
 
 SEP = md.SAYFA_AYIRICI
 
@@ -280,6 +286,383 @@ class CliTest(unittest.TestCase):
                            encoding="utf-8", errors="replace", env=self._env(), timeout=120)
         self.assertEqual(r.returncode, 1)
         self.assertIn("PDF bulunamadi", r.stderr)
+
+
+# ---------------------------------------------------------------------------
+# marker_runner: tazelik, log semasi, native kalite kapisi, OCR plani, --kuru-kosu
+# (GPU/OCR/model GEREKTIRMEZ; subprocess.run testlerde cagrilmaz)
+# ---------------------------------------------------------------------------
+def _minimal_pdf(metin: str = "KOVAN test", sayfa: int = 1) -> bytes:
+    """Stdlib ile gecerli, kucuk bir PDF uretir (pypdf okuyabilir)."""
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = {}
+
+    def add(num: int, body: bytes) -> None:
+        offsets[num] = len(out)
+        out.extend(f"{num} 0 obj\n".encode("ascii"))
+        out.extend(body)
+        out.extend(b"\nendobj\n")
+
+    kids = " ".join(f"{4 + 2 * i} 0 R" for i in range(sayfa))
+    add(1, b"<< /Type /Catalog /Pages 2 0 R >>")
+    add(2, f"<< /Type /Pages /Kids [{kids}] /Count {sayfa} >>".encode("ascii"))
+    add(3, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    for i in range(sayfa):
+        page_num, cont_num = 4 + 2 * i, 5 + 2 * i
+        add(page_num, (f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+                       f"/Contents {cont_num} 0 R /Resources << /Font << /F1 3 0 R >> >> >>").encode("ascii"))
+        stream = f"BT /F1 12 Tf 72 720 Td (Sayfa {i + 1}: {metin}) Tj ET".encode("ascii")
+        add(cont_num, b"<< /Length " + str(len(stream)).encode("ascii") + b" >>\nstream\n"
+            + stream + b"\nendstream")
+    xref = len(out)
+    max_num = 3 + 2 * sayfa
+    out.extend(f"xref\n0 {max_num + 1}\n".encode("ascii"))
+    out.extend(b"0000000000 65535 f \n")
+    for num in range(1, max_num + 1):
+        out.extend(f"{offsets[num]:010d} 00000 n \n".encode("ascii"))
+    out.extend(f"trailer\n<< /Size {max_num + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode("ascii"))
+    return bytes(out)
+
+
+def _iyi_sayfalar(n=15):
+    paragraf = (
+        "The theory of flight dynamics describes how an aircraft responds to control inputs and "
+        "disturbances in the atmosphere. Engineers use mathematical models to study stability, "
+        "control and performance over a wide range of operating conditions. The equations of "
+        "motion are written in body axes and then linearised about a trim state for analysis. "
+        "Wind tunnel tests and flight test data are used to validate the models before release. ")
+    return [paragraf * 2 for _ in range(n)]
+
+
+def _bozuk_sayfalar(n=15, adet=8):
+    """Karisik buyuk/kucuk harfli, tekil (hapax) bozuk OCR token'lariyla dolu sayfalar."""
+    sayfalar = []
+    for s in range(n):
+        tokenlar = []
+        for k in range(adet):
+            i = s * adet + k
+            tokenlar.append("PREsaples" + chr(65 + i % 26) + chr(97 + (i // 26) % 26) + "x")
+            tokenlar.append("AEROELASTICn" + chr(66 + i % 24) + chr(97 + (i // 24) % 26) + "y")
+        dolgu = " ".join(["the data model value result"] * 24)
+        sayfalar.append(" ".join(tokenlar) + " " + dolgu)
+    return sayfalar
+
+
+class MarkerRunnerTazelikTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="kovan_mr_"))
+        self.raw = self.tmp / "sources" / "raw"
+        self.clean = self.tmp / "cleaned"
+        self.logs = self.tmp / "outputs" / "logs"
+        for d in (self.raw, self.clean, self.logs):
+            d.mkdir(parents=True)
+        self.patches = [
+            mock.patch.object(mr, "ROOT", self.tmp),
+            mock.patch.object(mr, "RAW", self.raw),
+            mock.patch.object(mr, "CLEAN", self.clean),
+            mock.patch.object(mr, "LOG", self.logs / "marker_run.csv"),
+        ]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _pdf_md(self, slug="kitap", pdf_mtime=None, md_mtime=None, md_bytes=b"# kitap\n"):
+        pdf = self.raw / f"{slug}.pdf"
+        pdf.write_bytes(b"%PDF-1.4\n")
+        md = self.clean / slug / f"{slug}.md"
+        if md_bytes is not None:
+            md.parent.mkdir(parents=True, exist_ok=True)
+            md.write_bytes(md_bytes)
+        if pdf_mtime is not None:
+            os.utime(pdf, (pdf_mtime, pdf_mtime))
+        if md_bytes is not None and md_mtime is not None:
+            os.utime(md, (md_mtime, md_mtime))
+        return pdf, md
+
+    def test_done_tazelik_eski_md_bitti_sayilmaz(self):
+        pdf, _md = self._pdf_md(pdf_mtime=2000, md_mtime=1000)       # md eski
+        self.assertFalse(mr.done(pdf))
+        pdf2, _md2 = self._pdf_md("guncel", pdf_mtime=1000, md_mtime=2000)
+        self.assertTrue(mr.done(pdf2))
+        pdf3, _md3 = self._pdf_md("esit", pdf_mtime=1500, md_mtime=1500)
+        self.assertTrue(mr.done(pdf3))                                # esitlik kabul
+        pdf4, _md4 = self._pdf_md("bos", pdf_mtime=1000, md_mtime=2000, md_bytes=b"")
+        self.assertFalse(mr.done(pdf4))                               # bos md bitti sayilmaz
+        pdf5, _ = self._pdf_md("yok", pdf_mtime=1000, md_bytes=None)
+        self.assertFalse(mr.done(pdf5))
+
+    def test_done_bayat_md_log_ok_olsa_da_false(self):
+        pdf, _md = self._pdf_md(pdf_mtime=2000, md_mtime=1000)
+        mr.LOG.write_text("file,minutes,status\nkitap,0.2,native-ok (kare/sayfa 900)\n",
+                          encoding="utf-8")
+        self.assertFalse(mr.done(pdf))                                # bayat md kabul edilmez
+        pdf2, _ = self._pdf_md("loglu", pdf_mtime=1000, md_bytes=None)
+        mr.LOG.write_text(mr.LOG.read_text(encoding="utf-8")
+                          + "loglu,0.2,native-ok (kare/sayfa 900)\n", encoding="utf-8")
+        self.assertTrue(mr.done(pdf2))                                # md yoksa eski log davranisi
+
+    def test_log_ok_baslik_farkindalikli_ve_cikti_yok_hata(self):
+        mr.LOG.write_text(
+            "file,pages,minutes,status\n"
+            "eski4,10,1.2,native-ok (kare/sayfa 800)\n"
+            "yeni3,0.4,marker-ok\n"
+            "hata3,0.4,cikti-yok rc=1\n"
+            "zaman,1.0,timeout\n"
+            "kismi,0.5,dilimli-kismi rc=2\n"
+            "limit,0.1,limit-yetersiz (gerekli ~9.1 GB > limit 4 GB)\n",
+            encoding="utf-8")
+        self.assertTrue(mr._log_ok("eski4"))
+        self.assertTrue(mr._log_ok("yeni3"))
+        self.assertFalse(mr._log_ok("hata3"))          # "ok" in "cikti-yok" YANLISI duzeltildi
+        self.assertFalse(mr._log_ok("zaman"))
+        self.assertFalse(mr._log_ok("kismi"))
+        self.assertFalse(mr._log_ok("limit"))
+        self.assertFalse(mr._log_ok("olmayan"))
+        self.assertFalse(mr._basarili_mi("cikti-yok rc=1"))
+        self.assertTrue(mr._basarili_mi("native-ok (kare/sayfa 800)"))
+        self.assertTrue(mr._basarili_mi("marker-ok"))
+        self.assertTrue(mr._basarili_mi("dilimli-ok"))
+        self.assertFalse(mr._basarili_mi(""))
+
+    def test_log_hazirla_tutarli_sema_ve_yedek(self):
+        mr.LOG.write_text("file,pages,minutes,status\neski,10,1.0,native-ok\n", encoding="utf-8")
+        mr._log_hazirla(mr.LOG)
+        ilk = mr.LOG.read_text(encoding="utf-8").splitlines()[0]
+        self.assertEqual(ilk, "file,minutes,status")
+        yedekler = list(self.logs.glob("marker_run_eski_*.csv"))
+        self.assertEqual(len(yedekler), 1)
+        self.assertIn("eski,10,1.0,native-ok", yedekler[0].read_text(encoding="utf-8"))
+        # tutarli baslikli dosyaya dokunulmaz
+        mr.LOG.write_text("file,minutes,status\na,1.0,ok\n", encoding="utf-8")
+        mr._log_hazirla(mr.LOG)
+        self.assertEqual(mr.LOG.read_text(encoding="utf-8"), "file,minutes,status\na,1.0,ok\n")
+
+
+class NativeKaliteTest(unittest.TestCase):
+    def test_iyi_metin_uygun(self):
+        m = mr.metin_skoru(_iyi_sayfalar())
+        self.assertTrue(m["uygun"], m["neden"])
+        self.assertGreaterEqual(m["kar_sayfa"], mr.MIN_KAR_SAYFA)
+        self.assertEqual(m["skor"], m["kar_sayfa"])
+        self.assertLessEqual(m["karisik_duzeltilmis"], mr.MAX_KARISIK_TEKIL_ORANI)
+        self.assertIn("uygun", m["neden"])
+
+    def test_bozuk_ocr_metni_red(self):
+        m = mr.metin_skoru(_bozuk_sayfalar())
+        self.assertFalse(m["uygun"])
+        self.assertGreater(m["kar_sayfa"], mr.MIN_KAR_SAYFA)        # kare/sayfa tek basina yetmez
+        self.assertGreater(m["karisik_duzeltilmis"], mr.MAX_KARISIK_TEKIL_ORANI)
+        self.assertIn("bozuk-OCR", m["neden"])
+
+    def test_uzun_token_orani_esigi_red(self):
+        sayfalar = _iyi_sayfalar()
+        uzunlar = " ".join(("abcdefghijklmnopqrstuvwxyz"[k % 26] + "x" * 24) for k in range(140))
+        sayfalar = [p + " " + uzunlar for p in sayfalar]
+        m = mr.metin_skoru(sayfalar)
+        self.assertFalse(m["uygun"])
+        self.assertGreater(m["uzun22"], mr.MAX_UZUN_TOKEN_ORANI)
+        self.assertIn("uzun-token", m["neden"])
+
+    def test_uzun_birlesik_camelcase_yanlis_pozitif_yapmaz(self):
+        # Boşluksuz birleşik yazım (CamelCase) uzun token sayısıyla dengelenir; NASA PDF'i gibi.
+        sayfalar = _iyi_sayfalar()
+        for i in range(15):
+            sayfalar[i] += f" moredetailedblockdiagramappearsinthe{chr(65 + i)}ppendix"
+        m = mr.metin_skoru(sayfalar)
+        self.assertTrue(m["uygun"], m["neden"])
+        self.assertGreater(m["karisik_tekil"], 0)
+        self.assertEqual(m["karisik_duzeltilmis"], 0.0)
+
+    def test_kisa_ve_bos_metin_uygun_degil(self):
+        m = mr.metin_skoru([])
+        self.assertFalse(m["uygun"])
+        self.assertEqual(m["skor"], 0.0)
+        self.assertIn("metin-yok", m["neden"])
+        m2 = mr.metin_skoru(["kisa metin"])
+        self.assertFalse(m2["uygun"])
+        self.assertIn("metin-cok-kisa", m2["neden"])
+
+    def test_native_kalite_pdf_sarmalayici(self):
+        pdf = Path("sentetik.pdf")
+        with mock.patch.object(mr, "extract_pages", return_value=_iyi_sayfalar()):
+            uygun, skor, neden = mr.native_kalite(pdf)
+        self.assertTrue(uygun)
+        self.assertGreaterEqual(skor, 600.0)
+        self.assertIn("uygun", neden)
+        with mock.patch.object(mr, "extract_pages", return_value=_bozuk_sayfalar()):
+            uygun2, skor2, neden2 = mr.native_kalite(pdf)
+        self.assertFalse(uygun2)
+        self.assertIn("bozuk-OCR", neden2)
+        with mock.patch.object(mr, "extract_pages", side_effect=RuntimeError("patlak")):
+            uygun3, skor3, neden3 = mr.native_kalite(pdf)
+        self.assertFalse(uygun3)
+        self.assertEqual(skor3, 0.0)
+        self.assertIn("extract-hata", neden3)
+
+
+class OcrPlaniTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="kovan_mr_plan_"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        p = mock.patch.object(mr, "CLEAN", self.tmp / "cleaned")
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_ram_yeterli_kucuk_pdf_marker_single(self):
+        pdf = self.tmp / "kucuk.pdf"
+        plan = mr.ocr_plani(pdf, 10, bos_gb=8.0, limit_gb=4.0, marker_exe="marker_single")
+        self.assertEqual(plan["yol"], "marker_single")
+        self.assertEqual(plan["cmd"][0], "marker_single")
+        self.assertIn("--output_dir", plan["cmd"])
+        self.assertIn("--output_format", plan["cmd"])
+        self.assertIn("TORCH_DEVICE", plan["env"])
+        self.assertNotIn("VLLM_GPU_MEMORY_UTILIZATION", plan["env"])
+
+    def test_ram_yetersiz_marker_dilimli_komut_ve_ortam(self):
+        pdf = self.tmp / "naval.pdf"
+        plan = mr.ocr_plani(pdf, 420, bos_gb=2.0, limit_gb=None)
+        self.assertEqual(plan["yol"], "marker_dilimli")
+        self.assertIn("ram-yetersiz", plan["neden"])
+        self.assertIn("buyuk-taranmis", plan["neden"])
+        self.assertEqual(plan["cmd"][:2], [sys.executable, str(mr.DILIMLI)])
+        self.assertEqual(plan["cmd"][2], str(pdf))
+        self.assertIn("--out", plan["cmd"])
+        self.assertEqual(plan["cmd"][plan["cmd"].index("--out") + 1],
+                         str(self.tmp / "cleaned" / "naval" / "naval.md"))
+        self.assertEqual(plan["cmd"][plan["cmd"].index("--dilim") + 1], "25")
+        self.assertEqual(plan["env"]["VLLM_GPU_MEMORY_UTILIZATION"], "0.60")
+        self.assertEqual(plan["env"]["SURYA_INFERENCE_PARALLEL"], "8")
+
+    def test_limit_yetersiz_ve_bos_ram_dilimliye_yonlendirir(self):
+        pdf = self.tmp / "kitap.pdf"
+        plan = mr.ocr_plani(pdf, 20, bos_gb=32.0, limit_gb=1.0)
+        self.assertEqual(plan["yol"], "marker_dilimli")
+        self.assertIn("limit-yetersiz", plan["neden"])
+        plan2 = mr.ocr_plani(pdf, 20, bos_gb=1.0, limit_gb=4.0)
+        self.assertEqual(plan2["yol"], "marker_dilimli")
+        self.assertIn("ram-yetersiz", plan2["neden"])
+
+    def test_buyuk_taranmis_ram_yeterli_olsa_da_dilimli(self):
+        pdf = self.tmp / "buyuk.pdf"
+        plan = mr.ocr_plani(pdf, mr.BUYUK_SAYFA_ESIK, bos_gb=64.0, limit_gb=16.0)
+        self.assertEqual(plan["yol"], "marker_dilimli")
+        self.assertIn("buyuk-taranmis", plan["neden"])
+        kucuk = mr.ocr_plani(pdf, mr.BUYUK_SAYFA_ESIK - 1, bos_gb=64.0, limit_gb=16.0,
+                             marker_exe="marker_single")
+        self.assertEqual(kucuk["yol"], "marker_single")
+
+    def test_marker_dilimli_yoksa_hata(self):
+        pdf = self.tmp / "kitap.pdf"
+        plan = mr.ocr_plani(pdf, 420, bos_gb=2.0, dilimli_yol=self.tmp / "yok.py")
+        self.assertEqual(plan["yol"], "hata")
+        self.assertIsNone(plan["cmd"])
+        self.assertIn("marker_dilimli yok", plan["neden"])
+        plan2 = mr.ocr_plani(pdf, 120, bos_gb=64.0, limit_gb=None, dilimli_yol=self.tmp / "yok.py")
+        self.assertEqual(plan2["yol"], "hata")
+
+
+class KuruKosuTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="kovan_mr_dry_"))
+        self.raw = self.tmp / "sources" / "raw"
+        self.clean = self.tmp / "cleaned"
+        self.logs = self.tmp / "outputs" / "logs"
+        for d in (self.raw, self.clean, self.logs):
+            d.mkdir(parents=True)
+        self.patches = [
+            mock.patch.object(mr, "ROOT", self.tmp),
+            mock.patch.object(mr, "RAW", self.raw),
+            mock.patch.object(mr, "CLEAN", self.clean),
+            mock.patch.object(mr, "LOG", self.logs / "marker_run.csv"),
+        ]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _calistir_kuru(self, env_extra):
+        pdf = self.raw / "kitap.pdf"
+        pdf.write_bytes(_minimal_pdf("KOVAN test", 1))
+        satirlar = []
+        with mock.patch.dict(os.environ, env_extra, clear=False), \
+                mock.patch.object(mr, "subprocess", wraps=subprocess) as sp:
+            mr.kuru_kosu([pdf], out=satirlar.append)
+            sp.run.assert_not_called()       # gercek OCR/marker baslatilmaz
+            sp.Popen.assert_not_called()
+        return pdf, "\n".join(satirlar)
+
+    def test_kuru_kosu_marker_single_plani_ocr_baslatmaz(self):
+        _pdf, cikti = self._calistir_kuru({
+            "KOVAN_MARKER_RAM_GUARD": "1", "KOVAN_RAM_LIMIT_GB": "0",
+            "KOVAN_MARKER_MIN_RAM_GB": "", "KOVAN_MARKER_RAM_GUARD_DUMMY": "1"})
+        # 1 sayfa + limitsiz guard: bos RAM yeterliyse marker_single; degilse dilimli.
+        # Deterministik olsun diye guard kapali ikinci cagriyi asagida test ediyoruz.
+        self.assertIn("PLAN: kitap", cikti)
+        self.assertIn("yol: ", cikti)
+
+    def test_kuru_kosu_ram_guard_kapali_marker_single(self):
+        _pdf, cikti = self._calistir_kuru({"KOVAN_MARKER_RAM_GUARD": "0"})
+        self.assertIn("yol: marker_single", cikti)
+        self.assertIn("--output_dir", cikti)
+        self.assertNotIn("VLLM_GPU_MEMORY_UTILIZATION", cikti)
+        self.assertEqual(list(self.clean.rglob("*")), [])   # dry-run yazmaz
+        self.assertFalse(mr.LOG.exists())
+
+    def test_kuru_kosu_ram_yetersiz_marker_dilimli_komutu(self):
+        _pdf, cikti = self._calistir_kuru({
+            "KOVAN_MARKER_RAM_GUARD": "1", "KOVAN_RAM_LIMIT_GB": "1",
+            "KOVAN_MARKER_MIN_RAM_GB": ""})
+        self.assertIn("yol: marker_dilimli", cikti)
+        self.assertIn("marker_dilimli.py", cikti)
+        self.assertIn("--dilim 25", cikti)
+        self.assertIn("VLLM_GPU_MEMORY_UTILIZATION=0.60", cikti)
+        self.assertIn("SURYA_INFERENCE_PARALLEL=8", cikti)
+        self.assertIn("limit-yetersiz", cikti)
+        self.assertEqual(list(self.clean.rglob("*")), [])
+        self.assertFalse(mr.LOG.exists())
+
+    def test_cli_kuru_kosu_buyuk_pdf_dilimli_plani_ve_yazma_yok(self):
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("KOVAN_") and k not in ("HF_HOME",)}
+        env.update({
+            "PYTHONIOENCODING": "utf-8", "KOVAN_SPACE": str(self.tmp),
+            "KOVAN_ENV_FILE": str(self.tmp / "yok.env"),
+            "KOVAN_RAM_LIMIT_BEKCI": "0", "KOVAN_RAM_LIMIT_GB": "0",
+            "KOVAN_MARKER_RAM_GUARD": "1", "KOVAN_MARKER_MIN_RAM_GB": "",
+        })
+        pdf = self.raw / "buyuk.pdf"
+        pdf.write_bytes(_minimal_pdf("KOVAN", 105))
+        r = subprocess.run([sys.executable, str(SCRIPTS / "marker_runner.py"), "--kuru-kosu"],
+                           cwd=str(RUNTIME), env=env, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("PLAN: buyuk", r.stdout)
+        self.assertIn("yol: marker_dilimli", r.stdout)
+        self.assertIn("--dilim 25", r.stdout)
+        self.assertIn("VLLM_GPU_MEMORY_UTILIZATION=0.60", r.stdout)
+        self.assertIn("SURYA_INFERENCE_PARALLEL=8", r.stdout)
+        self.assertEqual(sorted(p.name for p in self.clean.iterdir()), [])
+        self.assertFalse((self.tmp / "outputs" / "logs" / "marker_run.csv").exists())
+
+    def test_main_ram_yetersiz_dilimli_yoksa_rc2_doner(self):
+        pdf = self.raw / "kitap.pdf"
+        pdf.write_bytes(_minimal_pdf("KOVAN test", 1))
+        buf = io.StringIO()
+        env = {"KOVAN_MARKER_RAM_GUARD": "1", "KOVAN_RAM_LIMIT_GB": "1",
+               "KOVAN_MARKER_MIN_RAM_GB": ""}
+        with mock.patch.dict(os.environ, env, clear=False), \
+                mock.patch.object(mr, "DILIMLI", self.tmp / "yok_dilimli.py"), \
+                mock.patch.object(mr, "subprocess", wraps=subprocess) as sp, \
+                contextlib.redirect_stdout(buf):
+            rc = mr.main([])
+            sp.run.assert_not_called()       # OCR baslatilmadi (marker_dilimli yok)
+        self.assertEqual(rc, mr.RC_HATA, buf.getvalue())
+        self.assertIn("dilimli-yok", buf.getvalue())
+        log = mr.LOG.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(log[0], "file,minutes,status")
+        self.assertIn("dilimli-yok", log[1])
+        self.assertFalse(mr._log_ok("kitap"))    # eski gibi rc=0 "OK" degil
 
 
 if __name__ == "__main__":

@@ -22,7 +22,7 @@ hata olarak isler).
 Petek koku: --petek adı -> <KOVAN_SPACES_DIR>/<ad>; verilmezse kovan_paths.space_root()
 (KOVAN_SPACE -> KOVAN_SPACE_NAME -> config.yaml içeren ilk petek).
 """
-import argparse, concurrent.futures as cf, hashlib, json, os, re, sys, tempfile, threading, time
+import argparse, concurrent.futures as cf, hashlib, json, os, re, shutil, sys, tempfile, threading, time
 from pathlib import Path
 
 import yaml
@@ -59,6 +59,24 @@ def load_chunks(book=None):
             continue
         out.extend(chunk_file(f))
     return out
+
+
+def chunk_hashleri(chunks):
+    """Chunk listesinden sha1(text)[:12] hash kümesi (state anahtarları)."""
+    return {hashlib.sha1(c["text"].encode()).hexdigest()[:12] for c in chunks}
+
+
+def state_buda(state, gecerli_hashler):
+    """State'teki, mevcut chunk hash kümesinde olmayan anahtarları siler.
+
+    Dönüş: (yeni_state, budanan_sayi). Girdi sözlüğü değiştirilmez; eski kitap
+    sürümlerinden kalan "stale" anahtarlar böylece state.json'dan temizlenir.
+    """
+    if not isinstance(state, dict):
+        return {}, 0
+    gecerli = set(gecerli_hashler or ())
+    yeni = {k: v for k, v in state.items() if k in gecerli}
+    return yeni, len(state) - len(yeni)
 
 def load_ontology():
     o = yaml.safe_load((PETEK_ROOT / "ontology.yaml").read_text(encoding="utf-8"))
@@ -107,6 +125,100 @@ def state_save(st):
         except OSError:
             pass
         raise
+
+def _jsonl_kitap_suz(yol, slug):
+    """JSONL dosyasından `{"file": slug, ...}` satırlarını çıkarır; kalanları korur.
+
+    Bozuk JSON satırlarına dokunulmaz (veri kaybı yok). Yazım atomiktir:
+    aynı dizine tmp + fsync + os.replace. Dönüş: (silinen_satir, dosya_vardi).
+    """
+    p = Path(yol)
+    if not p.exists():
+        return 0, False
+    kalan = []
+    silinen = 0
+    with open(p, "r", encoding="utf-8", errors="replace", newline="") as f:
+        for satir in f:
+            if not satir.strip():
+                kalan.append(satir)
+                continue
+            try:
+                obj = json.loads(satir)
+            except Exception:
+                kalan.append(satir)
+                continue
+            if isinstance(obj, dict) and obj.get("file") == slug:
+                silinen += 1
+                continue
+            kalan.append(satir)
+    fd, tmp = tempfile.mkstemp(prefix=p.name + ".", suffix=".tmp", dir=str(p.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.writelines(kalan)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, p)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return silinen, True
+
+
+def kitap_temizle(slug, space=None):
+    """`--kitap <slug> --temizle`: kitabın graf kayıtlarını ve state hash'lerini temizler.
+
+    Adımlar:
+      1. Kitabın mevcut md chunk hash'leri state'ten silinir (yeniden çıkarılabilsinler).
+      2. `graph_entities.jsonl` / `graph_edges.jsonl` içinde `"file": slug` satırları
+         çıkarılmadan önce `outputs/logs/_graf_bak_<ts>/` altına orijinal dosyalar
+         `shutil.copy2` ile kopyalanır; sonra atomik yeniden yazılır.
+    Çıktı: `kitap=<slug> silinen_varlik=N silinen_iliski=M state_silinen=K`.
+    """
+    global PETEK_ROOT
+    if space is not None:
+        PETEK_ROOT = Path(space)
+    slug = (slug or "").strip()
+    if not slug or "/" in slug or "\\" in slug or slug in (".", ".."):
+        raise ValueError("gecersiz kitap slug")
+    logs = PETEK_ROOT / "outputs" / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+
+    kitap_hashleri = chunk_hashleri(load_chunks(slug))
+    st = state_load()
+    if kitap_hashleri:
+        yeni_st = {k: v for k, v in st.items() if k not in kitap_hashleri}
+    else:
+        yeni_st = dict(st)
+    state_silinen = len(st) - len(yeni_st)
+    if state_silinen > 0 and state_path().exists():
+        state_save(yeni_st)
+
+    dosyalar = [logs / "graph_entities.jsonl", logs / "graph_edges.jsonl"]
+    mevcut = [d for d in dosyalar if d.is_file()]
+    yedek_dir = None
+    if mevcut:
+        damga = time.strftime("%Y%m%d_%H%M%S")
+        yedek_dir = logs / f"_graf_bak_{damga}"
+        i = 1
+        while yedek_dir.exists():
+            yedek_dir = logs / f"_graf_bak_{damga}_{i}"
+            i += 1
+        yedek_dir.mkdir(parents=True)
+        for p in mevcut:
+            shutil.copy2(p, yedek_dir / p.name)
+
+    silinen_varlik, _ = _jsonl_kitap_suz(dosyalar[0], slug)
+    silinen_iliski, _ = _jsonl_kitap_suz(dosyalar[1], slug)
+    print(f"kitap={slug} silinen_varlik={silinen_varlik} silinen_iliski={silinen_iliski} "
+          f"state_silinen={state_silinen}", flush=True)
+    if yedek_dir is not None:
+        print(f"yedek={yedek_dir}", flush=True)
+    return {"kitap": slug, "silinen_varlik": silinen_varlik, "silinen_iliski": silinen_iliski,
+            "state_silinen": state_silinen, "yedek": str(yedek_dir) if yedek_dir else ""}
+
 
 def jdump(name, obj):
     p = PETEK_ROOT / "outputs" / "logs" / name
@@ -183,9 +295,24 @@ def main(argv=None, llm=None):
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--book", default="")
     ap.add_argument("--workers", type=int, default=0)
+    ap.add_argument("--kitap", default="", help="--temizle ile: temizlenecek kitap slug'i")
+    ap.add_argument("--temizle", action="store_true",
+                    help="--kitap <slug> --temizle: kitabin graf satirlarini + state hash'lerini temizle")
     args = ap.parse_args(argv)
     if args.petek:
         PETEK_ROOT = kp.space_root(args.petek)
+
+    if args.temizle or args.kitap:
+        if not args.temizle:
+            ap.error("--kitap yalniz --temizle ile kullanilir")
+        if not args.kitap.strip():
+            ap.error("--temizle icin --kitap <slug> gerekli")
+        try:
+            kitap_temizle(args.kitap)
+        except ValueError as e:
+            print(f"HATA: {e}", file=sys.stderr, flush=True)
+            return 1
+        return 0
 
     if llm is None:
         from kovan_llm import KovanLLM
@@ -196,6 +323,16 @@ def main(argv=None, llm=None):
         chunks = chunks[: args.limit]
     ents, rels = load_ontology()
     st = state_load()
+    # State budama: mevcut TUM chunk hash'leri disindaki (eski md surumlerinden kalan)
+    # anahtarlar silinir. --book/--limit filtresi budamayi daraltmaz.
+    if not args.book and not args.limit:
+        gecerli_hashler = chunk_hashleri(chunks)
+    else:
+        gecerli_hashler = chunk_hashleri(load_chunks(None))
+    st, budanan = state_buda(st, gecerli_hashler)
+    if budanan > 0:
+        state_save(st)
+    print(f"budanan={budanan}", flush=True)
     todo = [c for c in chunks
             if (h := hashlib.sha1(c["text"].encode()).hexdigest()[:12]) not in st]
     batches = [todo[i:i + args.batch_size] for i in range(0, len(todo), args.batch_size)]

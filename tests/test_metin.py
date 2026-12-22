@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 import time
 import unittest
@@ -316,6 +317,183 @@ class IsleyiciTestleri(MetinTestBase):
                 os.environ["KOVAN_SPACE"] = old
         self.assertEqual(rc, 0, out)
         self.assertTrue((self.cleaned / "env-not" / "env-not.md").is_file())
+
+
+# --------------------------------------------------------------------------- #
+# 6. tur eklemeleri: kodlama/ikili reddi, intake, _meta.json, redaksiyon, docx zengin
+# --------------------------------------------------------------------------- #
+PNG_BAYT = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01"
+            b"\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82")
+
+
+class KodlamaIntakeMetaTestleri(MetinTestBase):
+    def test_desteklenen_ofis_uzantilari(self):
+        for ext in (".txt", ".md", ".docx", ".xlsx", ".xlsm", ".pptx", ".csv", ".tsv",
+                    ".html", ".htm", ".epub", ".ipynb"):
+            self.assertIn(ext, self.mod.DESTEKLENEN)
+        self.assertEqual(tuple(self.mod.ofis_donustur.DESTEKLENEN),
+                         (".xlsx", ".xlsm", ".pptx", ".csv", ".tsv", ".html", ".htm", ".epub", ".ipynb"))
+
+    def test_oku_metin_utf16_bom(self):
+        le = "KOVAN notu: Türkçe ğüşiöç.\nİkinci satır.".encode("utf-16")  # LE BOM
+        be = b"\xfe\xff" + "Büyük uçlu UTF-16 metni".encode("utf-16-be")
+        p1, p2 = self.tmp / "le.txt", self.tmp / "be.txt"
+        p1.write_bytes(le)
+        p2.write_bytes(be)
+        self.assertEqual(self.mod.oku_metin(p1), "KOVAN notu: Türkçe ğüşiöç.\nİkinci satır.")
+        self.assertEqual(self.mod.oku_metin(p2), "Büyük uçlu UTF-16 metni")
+        (self.raw / "utf16.txt").write_bytes(le)
+        n = self.mod.isle(self.space, sessiz=True)
+        self.assertEqual(n, {"islenen": 1, "atlanan": 0, "hatali": 0})
+        md = (self.cleaned / "utf16" / "utf16.md").read_text(encoding="utf-8")
+        self.assertIn("KOVAN notu: Türkçe ğüşiöç.", md)
+        self.assertNotIn("\x00", md)
+
+    def test_oku_metin_ikili_ve_bos_reddedilir(self):
+        p = self.tmp / "resim_gibi.txt"
+        p.write_bytes(PNG_BAYT)
+        with self.assertRaises(ValueError) as cm:
+            self.mod.oku_metin(p)
+        self.assertIn("NUL", str(cm.exception))
+        bos = self.tmp / "bos.txt"
+        bos.write_text("   \n\t  ", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            self.mod.oku_metin(bos)
+        (self.tmp / "sifir.txt").write_bytes(b"")
+        with self.assertRaises(ValueError):
+            self.mod.oku_metin(self.tmp / "sifir.txt")
+
+    def test_isle_ikili_txt_reddedilir_digerleri_surer(self):
+        (self.raw / "resim.txt").write_bytes(PNG_BAYT)
+        (self.raw / "bosluk.md").write_text("  \n ", encoding="utf-8")
+        (self.raw / "saglam.txt").write_text("Sağlam içerik.", encoding="utf-8")
+        n = self.mod.isle(self.space, sessiz=True)
+        self.assertEqual(n, {"islenen": 1, "atlanan": 0, "hatali": 2})
+        self.assertFalse((self.cleaned / "resim" / "resim.md").exists())
+        self.assertFalse((self.cleaned / "bosluk" / "bosluk.md").exists())
+        self.assertTrue((self.cleaned / "saglam" / "saglam.md").is_file())
+        csv_text = (self.space / "outputs" / "logs" / "metin_donustur.csv").read_text(encoding="utf-8")
+        self.assertIn("resim.txt,resim,hata", csv_text)
+
+    def test_intake_dogrula_txt_md_docx(self):
+        i = self.mod.intake_dogrula
+        (self.tmp / "ok.txt").write_text("Merhaba dünya", encoding="utf-8")
+        self.assertEqual(i(self.tmp / "ok.txt"), (True, "ok"))
+        (self.tmp / "ok.md").write_bytes("\ufeff# Başlık\n".encode("utf-8"))
+        self.assertEqual(i(self.tmp / "ok.md"), (True, "ok"))
+        (self.tmp / "bos.txt").write_bytes(b"")
+        k, neden = i(self.tmp / "bos.txt")
+        self.assertFalse(k)
+        self.assertIn("bos", neden)
+        (self.tmp / "bosluk.md").write_text(" \n\t", encoding="utf-8")
+        k, neden = i(self.tmp / "bosluk.md")
+        self.assertFalse(k)
+        self.assertIn("bosluk", neden)
+        (self.tmp / "ikili.txt").write_bytes(PNG_BAYT)
+        k, neden = i(self.tmp / "ikili.txt")
+        self.assertFalse(k)
+        self.assertIn("NUL", neden)
+        # gecerli docx (mevcut make_docx fixtures) -> kabul; bozuklar -> red
+        make_docx(self.tmp / "ok.docx", paragraphs=[("Merhaba", None)])
+        self.assertEqual(i(self.tmp / "ok.docx"), (True, "ok"))
+        (self.tmp / "bozuk.docx").write_bytes(b"PK\x03\x04 bozuk")
+        k, neden = i(self.tmp / "bozuk.docx")
+        self.assertFalse(k)
+        self.assertIn("zip", neden.lower())
+        with zipfile.ZipFile(self.tmp / "eksik.docx", "w") as z:
+            z.writestr("word/baska.xml", "<x/>")
+        k, neden = i(self.tmp / "eksik.docx")
+        self.assertFalse(k)
+        self.assertIn("word/document.xml", neden)
+        (self.tmp / "ole.docx").write_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 16)
+        k, neden = i(self.tmp / "ole.docx")
+        self.assertFalse(k)
+        self.assertIn("OLE", neden)
+        # ofis uzantisi devredilir
+        (self.tmp / "bos.csv").write_bytes(b"")
+        k, _neden = i(self.tmp / "bos.csv")
+        self.assertFalse(k)
+
+    def test_meta_json_txt_md_docx(self):
+        (self.raw / "not.txt").write_text("Düz metin notu.", encoding="utf-8")
+        (self.raw / "belge.md").write_text("# Kendi başlığı\n\nİçerik", encoding="utf-8")
+        make_docx(self.raw / "rapor.docx", paragraphs=[("Giriş", "Heading1"), ("Gövde", None)])
+        n = self.mod.isle(self.space, sessiz=True)
+        self.assertEqual(n, {"islenen": 3, "atlanan": 0, "hatali": 0})
+        m_txt = json.loads((self.cleaned / "not" / "_meta.json").read_text(encoding="utf-8"))
+        self.assertEqual(m_txt, {"kind": "book", "redacted": 0, "ext": ".txt"})
+        m_md = json.loads((self.cleaned / "belge" / "_meta.json").read_text(encoding="utf-8"))
+        self.assertEqual((m_md["kind"], m_md["redacted"], m_md["ext"]), ("book", 0, ".md"))
+        m_docx = json.loads((self.cleaned / "rapor" / "_meta.json").read_text(encoding="utf-8"))
+        self.assertEqual((m_docx["kind"], m_docx["redacted"], m_docx["ext"]), ("docx", 0, ".docx"))
+
+    def test_redaksiyon_hooku_metin_ve_docx(self):
+        import types
+        sahte = types.ModuleType("gizlilik_tara")
+
+        def redakte(metin):
+            yeni = metin.replace("GIZLI_DEGER_42", "[REDACTED:TEST]")
+            adet = 1 if yeni != metin else 0
+            return {"metin": yeni, "bulgular": [], "toplam": adet}
+
+        sahte.redakte = redakte
+        eski = sys.modules.get("gizlilik_tara", None)
+        vardi = "gizlilik_tara" in sys.modules
+        sys.modules["gizlilik_tara"] = sahte
+        try:
+            (self.raw / "sir.txt").write_text("kullanici=admin\nanahtar=GIZLI_DEGER_42\n", encoding="utf-8")
+            n = self.mod.isle(self.space, sessiz=True)
+            self.assertEqual(n["islenen"], 1)
+            md = (self.cleaned / "sir" / "sir.md").read_text(encoding="utf-8")
+            self.assertIn("[REDACTED:TEST]", md)
+            self.assertNotIn("GIZLI_DEGER_42", md)
+            meta = json.loads((self.cleaned / "sir" / "_meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["redacted"], 1)
+        finally:
+            if vardi:
+                sys.modules["gizlilik_tara"] = eski
+            else:
+                sys.modules.pop("gizlilik_tara", None)
+
+    def test_docx_zengin_ve_kutuphanesiz_eski_davranis(self):
+        try:
+            from test_ofis import make_zengin_docx, bloklu
+        except ImportError:
+            from tests.test_ofis import make_zengin_docx, bloklu
+        ofis = self.mod.ofis_donustur
+        make_zengin_docx(self.raw / "zengin.docx")
+        n = self.mod.isle(self.space, sessiz=True)
+        self.assertEqual(n, {"islenen": 1, "atlanan": 0, "hatali": 0})
+        md = (self.cleaned / "zengin" / "zengin.md").read_text(encoding="utf-8")
+        self.assertIn("Gövde paragrafı burada.", md)
+        self.assertIn("Dipnotlu cümle", md)
+        if ofis.zengin_var():
+            self.assertIn("DIPNOT-ONEMLI-ACIKLAMA", md)
+            self.assertIn("USTBILGI-GIZLI-BASLIK", md)
+            self.assertIn("ALTBILGI-SAYFA-NUMARASI", md)
+            self.assertIn("YORUM-GOZDEN-GECIRME", md)
+            self.assertEqual(ofis.docx_zengin(self.raw / "zengin.docx").count("# Giriş"), 1)
+        # kutuphaneler bloklu (A yolu): eski docx_metin davranisi birebir korunur
+        sp2 = make_temp_dir()
+        self.addCleanup(shutil.rmtree, sp2, True)
+        sp2 = make_space(sp2)
+        make_zengin_docx(sp2 / "sources" / "raw" / "zengin.docx")
+        with bloklu():
+            n2 = self.mod.isle(sp2, sessiz=True)
+        self.assertEqual(n2, {"islenen": 1, "atlanan": 0, "hatali": 0})
+        md2 = (sp2 / "cleaned" / "zengin" / "zengin.md").read_text(encoding="utf-8")
+        self.assertIn("# Giriş", md2)
+        self.assertIn("Gövde paragrafı burada.", md2)
+        self.assertIn("Dipnotlu cümle", md2)
+        self.assertNotIn("USTBILGI-GIZLI-BASLIK", md2)
+        self.assertNotIn("DIPNOT-ONEMLI-ACIKLAMA", md2)
+        # docx_metin ile birebir ayni govde
+        self.assertEqual(md2, self.mod.md_kur("zengin", self.mod.sayfala(self.mod.docx_metin(sp2 / "sources" / "raw" / "zengin.docx"))))
+        # bozuk docx zengin yolda da hata verir (kosuyu oldurmez)
+        (sp2 / "sources" / "raw" / "bozuk.docx").write_bytes(b"PK\x03\x04 bozuk")
+        n3 = self.mod.isle(sp2, redo=True, sessiz=True)
+        self.assertEqual(n3, {"islenen": 1, "atlanan": 0, "hatali": 1})
 
 
 if __name__ == "__main__":

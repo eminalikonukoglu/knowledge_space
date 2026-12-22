@@ -1,0 +1,728 @@
+# -*- coding: utf-8 -*-
+"""KOVAN - U2 vektor meta v2, tazelik damgasi, dedupe ve prompt butcesi testleri.
+
+Torch/model/GPU GEREKTIRMEZ: build_vector_index yardimcilari dogrudan, _indeksle sahte
+modelle (encode taklidi) calisir; ask_kovan prompt kuruculari saf fonksiyonlardir.
+Kosu (runtime kokunden):
+  python -m unittest discover -s tests -p "test_vektor_meta.py" -v
+"""
+import contextlib
+import hashlib
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+
+RUNTIME = Path(__file__).resolve().parent.parent
+SCRIPTS = RUNTIME / "scripts"
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
+import ask_kovan as AK  # noqa: E402
+import build_vector_index as BVI  # noqa: E402
+
+GERCEK_CLEANED = Path("D:/kovan/spaces/aero-control/cleaned")
+
+
+def _md_yaz(clean: Path, slug: str, sayfalar) -> Path:
+    d = clean / slug
+    d.mkdir(parents=True, exist_ok=True)
+    md = d / f"{slug}.md"
+    md.write_text("".join(f"<!-- s.{no} -->\n{metin}\n\n" for no, metin in sayfalar), encoding="utf-8")
+    return md
+
+
+def _utime(path: Path, t: float):
+    os.utime(path, (t, t))
+
+
+def _sessiz(fn, *a, **kw):
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        sonuc = fn(*a, **kw)
+    return sonuc, buf.getvalue()
+
+
+class SahteModel:
+    """SentenceTransformer yerine: metni sha1'inden turetilen birim vektore cevirir."""
+
+    def __init__(self, boyut=8):
+        self.boyut = boyut
+        self.max_seq_length = None
+        self.gorulen = []
+
+    def encode(self, texts, batch_size=64, normalize_embeddings=True, show_progress_bar=False):
+        texts = list(texts)
+        self.gorulen.extend(texts)
+        out = np.zeros((len(texts), self.boyut), dtype=np.float32)
+        for i, t in enumerate(texts):
+            h = hashlib.sha1(t.encode("utf-8")).digest()
+            v = np.frombuffer(h[:self.boyut], dtype=np.uint8).astype(np.float32) + 1.0
+            out[i] = v / np.linalg.norm(v)
+        return out
+
+
+class TestMetaSatiri(unittest.TestCase):
+    """meta_satiri: v2 alanlari (kind/loc/symbol/symbol_type/lang) ve geriye uyum."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="kovan_meta_"))
+        self.clean = self.tmp / "cleaned"
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _ek(self, slug, meta=None, semboller=None, bozuk_meta=None):
+        d = self.clean / slug
+        d.mkdir(parents=True, exist_ok=True)
+        if bozuk_meta is not None:
+            (d / "_meta.json").write_text(bozuk_meta, encoding="utf-8")
+        elif meta is not None:
+            (d / "_meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        if semboller is not None:
+            (d / "symbols.jsonl").write_text(
+                "".join(json.dumps(s, ensure_ascii=False) + "\n" for s in semboller), encoding="utf-8")
+        return BVI._meta_ek_bilgi(d)
+
+    def test_kitap_satiri_alanlari_ve_loc(self):
+        s = BVI.meta_satiri("kitap-a", 10, 12, "tam metin" * 200)
+        self.assertEqual(list(s.keys()), ["book", "p0", "p1", "text", "kind", "loc"])
+        self.assertEqual(s["book"], "kitap-a")
+        self.assertEqual((s["p0"], s["p1"]), (10, 12))
+        self.assertEqual(s["text"], "tam metin" * 200)
+        self.assertEqual(len(s["text"]), 1800)
+        self.assertEqual(s["kind"], "book")
+        self.assertEqual(s["loc"], "s.10-12")
+        self.assertEqual(BVI.meta_satiri("kitap-a", 174, 174, "x")["loc"], "s.174")
+
+    def test_meta_yoksa_veya_bozuksa_kitap_sayilir(self):
+        ek_yok = self._ek("duz-kitap")
+        self.assertEqual(ek_yok["kind"], "book")
+        s = BVI.meta_satiri("duz-kitap", 5, 6, "metin", ek_yok)
+        self.assertEqual((s["kind"], s["loc"]), ("book", "s.5-6"))
+        ek_bozuk = self._ek("bozuk-kitap", bozuk_meta="{bu bozuk json")
+        self.assertEqual(ek_bozuk["kind"], "book")
+        self.assertEqual(BVI.meta_satiri("bozuk-kitap", 1, 1, "m", ek_bozuk)["loc"], "s.1")
+        ek_liste = self._ek("liste-kitap", bozuk_meta="[1, 2]")
+        self.assertEqual(ek_liste["kind"], "book")
+
+    def test_py_sembol_satiri(self):
+        ek = self._ek("kod-py", meta={"kind": "py", "symbols": 1, "lines": 60, "lang": "py"},
+                      semboller=[{"no": 2, "name": "slugify", "type": "function", "container": None,
+                                  "line_start": 47, "line_end": 53, "signature": "def slugify(s):",
+                                  "doc_chars": 3, "doc": "doc"}])
+        s = BVI.meta_satiri("kod-py", 2, 2, "def slugify(s): ...", ek)
+        self.assertEqual(s["kind"], "py")
+        self.assertEqual(s["loc"], "L47-L53")
+        self.assertEqual(s["symbol"], "slugify")
+        self.assertEqual(s["symbol_type"], "function")
+        self.assertEqual(s["lang"], "py")
+        self.assertEqual(list(s.keys())[-3:], ["symbol", "symbol_type", "lang"])
+        # aralik chunk'ta (p0 != p1) sembol alanlari YOK
+        s2 = BVI.meta_satiri("kod-py", 2, 3, "metin", ek)
+        self.assertEqual(s2["loc"], "s.2-3")
+        for k in ("symbol", "symbol_type", "lang"):
+            self.assertNotIn(k, s2)
+        # symbols.jsonl'de olmayan sayfa: sembolsuz
+        s3 = BVI.meta_satiri("kod-py", 1, 1, "modul ozeti", ek)
+        self.assertEqual((s3["kind"], s3["loc"]), ("py", "s.1"))
+        self.assertNotIn("symbol", s3)
+
+    def test_xlsx_sheet_loc(self):
+        ek = self._ek("tablo", meta={"kind": "xlsx", "redacted": 0, "sheets": [
+            {"no": 1, "name": "Özet", "pages": [1], "range": "A1:D12", "rows": 12, "cols": 4},
+            {"no": 2, "name": "Formüller", "pages": [3, 4], "range": "A1:D10", "rows": 10, "cols": 4},
+        ]})
+        self.assertEqual(BVI.meta_satiri("tablo", 1, 1, "m", ek)["loc"], "Özet!A1:D12")
+        self.assertEqual(BVI.meta_satiri("tablo", 3, 3, "m", ek)["loc"], "Formüller!A1:D10")
+        # sayfa araligi birden cok bloga yayildiginda esleme yok -> s.3-4
+        s = BVI.meta_satiri("tablo", 3, 4, "m", ek)
+        self.assertEqual(s["loc"], "s.3-4")
+        self.assertEqual(s["kind"], "xlsx")
+        self.assertNotIn("symbol", s)
+        # csv gibi eslemesiz tur: s.N
+        ek_csv = self._ek("veri", meta={"kind": "csv", "rows": 10, "cols": 3})
+        self.assertEqual(BVI.meta_satiri("veri", 2, 2, "m", ek_csv)["loc"], "s.2")
+
+    def test_pptx_slayt_loc(self):
+        ek = self._ek("sunum", meta={"kind": "pptx", "redacted": 0, "slides": [
+            {"no": 1, "title": "Giriş", "pages": [1], "bullets": 4},
+            {"no": 4, "title": "Sonuç", "pages": [5], "bullets": 2, "has_notes": True},
+        ]})
+        s = BVI.meta_satiri("sunum", 5, 5, "slayt metni", ek)
+        self.assertEqual((s["kind"], s["loc"]), ("pptx", "slayt 4"))
+        self.assertEqual(BVI.meta_satiri("sunum", 5, 6, "m", ek)["loc"], "s.5-6")
+        self.assertEqual(BVI.meta_satiri("sunum", 2, 2, "eslenmeyen", ek)["loc"], "s.2")
+
+    def test_repo_sembol_loc_ve_dil(self):
+        ek = self._ek("depo", meta={"kind": "repo", "files": 3, "langs": {"py": 2, "md": 1}, "loc": 200,
+                                    "symbols": 1},
+                      semboller=[{"no": 7, "path": "src/core/x.py", "name": "hesapla",
+                                  "type": "function", "container": None, "line_start": 199,
+                                  "line_end": 293, "signature": "def hesapla():", "doc_chars": 0}])
+        s = BVI.meta_satiri("depo", 7, 7, "def hesapla(): ...", ek)
+        self.assertEqual(s["kind"], "repo")
+        self.assertEqual(s["loc"], "src/core/x.py:L199-L293")
+        self.assertEqual(s["symbol"], "hesapla")
+        self.assertEqual(s["symbol_type"], "function")
+        self.assertEqual(s["lang"], "py")  # repo dalinda path uzantisindan
+        # path yoksa yalniz satir araligi
+        ek2 = self._ek("depo2", meta={"kind": "repo", "langs": {"py": 1}},
+                       semboller=[{"no": 1, "name": "f", "type": "function",
+                                   "line_start": 1, "line_end": 4}])
+        s2 = BVI.meta_satiri("depo2", 1, 1, "m", ek2)
+        self.assertEqual(s2["loc"], "L1-L4")
+        self.assertEqual(s2["lang"], "py")  # tek dilli repo
+
+    def test_gome_metni_oneki(self):
+        ek = self._ek("kod-py", meta={"kind": "py", "lang": "py"},
+                      semboller=[{"no": 2, "name": "slugify", "type": "function",
+                                  "line_start": 47, "line_end": 53}])
+        self.assertEqual(BVI.gome_metni("kod-py", "govde", ek, 2, 2), "kod-py | slugify | govde")
+        self.assertEqual(BVI.gome_metni("kod-py", "modul", ek, 1, 1), "kod-py | modul")
+        self.assertEqual(BVI.gome_metni("kod-py", "aralik", ek, 2, 3), "kod-py | aralik")
+        self.assertEqual(BVI.gome_metni("kitap", "metin"), "kitap | metin")
+
+
+class TestTazelikStamp(unittest.TestCase):
+    """stamp yazma/okuma, tazeleme karari ve _indeksle ile gomme/atlama/yenileme."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="kovan_stamp_"))
+        self.idxd = self.tmp / "index" / "vector"
+        self.idxd.mkdir(parents=True)
+        self.clean = self.tmp / "cleaned"
+        self.clean.mkdir()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _dosyalar(self, slug, md_bytes=b"# Kitap\n", md_t=1000.0, npy_t=2000.0, met_t=2000.0):
+        d = self.clean / slug
+        d.mkdir(parents=True, exist_ok=True)
+        md = d / f"{slug}.md"
+        md.write_bytes(md_bytes)
+        _utime(md, md_t)
+        npy = self.idxd / f"{slug}.npy"
+        met = self.idxd / f"{slug}.meta.jsonl"
+        np.save(npy, np.ones((1, 4), dtype=np.float32))
+        met.write_text('{"book":"%s","p0":1,"p1":1,"text":"x"}\n' % slug, encoding="utf-8")
+        _utime(npy, npy_t)
+        _utime(met, met_t)
+        return md, npy, met
+
+    def test_stamp_yaz_oku_roundtrip(self):
+        md, _, _ = self._dosyalar("kitap-a")
+        s = BVI.stamp_yaz(self.idxd, "kitap-a", md, 5)
+        self.assertEqual(s["md_sha1"], hashlib.sha1(md.read_bytes()).hexdigest())
+        self.assertAlmostEqual(s["md_mtime"], md.stat().st_mtime, places=3)
+        self.assertEqual(s["chunks"], 5)
+        self.assertEqual(s["model"], "bge-m3")
+        self.assertEqual(s["seq"], 512)
+        datetime.fromisoformat(s["built_at"])
+        okunan = BVI.stamp_oku(self.idxd, "kitap-a")
+        self.assertEqual(okunan, s)
+        self.assertEqual(list(self.idxd.glob("*.tmp*")), [])
+        self.assertIsNone(BVI.stamp_oku(self.idxd, "yok"))
+
+    def test_stamp_bozuk_dosya_yok_sayilir(self):
+        (self.idxd / "bozuk.stamp.json").write_text("{bozuk", encoding="utf-8")
+        self.assertIsNone(BVI.stamp_oku(self.idxd, "bozuk"))
+
+    def test_ayni_sha_atla_mtime_yeni_olsa_bile(self):
+        md, npy, met = self._dosyalar("a")
+        BVI.stamp_yaz(self.idxd, "a", md, 1)
+        _utime(md, 5000.0)  # mtime degisti, icerik ayni -> sha ayni
+        self.assertEqual(BVI.tazelik_karari(md, npy, met), "atla")
+
+    def test_md_degismis_yeniden_gom(self):
+        md, npy, met = self._dosyalar("a")
+        BVI.stamp_yaz(self.idxd, "a", md, 1)
+        md.write_text("# Kitap\nyeni bolum\n", encoding="utf-8")
+        _utime(md, 3000.0)
+        self.assertEqual(BVI.tazelik_karari(md, npy, met), "yeniden_gom")
+
+    def test_stamp_yok_eski_mtime_atla(self):
+        md, npy, met = self._dosyalar("a", md_t=1000.0, npy_t=2000.0, met_t=2000.0)
+        self.assertIsNone(BVI.stamp_oku(self.idxd, "a"))
+        self.assertEqual(BVI.tazelik_karari(md, npy, met), "atla")
+
+    def test_stamp_yok_yeni_md_yeniden_gom(self):
+        md, npy, met = self._dosyalar("a", md_t=3000.0, npy_t=2000.0, met_t=2000.0)
+        self.assertEqual(BVI.tazelik_karari(md, npy, met), "yeniden_gom")
+        # meta npy'den eskiyse de yeniden gom
+        _utime(met, 1500.0)
+        self.assertEqual(BVI.tazelik_karari(md, npy, met), "yeniden_gom")
+
+    def test_npy_veya_meta_yoksa_yeniden_gom(self):
+        md, npy, met = self._dosyalar("a")
+        BVI.stamp_yaz(self.idxd, "a", md, 1)
+        met.unlink()
+        self.assertEqual(BVI.tazelik_karari(md, npy, met), "yeniden_gom")
+        md, npy, met = self._dosyalar("b")
+        BVI.stamp_yaz(self.idxd, "b", md, 1)
+        npy.unlink()
+        self.assertEqual(BVI.tazelik_karari(md, npy, met), "yeniden_gom")
+
+    def test_atomik_yazim_tmp_birakmaz(self):
+        hedef = self.tmp / "x" / "a.txt"
+        BVI.atomik_yaz_metin(hedef, "bir\niki\n")
+        self.assertEqual(hedef.read_text(encoding="utf-8"), "bir\niki\n")
+        npy = self.tmp / "x" / "a.npy"
+        arr = np.arange(6, dtype=np.float32).reshape(2, 3)
+        BVI.atomik_kaydet_npy(npy, arr)
+        np.testing.assert_array_equal(np.load(npy), arr)
+        self.assertEqual(sorted(p.name for p in (self.tmp / "x").iterdir()), ["a.npy", "a.txt"])
+
+    def test_indeksle_gomme_atlama_degisim_ve_yenile(self):
+        md = _md_yaz(self.clean, "kitap-a", [(1, "A" * 1300), (2, "B" * 1300)])
+        m1 = SahteModel()
+        oz1, out1 = _sessiz(BVI._indeksle, m1, self.idxd, self.clean, self.tmp, rapor=False)
+        self.assertEqual(oz1["gomulen"], ["kitap-a"])
+        self.assertEqual(oz1["all_satir"], 2)
+        self.assertEqual(len(m1.gorulen), 2)
+        self.assertTrue(all(t.startswith("kitap-a | ") for t in m1.gorulen))
+        npy = self.idxd / "kitap-a.npy"
+        met = self.idxd / "kitap-a.meta.jsonl"
+        self.assertTrue(npy.is_file() and met.is_file() and (self.idxd / "kitap-a.stamp.json").is_file())
+        lines = [json.loads(l) for l in met.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([len(x["text"]) for x in lines], [1300, 1300])  # 500'de kesik YOK
+        self.assertEqual([(x["p0"], x["p1"]) for x in lines], [(1, 1), (2, 2)])
+        self.assertEqual([x["loc"] for x in lines], ["s.1", "s.2"])
+        st = BVI.stamp_oku(self.idxd, "kitap-a")
+        self.assertEqual(st["md_sha1"], hashlib.sha1(md.read_bytes()).hexdigest())
+        self.assertEqual(st["chunks"], 2)
+
+        # ikinci kosu: stamp.md_sha1 == md sha1 -> atla, model hic cagrilmaz
+        m2 = SahteModel()
+        _utime(npy, npy.stat().st_mtime)
+        oz2, out2 = _sessiz(BVI._indeksle, m2, self.idxd, self.clean, self.tmp, rapor=False)
+        self.assertEqual(oz2["atlanan"], ["kitap-a"])
+        self.assertEqual(oz2["gomulen"], [])
+        self.assertEqual(m2.gorulen, [])
+        self.assertIn("ATLA (hazir)", out2)
+
+        # md icerigi degisti -> yeniden gomulur, yeni tam metin meta'ya yazilir
+        md.write_text("<!-- s.1 -->\n" + "Y" * 1500 + "\n\n<!-- s.2 -->\n" + "Z" * 1500 + "\n",
+                      encoding="utf-8")
+        _utime(md, md.stat().st_mtime + 50.0)
+        m3 = SahteModel()
+        oz3, _ = _sessiz(BVI._indeksle, m3, self.idxd, self.clean, self.tmp, rapor=False)
+        self.assertEqual(oz3["gomulen"], ["kitap-a"])
+        self.assertEqual(len(m3.gorulen), 2)
+        lines = [json.loads(l) for l in met.read_text(encoding="utf-8").splitlines()]
+        self.assertTrue(lines[0]["text"].startswith("YYY"))
+        self.assertEqual(BVI.stamp_oku(self.idxd, "kitap-a")["md_sha1"],
+                         hashlib.sha1(md.read_bytes()).hexdigest())
+
+        # --yenile: md degismedigi halde stamp'ten bagimsiz yeniden gom
+        m4 = SahteModel()
+        oz4, _ = _sessiz(BVI._indeksle, m4, self.idxd, self.clean, self.tmp, rapor=False, yenile=["kitap-a"])
+        self.assertEqual(oz4["gomulen"], ["kitap-a"])
+        self.assertEqual(len(m4.gorulen), 2)
+
+class TestDedupeVeAll(unittest.TestCase):
+    """_all tekilleştirmesi tam-metin sha1 ile: ilk 500 aynı olsa bile farklı tam metinler kalır."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="kovan_dedupe_"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_all_ekle_saf(self):
+        seen, all_meta, all_emb = set(), [], []
+        E = np.arange(12, dtype=np.float32).reshape(3, 4)
+        ortak = "X" * 500
+        s1 = [{"text": ortak + "bir"}, {"text": ortak + "iki"}, {"text": "tekil"}]
+        self.assertEqual(BVI._all_ekle(all_meta, all_emb, seen, s1, E), 3)
+        s2 = [{"text": ortak + "bir"}, {"text": "yeni"}]
+        E2 = np.ones((2, 4), dtype=np.float32)
+        self.assertEqual(BVI._all_ekle(all_meta, all_emb, seen, s2, E2), 1)
+        self.assertEqual([m["text"] for m in all_meta],
+                         [ortak + "bir", ortak + "iki", "tekil", "yeni"])
+        np.testing.assert_array_equal(np.vstack(all_emb), np.vstack([E, np.ones((1, 4), dtype=np.float32)]))
+
+    def test_tam_metin_dedupe_500_onek_farkli_kuyruk(self):
+        clean, idxd = self.tmp / "cleaned", self.tmp / "index" / "vector"
+        onek = "P" * 600
+        a1 = onek + " A-kuyruk " + "a" * 700
+        a2 = "a2-tekil " + "b" * 1300
+        a3 = "ayni-tam-metin " + "c" * 1300
+        b1 = onek + " B-kuyruk " + "d" * 700
+        b2 = "b2-tekil " + "e" * 1300
+        b3 = a3
+        self.assertEqual(a1[:500], b1[:500])
+        self.assertNotEqual(a1, b1)
+        mda = _md_yaz(clean, "kitap-a", [(1, a1), (2, a2), (3, a3)])
+        mdb = _md_yaz(clean, "kitap-b", [(1, b1), (2, b2), (3, b3)])
+        self.assertEqual(len(BVI.chunk_book(mda)), 3)
+        self.assertEqual(len(BVI.chunk_book(mdb)), 3)
+        m = SahteModel()
+        oz, _ = _sessiz(BVI._indeksle, m, idxd, clean, self.tmp, rapor=False)
+        self.assertEqual(oz["gomulen"], ["kitap-a", "kitap-b"])
+        self.assertEqual(oz["all_satir"], 5)   # 6 chunk - 1 birebir tam-metin kopyasi
+        self.assertEqual(oz["hatalar"], [])
+        all_lines = [json.loads(l) for l in (idxd / "_all.meta.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([x["book"] for x in all_lines], ["kitap-a"] * 3 + ["kitap-b"] * 2)
+        self.assertEqual([x["text"] for x in all_lines], [a1, a2, a3, b1, b2])
+        # ilk 600 karakteri ayni olan a1 ve b1 ikisi de kaldi; birebir ayni a3/b3 bir kez
+        self.assertEqual(len(BVI.chunk_book(mda)[0][3]), 1310)
+        E_all = np.load(idxd / "_all.npy")
+        Ea = np.load(idxd / "kitap-a.npy")
+        Eb = np.load(idxd / "kitap-b.npy")
+        self.assertEqual(E_all.shape, (5, 8))
+        np.testing.assert_array_equal(E_all[:3], Ea)
+        np.testing.assert_array_equal(E_all[3:5], Eb[:2])   # b1 ve b2 satirlari hizali
+        self.assertTrue((idxd / "_all.meta.jsonl").read_text(encoding="utf-8").endswith("\n"))
+        self.assertEqual(list(idxd.glob("*.tmp*")), [])
+
+
+class TestSatirUyumsuzlugu(unittest.TestCase):
+    """Satır uyumsuzluğu / bozuk meta satırı: kitap _all'a alınmaz, hata raporlanır."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="kovan_hata_"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_uyumsuz_ve_bozuk_satir_kitabi_all_disi(self):
+        clean, idxd = self.tmp / "cleaned", self.tmp / "index" / "vector"
+        idxd.mkdir(parents=True)
+        md_iyi = _md_yaz(clean, "iyi", [(1, "I" * 1300), (2, "J" * 1300)])
+        md_uy = _md_yaz(clean, "uyumsuz", [(1, "U" * 1300), (2, "V" * 1300)])
+        md_bs = _md_yaz(clean, "bozuksatir", [(1, "K" * 1300), (2, "L" * 1300)])
+        E2 = np.ones((2, 8), dtype=np.float32)
+        E3 = np.full((3, 8), 2.0, dtype=np.float32)
+        np.save(idxd / "iyi.npy", E2)
+        (idxd / "iyi.meta.jsonl").write_text(
+            json.dumps({"book": "iyi", "p0": 1, "p1": 1, "text": "I" * 1300}) + "\n" +
+            json.dumps({"book": "iyi", "p0": 2, "p1": 2, "text": "J" * 1300}) + "\n", encoding="utf-8")
+        np.save(idxd / "uyumsuz.npy", E3)
+        (idxd / "uyumsuz.meta.jsonl").write_text(
+            json.dumps({"book": "uyumsuz", "p0": 1, "p1": 1, "text": "U" * 1300}) + "\n" +
+            json.dumps({"book": "uyumsuz", "p0": 2, "p1": 2, "text": "V" * 1300}) + "\n", encoding="utf-8")
+        np.save(idxd / "bozuksatir.npy", E2)
+        (idxd / "bozuksatir.meta.jsonl").write_text(
+            '{"book":"bozuksatir","p0":1,"p1":1,"text":"K"}\n{bozuk json\n', encoding="utf-8")
+        dosyalar = [md_iyi, md_uy, md_bs, idxd / "iyi.npy", idxd / "iyi.meta.jsonl",
+                    idxd / "uyumsuz.npy", idxd / "uyumsuz.meta.jsonl",
+                    idxd / "bozuksatir.npy", idxd / "bozuksatir.meta.jsonl"]
+        for p in dosyalar:
+            _utime(p, 1000.0 if p.suffix == ".md" else 2000.0)
+        oz, out = _sessiz(BVI._indeksle, SahteModel(), idxd, clean, self.tmp, rapor=False)
+        self.assertEqual(oz["gomulen"], [])
+        self.assertEqual(oz["atlanan"], ["iyi"])
+        self.assertEqual(sorted(h["kitap"] for h in oz["hatalar"]), ["bozuksatir", "uyumsuz"])
+        nedenler = {h["kitap"]: h["neden"] for h in oz["hatalar"]}
+        self.assertIn("satir uyumsuzlugu", nedenler["uyumsuz"])
+        self.assertIn("meta 2 != npy 3", nedenler["uyumsuz"])
+        self.assertIn("bozuk", nedenler["bozuksatir"])
+        self.assertIn("HATA: uyumsuz", out)
+        self.assertIn("HATA: bozuksatir", out)
+        all_lines = [json.loads(l) for l in (idxd / "_all.meta.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(all_lines), 2)
+        self.assertTrue(all(x["book"] == "iyi" for x in all_lines))
+        E_all = np.load(idxd / "_all.npy")
+        self.assertEqual(E_all.shape, (2, 8))
+        self.assertTrue(np.all(E_all == 1.0))
+        self.assertTrue((idxd / "iyi.stamp.json").is_file())
+        self.assertFalse((idxd / "uyumsuz.stamp.json").exists())
+        self.assertFalse((idxd / "bozuksatir.stamp.json").exists())
+
+    def test_hepsi_gecersizse_all_yazilmaz(self):
+        clean, idxd = self.tmp / "cleaned", self.tmp / "index" / "vector"
+        idxd.mkdir(parents=True)
+        md = _md_yaz(clean, "bozuk", [(1, "A" * 1300), (2, "B" * 1300)])
+        np.save(idxd / "bozuk.npy", np.ones((3, 8), dtype=np.float32))
+        (idxd / "bozuk.meta.jsonl").write_text(
+            '{"book":"bozuk","p0":1,"p1":1,"text":"a"}\n{"book":"bozuk","p0":2,"p1":2,"text":"b"}\n',
+            encoding="utf-8")
+        _utime(md, 1000.0)
+        _utime(idxd / "bozuk.npy", 2000.0)
+        _utime(idxd / "bozuk.meta.jsonl", 2000.0)
+        oz, out = _sessiz(BVI._indeksle, SahteModel(), idxd, clean, self.tmp, rapor=False)
+        self.assertTrue(oz["bos"])
+        self.assertEqual(oz["all_boyut"], None)
+        self.assertEqual(oz["hatalar"][0]["kitap"], "bozuk")
+        self.assertFalse((idxd / "_all.npy").exists())
+        self.assertFalse((idxd / "_all.meta.jsonl").exists())
+        self.assertIn("HATA", out)
+
+    def test_eval_raporu_bicimi_korunur(self):
+        clean, idxd = self.tmp / "cleaned", self.tmp / "index" / "vector"
+        _md_yaz(clean, "kitap-a", [(1, "Phugoid " + "A" * 1300), (2, "PID " + "B" * 1300)])
+        (self.tmp / "eval").mkdir()
+        (self.tmp / "eval" / "questions.yaml").write_text(
+            "- id: t1\n  soru: phugoid nedir\n- id: t2\n  soru: pid nedir\n", encoding="utf-8")
+        oz, out = _sessiz(BVI._indeksle, SahteModel(), idxd, clean, self.tmp, rapor=True)
+        self.assertEqual(oz["gomulen"], ["kitap-a"])
+        rp = self.tmp / "outputs" / "testler" / "retrieval_full.md"
+        self.assertTrue(rp.is_file())
+        metin = rp.read_text(encoding="utf-8")
+        self.assertIn("# Tam Korpus Retrieval Testi (API'siz)", metin)
+        self.assertIn("Kitap: 1 | Chunk: 2 | Boyut: 8", metin)
+        for qid in ("t1", "t2", "xtra1", "xtra2", "xtra3"):
+            self.assertIn(f"## [{qid}]", metin)
+        self.assertIn("**kitap-a** s.", metin)
+        self.assertIn("rapor:", out)
+
+
+class TestChunkBook(unittest.TestCase):
+    """chunk_book davranışı değişmedi: sayfa gruplama, >2400 sayfa bölünmez; gerçek cleaned salt okunur."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="kovan_chunk_"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_sentetik_sayfa_grubu_ve_2400_ustu_sayfa_bolunmez(self):
+        md = _md_yaz(self.tmp / "cleaned", "kitap", [(1, "a" * 1000), (2, "b" * 1000), (3, "c" * 1000)])
+        ch = BVI.chunk_book(md)
+        self.assertEqual(len(ch), 2)
+        self.assertEqual(ch[0][:3], ("kitap", 1, 2))
+        self.assertEqual(len(ch[0][3]), 1000 + 2 + 1000)
+        self.assertEqual(ch[1][:3], ("kitap", 3, 3))
+        md2 = _md_yaz(self.tmp / "cleaned", "dev", [(1, "x" * 3000), (2, "y" * 1200), (3, "z" * 100)])
+        ch2 = BVI.chunk_book(md2)
+        self.assertEqual([(a, b) for _, a, b, _ in ch2], [(1, 1), (2, 3)])
+        self.assertEqual(len(ch2[0][3]), 3000)   # >2400 tek sayfa bölünmez (davranış korunur)
+        self.assertEqual(len(ch2[1][3]), 1200 + 2 + 100)
+
+    def test_isaretsiz_md_paragraflara_bolunur(self):
+        d = self.tmp / "cleaned" / "not"
+        d.mkdir(parents=True)
+        md = d / "not.md"
+        md.write_text(("p" * 1500 + "\n\n") * 4, encoding="utf-8")
+        ch = BVI.chunk_book(md)
+        self.assertTrue(ch)
+        self.assertTrue(all((a, b) == (0, 0) for _, a, b, _ in ch))
+        self.assertTrue(all(len(t) <= BVI.MAX_CHARS for *_, t in ch))
+        self.assertGreaterEqual(len(ch), 3)
+
+    def test_chunk_book_gercek_cleaned_salt_okunur(self):
+        md_dirs = []
+        if GERCEK_CLEANED.is_dir():
+            md_dirs = sorted(d for d in GERCEK_CLEANED.iterdir()
+                             if d.is_dir() and (d / f"{d.name}.md").is_file())
+        if not md_dirs:
+            # gerçek cleaned yoksa sentetik sayım
+            md = _md_yaz(self.tmp / "cleaned", "sentetik",
+                         [(1, "a" * 1300), (2, "b" * 1300), (3, "c" * 1300), (4, "d" * 1300)])
+            ch = BVI.chunk_book(md)
+            self.assertEqual(len(ch), 4)
+            self.assertEqual(sum(len(t) for *_, t in ch), 4 * 1300)
+            return
+        vec = GERCEK_CLEANED.parent / "index" / "vector"
+        all_n = 0
+        if (vec / "_all.meta.jsonl").is_file():
+            all_n = len((vec / "_all.meta.jsonl").read_text(encoding="utf-8").splitlines())
+        toplam = hizali_kitap = hizali_satir = 0
+        for d in md_dirs:
+            ch = BVI.chunk_book(d / f"{d.name}.md")
+            toplam += len(ch)
+            npy, met = vec / f"{d.name}.npy", vec / f"{d.name}.meta.jsonl"
+            if not (npy.is_file() and met.is_file()):
+                continue
+            try:
+                er = int(np.load(npy, mmap_mode="r").shape[0])
+                mlines = met.read_text(encoding="utf-8").splitlines()
+            except Exception:
+                continue
+            if not (er == len(ch) == len(mlines)):
+                continue
+            hizali_kitap += 1
+            for (b, a, z, t), ln in zip(ch, mlines):
+                try:
+                    m = json.loads(ln)
+                except Exception:
+                    self.fail(f"{d.name}: meta satiri JSON degil")
+                txt = m.get("text", "")
+                # birebir ayni chunk: eski meta t[:500], yeni (v2) meta tam metin
+                self.assertIn(txt, (t, t[:500]), f"{d.name} s.{a}-{z}: chunk_book != meta")
+                self.assertEqual(m.get("book"), d.name)
+                self.assertEqual((m.get("p0"), m.get("p1")), (a, z))
+                hizali_satir += 1
+        self.assertGreater(toplam, 0)
+        self.assertGreater(hizali_satir, 0)
+        # 22 Aralik 2026 tabani: cleaned'de 72 kitap -> chunk_book toplami 23.969
+        # (naval yeni md 362 chunk; index'te eski 21 satir). npy'siyle hizali 71 kitap
+        # 23.607 satir ve eski meta == tam[:500] (birebir). _all = 23.628 - 12 = 23.616.
+        if len(md_dirs) == 72 and toplam == 23969:
+            self.assertEqual(hizali_kitap, 71)
+            self.assertEqual(hizali_satir, 23607)
+            self.assertEqual(all_n, 23616)
+
+
+class TestAskKovanPromptButcesi(unittest.TestCase):
+    """ask_kovan prompt bütçesi: chunk kırpma, hedef/sert tavan, eski çıktı biçimi."""
+
+    @staticmethod
+    def _hit(book, p0, p1, text, score=0.5):
+        return ({"book": book, "p0": p0, "p1": p1, "text": text}, score)
+
+    @staticmethod
+    def _kart(name, text, score=0.5, type_="OLGU"):
+        return ({"name": name, "type": type_, "text": text, "books": "b1", "deg": 1}, score)
+
+    def test_sabitler(self):
+        self.assertEqual(AK.CHUNK_MAX_KAR, 1800)
+        self.assertEqual((AK.CHUNK_BAS_KAR, AK.CHUNK_SON_KAR), (1200, 500))
+        self.assertEqual(AK.BAGLAM_HEDEF_TOKEN, 4000)
+        self.assertEqual(AK.BAGLAM_SERT_TOKEN, 8000)
+        self.assertGreater(AK.BAGLAM_SERT_TOKEN, AK.BAGLAM_HEDEF_TOKEN)
+
+    def test_chunk_kirp_kisa_tam_uzun_bas_son(self):
+        kisa = "kisa metin " * 10
+        self.assertEqual(AK._chunk_kirp(kisa), kisa)
+        sinir = "x" * 1800
+        self.assertEqual(AK._chunk_kirp(sinir), sinir)
+        uzun = "".join(chr(65 + (i % 26)) for i in range(5000))
+        k = AK._chunk_kirp(uzun)
+        self.assertEqual(k, uzun[:1200] + "\n…\n" + uzun[-500:])
+        self.assertEqual(len(k), 1200 + 3 + 500)
+        self.assertLessEqual(len(k), AK.CHUNK_MAX_KAR)
+
+    def test_normal_baglam_bicim_aynen_korunur(self):
+        hits = [self._hit("kitap-a", 10, 12, "kisa parca bir", 0.9),
+                self._hit("kitap-b", 0, 0, "kisa parca iki", 0.8)]
+        cards = [self._kart("Phugoid", "Uzun periyotlu mod.", 0.7),
+                 self._kart("PID", "Kontrolcu.", 0.6, "KONTROL_YONTEMI")]
+        persona = "Sen KOVAN'sin."
+        p = AK._prompt_kur("Phugoid nedir?", hits, cards, persona)
+        blocks = ["[K1] (kitap-a s.10-12) kisa parca bir", "[K2] (kitap-b) kisa parca iki"]
+        gblocks = ["[G1] (Phugoid — OLGU; kaynak: b1) Uzun periyotlu mod.",
+                   "[G2] (PID — KONTROL_YONTEMI; kaynak: b1) Kontrolcu."]
+        beklenen = "\n\n".join([
+            persona + "\n\n---",
+            "GOREV: Asagidaki kaynak parcalarina DAYANARAK soruyu cevapla. "
+            "Cevabinda kullandigin parcalari [K1], [K2] gibi isaret et. "
+            "Graf bilgi kartlari ([G1], [G2]...) yapisal ozet sunar; onlardan yararlanirsan [G#] ile isaret et. "
+            "Kaynaklarda olmayan bilgiyi uydurma; yoksa 'kaynaklarda yok' de. "
+            "Kaynak gostergesi olarak daima [K1]/[K2]... (ve gerekirse [G1]...) bicimini kullan.",
+            "\n\n".join(blocks),
+            "GRAF BILGI KARTLARI:\n" + "\n".join(gblocks),
+            "SORU: Phugoid nedir?",
+        ])
+        self.assertEqual(p, beklenen)
+        b = AK._baglam_kur(hits, cards)
+        self.assertEqual((b["hit_sayisi"], b["kart_sayisi"]), (2, 2))
+        self.assertLessEqual(b["tahmini_token"], AK.BAGLAM_HEDEF_TOKEN)
+
+    def test_uzun_chunk_promptta_kirpilir(self):
+        uzun = "A" * 1200 + "ORTA" * 100 + "B" * 500
+        p = AK._prompt_kur("soru", [self._hit("kitap", 5, 5, uzun, 0.9)], [])
+        self.assertIn("[K1] (kitap s.5-5) " + "A" * 1200 + "\n…\n" + "B" * 500, p)
+        self.assertNotIn("ORTA", p)
+        b = AK._baglam_kur([self._hit("kitap", 5, 5, uzun, 0.9)], [])
+        self.assertEqual(len(b["bloklar"]), 1)
+        self.assertLessEqual(len(b["bloklar"][0]), 1800 + 40)
+
+    def test_hedef_asilinca_dusuk_skorlu_chunklar_duser(self):
+        hits = [self._hit("kitap", i, i, f"MARK{i:02d} " + chr(65 + i % 26) * 4000, 1.0 - i * 0.05)
+                for i in range(1, 13)]
+        b = AK._baglam_kur(hits, [])
+        self.assertEqual(b["hit_sayisi"], 9)
+        self.assertLessEqual(b["tahmini_token"], AK.BAGLAM_HEDEF_TOKEN)
+        self.assertLessEqual(b["tahmini_token"], AK.BAGLAM_SERT_TOKEN)
+        self.assertEqual(len(b["bloklar"]), b["hit_sayisi"])
+        self.assertTrue(b["bloklar"][0].startswith("[K1] (kitap s.1-1) MARK01 "))
+        for i, blk in enumerate(b["bloklar"]):
+            self.assertTrue(blk.startswith(f"[K{i+1}] "), blk[:20])
+            self.assertLessEqual(len(blk), 1800 + 60)
+        tum = "\n".join(b["bloklar"])
+        self.assertIn("MARK01", tum)
+        self.assertNotIn("MARK12", tum)
+        self.assertNotIn("MARK11", tum)
+        self.assertNotIn("MARK10", tum)
+
+    def test_kartlar_ve_chunklar_skora_gore_duser(self):
+        hits = [self._hit("kitap", 1, 1, "H1 " + "a" * 4000, 0.90),
+                self._hit("kitap", 2, 2, "H2 " + "b" * 4000, 0.80),
+                self._hit("kitap", 3, 3, "H3 " + "c" * 4000, 0.10),
+                self._hit("kitap", 4, 4, "H4 " + "d" * 4000, 0.05)]
+        cards = [self._kart("Kart1", "C1 " + "e" * 4000, 0.85),
+                 self._kart("Kart2", "C2 " + "f" * 4000, 0.70),
+                 self._kart("Kart3", "C3 " + "g" * 4000, 0.60)]
+        b = AK._baglam_kur(hits, cards)
+        self.assertLessEqual(b["tahmini_token"], AK.BAGLAM_HEDEF_TOKEN)
+        self.assertEqual(b["hit_sayisi"], 2)   # H3 (0.10) ve H4 (0.05) dustu; kartlar kaldi
+        self.assertEqual(b["kart_sayisi"], 3)
+        self.assertTrue(b["bloklar"][0].startswith("[K1] (kitap s.1-1) H1 "))
+        self.assertTrue(b["bloklar"][1].startswith("[K2] (kitap s.2-2) H2 "))
+        self.assertTrue(b["gbloklar"][0].startswith("[G1] (Kart1 — OLGU; kaynak: b1) C1 "))
+        self.assertTrue(b["gbloklar"][2].startswith("[G3] (Kart3 — OLGU; kaynak: b1) C3 "))
+        tum = "\n".join(b["bloklar"] + b["gbloklar"])
+        self.assertNotIn("H3 ", tum)
+        self.assertNotIn("H4 ", tum)
+        # dusuk skorlu kartlar chunk'lardan once duser
+        h2 = [self._hit("kitap", i, i, f"HH{i} " + "z" * 4000, 0.9 - i * 0.01) for i in range(1, 5)]
+        c2 = [self._kart(f"D{i}", "DD " + "q" * 4000, 0.02) for i in range(1, 4)]
+        b2 = AK._baglam_kur(h2, c2)
+        self.assertEqual(b2["kart_sayisi"], 2)   # en dusuk skorlu D3 dustu; chunk'lar kaldi
+        self.assertEqual(b2["hit_sayisi"], 4)
+        self.assertTrue(b2["gbloklar"][1].startswith("[G2] (D2 — OLGU; kaynak: b1) DD "))
+        self.assertNotIn("D3 — OLGU", "\n".join(b2["gbloklar"]))
+        self.assertLessEqual(b2["tahmini_token"], AK.BAGLAM_HEDEF_TOKEN)
+
+    def test_answer_prompt_kur_ve_cikti_bicimi(self):
+        import types
+        yakalanan = {}
+
+        class FakeLLM:
+            def ask(self, prompt):
+                yakalanan["prompt"] = prompt
+                return {"text": "Cevap [K1] [G1]", "seconds": 1.25}
+
+        modul = types.ModuleType("kovan_llm")
+        modul.KovanLLM = FakeLLM
+        hits = [self._hit("kitap-a", 10, 12, "parca", 0.9)]
+        cards = [self._kart("Phugoid", "mod", 0.7)]
+        with mock.patch.dict(sys.modules, {"kovan_llm": modul}), \
+                mock.patch.object(AK, "_persona", return_value="PERSONA"):
+            txt, secs = AK.answer("soru?", hits, cards)
+        self.assertEqual((txt, secs), ("Cevap [K1] [G1]", 1.25))
+        self.assertEqual(yakalanan["prompt"], AK._prompt_kur("soru?", hits, cards, "PERSONA"))
+        self.assertIn("[K1] (kitap-a s.10-12) parca", yakalanan["prompt"])
+        self.assertIn("GRAF BILGI KARTLARI:\n[G1] (Phugoid — OLGU; kaynak: b1) mod", yakalanan["prompt"])
+        self.assertTrue(yakalanan["prompt"].endswith("SORU: soru?"))
+        # cards=None -> retrieve_cards cagrilir; hata olursa bos kart listesi
+        with mock.patch.dict(sys.modules, {"kovan_llm": modul}), \
+                mock.patch.object(AK, "_persona", return_value=""), \
+                mock.patch.object(AK, "retrieve_cards", side_effect=RuntimeError("yok")):
+            txt2, _ = AK.answer("soru2", hits)
+        self.assertEqual(txt2, "Cevap [K1] [G1]")
+        self.assertNotIn("GRAF BILGI KARTLARI", yakalanan["prompt"])
+        self.assertEqual(yakalanan["prompt"], AK._prompt_kur("soru2", hits, [], ""))
+
+    def test_retrieve_satir_uyumsuzlugunda_hata(self):
+        tmp = Path(tempfile.mkdtemp(prefix="kovan_ak_ret_"))
+        try:
+            np.save(tmp / "_all.npy", np.ones((2, 4), dtype=np.float32))
+            (tmp / "_all.meta.jsonl").write_text('{"book":"b","p0":1,"p1":1,"text":"x"}\n', encoding="utf-8")
+
+            class FakeEmb:
+                def encode(self, qs, normalize_embeddings=True):
+                    return np.ones((1, 4), dtype=np.float32)
+
+            with mock.patch.object(AK, "IDXD", tmp), \
+                    mock.patch.object(AK, "emb_model", return_value=FakeEmb()):
+                with self.assertRaises(ValueError):
+                    AK.retrieve("soru")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
+

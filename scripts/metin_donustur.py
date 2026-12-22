@@ -1,20 +1,30 @@
-"""KOVAN — duz metin / markdown / docx -> sayfa isaretli Markdown donusturucu.
+"""KOVAN — metin / markdown / docx / ofis -> sayfa isaretli Markdown donusturucu.
 
-sources/raw/*.txt, *.md, *.docx (ust duzey; rejected/ alt klasorleri taranmaz)
-  -> cleaned/<slug>/<slug>.md
+sources/raw/* (ust duzey; rejected/ alt klasorleri taranmaz) -> cleaned/<slug>/<slug>.md
+  - .txt .md .docx: bu modulde (asagidaki kurallar)
+  - .xlsx .xlsm .pptx .csv .tsv .html .htm .epub .ipynb: ofis_donustur modulu
+    (donustur_eser + ayni slug + _meta.json + index/tables + index/slides)
 
 Kurallar:
   - slug: dosya adi kucuk harf, Turkce harfler ASCII'ye katlanir, alnum-disi -> '-'
     (cakisma varsa -2, -3 ...; PDF'in sahip oldugu slug ezilmez)
-  - txt/md: UTF-8 (utf-8-sig; bozuksa cp1254, olmazsa replace). Form-feed (\\f) ile
+  - txt/md: UTF-8 BOM / UTF-16 BOM / UTF-8 / cp1254 / charset-normalizer; NUL iceren
+    ikili icerik ve bos/yalniz bosluk reddedilir (ValueError). Form-feed (\\f) ile
     sayfa bolunuyorsa her sayfaya <!-- s.N -->, degilse tek <!-- s.1 -->.
-  - docx: zipfile + xml.etree (word/document.xml). Paragraflar ve tablo satirlari
-    ("hücre | hücre") sirayla; Heading stilleri '#' baslik olur; tek <!-- s.1 -->.
+  - docx: mammoth/python-docx varsa zenginlestirilmis metin (ofis_donustur.docx_zengin:
+    dipnot, ustbilgi/altbilgi, yorumlar); yoksa zipfile + xml.etree (word/document.xml)
+    eski davranisi birebir korunur. Paragraflar ve tablo satirlari ("hücre | hücre")
+    sirayla; Heading stilleri '#' baslik olur; tek <!-- s.1 -->.
+  - Gizlilik: yazmadan once gizlilik_tara.redakte (varsa); _meta.json:
+    {"kind": "book"|"docx"|..., "redacted": N, "ext": ".txt"}.
+  - Ofis uzantilari ofis_donustur.donustur_eser ile donusturulur; ayni slug kurali,
+    resume kurali ve hata izolasyonu gecerlidir; ayrica outputs/logs/ofis_donustur.csv'ye
+    satir yazilir ve index/tables/tables.jsonl + index/slides.jsonl kitap bazli guncellenir.
   - Resume: hedef md varsa ve kaynaktan yeni degilse atlanir (--redo ile zorlanir).
   - Bozuk dosya: hata loglanir (stdout + outputs/logs/metin_donustur.csv), diger
     dosyalar islenmeye devam eder; cikis kodu 0.
 
-Sadece stdlib + kovan_paths (GPU/torch yok).
+Sadece stdlib + kurulu yardimcilar (GPU/torch yok).
 
 Kullanim:
   python metin_donustur.py <space> [--redo]
@@ -24,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import re
 import sys
 import time
@@ -34,8 +45,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kovan_paths as kp
+import ofis_donustur
 
-DESTEKLENEN = (".txt", ".md", ".docx")
+DESTEKLENEN = (".txt", ".md", ".docx", ".xlsx", ".xlsm", ".pptx", ".csv", ".tsv",
+               ".html", ".htm", ".epub", ".ipynb")
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _TR_MAP = str.maketrans({"ç": "c", "ğ": "g", "ı": "i", "ö": "o", "ş": "s", "ü": "u",
                          "â": "a", "î": "i", "û": "u"})
@@ -54,15 +67,51 @@ def slugify(name: str) -> str:
 
 
 def oku_metin(path: Path) -> str:
-    """Metin dosyasini oku: once utf-8-sig, olmazsa cp1254, olmazsa replace."""
-    data = path.read_bytes()
+    """Metin dosyasini oku: UTF-8 BOM -> UTF-16 BOM -> UTF-8 -> cp1254/charset-normalizer.
+
+    NUL iceren ikili icerik ve bos/yalniz bosluk icerik ValueError yukseltir.
+    """
+    metin, _kodlama = ofis_donustur.metin_coz(Path(path).read_bytes())
+    if not metin.strip():
+        raise ValueError("bos/yalniz bosluk metin")
+    return metin
+
+
+def intake_dogrula(path: Path) -> tuple:
+    """Tur imzasi / bozukluk on kontrolu (txt, md, docx; ofis uzantilari devredilir).
+
+    Doner: (kabul: bool, neden: str). Ikili (NUL), bos/bosluk, bozuk zip/XML,
+    sifreli OLE, makro ve zip-bomb reddedilir.
+    """
+    path = Path(path)
+    ext = path.suffix.lower()
+    if ext in ofis_donustur.DESTEKLENEN:
+        return ofis_donustur.intake_dogrula(path)
     try:
-        return data.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        try:
-            return data.decode("cp1254")
-        except UnicodeDecodeError:
-            return data.decode("utf-8-sig", errors="replace")
+        if not path.is_file():
+            return False, "dosya yok"
+        boyut = path.stat().st_size
+    except OSError as e:
+        return False, f"okunamadi: {e}"
+    if boyut == 0:
+        return False, "bos dosya (0 byte)"
+    if ext == ".docx":
+        kabul, neden = ofis_donustur.zip_denetle(path, "word/document.xml")
+        if not kabul:
+            return False, neden
+        gizli = ofis_donustur._gizlilik_denetle(path)
+        if gizli:
+            return False, gizli
+        return True, "ok"
+    if ext not in (".txt", ".md"):
+        return False, f"desteklenmeyen uzanti: {ext or '(yok)'}"
+    try:
+        metin, _kodlama = ofis_donustur.metin_coz(path.read_bytes())
+    except ValueError as e:
+        return False, str(e)
+    if not metin.strip():
+        return False, "bos/yalniz bosluk icerik"
+    return True, "ok"
 
 
 def sayfala(text: str) -> list:
@@ -218,7 +267,7 @@ def isle(space: Path, redo: bool = False, sessiz: bool = False) -> dict:
         say(f"metin_donustur: sources/raw okunamadi: {e}")
         return n
     if not kaynaklar:
-        say("metin_donustur: donusturulecek .txt/.md/.docx yok (no-op)")
+        say("metin_donustur: donusturulecek .txt/.md/.docx/ofis kaynagi yok (no-op)")
         return n
 
     # PDF'lerin cleaned/<kok> klasorleri marker_runner'a ait; onlarin slug'ini ezme
@@ -253,11 +302,12 @@ def isle(space: Path, redo: bool = False, sessiz: bool = False) -> dict:
             pass
 
     kullanilan: set = set()
-    say(f"metin_donustur: {len(kaynaklar)} kaynak (.txt/.md/.docx)")
+    say(f"metin_donustur: {len(kaynaklar)} kaynak (.txt/.md/.docx + ofis)")
     try:
         for idx, src in enumerate(kaynaklar, 1):
             slug = _slug_ata(src, kullanilan, pdf_sluglari)
             md = clean / slug / f"{slug}.md"
+            ext = src.suffix.lower()
             try:
                 if (not redo and md.is_file() and md.stat().st_size > 0
                         and md.stat().st_mtime >= src.stat().st_mtime):
@@ -265,21 +315,47 @@ def isle(space: Path, redo: bool = False, sessiz: bool = False) -> dict:
                     kaydet(src.name, slug, "atlandi")
                     say(f"[{idx}/{len(kaynaklar)}] ATLA (guncel): {src.name}")
                     continue
-                ext = src.suffix.lower()
+                if ext in ofis_donustur.DESTEKLENEN:
+                    # ofis uzantilari: donustur_eser + md/_meta.json + tables/slides indeksi
+                    res = ofis_donustur.eser_yaz(space, src, slug)
+                    n["islenen"] += 1
+                    ofis_donustur.log_kaydet(space, src.name, slug, res["kind"], "ok",
+                                             f"{res['sayfa']} sayfa")
+                    kaydet(src.name, slug, "ok", f"{res['kind']}, {res['sayfa']} sayfa")
+                    say(f"[{idx}/{len(kaynaklar)}] OK: {src.name} -> cleaned/{slug}/{slug}.md "
+                        f"({res['kind']}, {res['sayfa']} sayfa)")
+                    continue
                 if ext == ".docx":
-                    metin = docx_metin(src)
+                    if ofis_donustur.zengin_var():
+                        metin = ofis_donustur.docx_zengin(src)
+                    else:
+                        metin = docx_metin(src)
+                    kind = "docx"
                 else:
                     metin = oku_metin(src)
+                    kind = "book"
                 sayfalar = sayfala(metin)
                 icerik = md_kur(slug, sayfalar)
+                icerik, redakte = ofis_donustur.redakte_uygula(icerik)
                 md.parent.mkdir(parents=True, exist_ok=True)
                 md.write_text(icerik, encoding="utf-8", newline="\n")
+                meta = {"kind": kind, "redacted": int(redakte), "ext": ext}
+                (md.parent / "_meta.json").write_text(
+                    json.dumps(meta, ensure_ascii=False, indent=1) + "\n",
+                    encoding="utf-8", newline="\n")
                 n["islenen"] += 1
                 kaydet(src.name, slug, "ok", f"{len(sayfalar)} sayfa")
                 say(f"[{idx}/{len(kaynaklar)}] OK: {src.name} -> cleaned/{slug}/{slug}.md "
                     f"({len(sayfalar)} sayfa)")
             except Exception as e:  # bozuk dosya kosuyu oldurmez
                 n["hatali"] += 1
+                if ext in ofis_donustur.DESTEKLENEN:
+                    try:
+                        ofis_donustur.log_kaydet(space, src.name, slug,
+                                                 ofis_donustur.kind_algila(src), "hata",
+                                                 f"{type(e).__name__}: {e}")
+                    except Exception:
+                        pass
                 kaydet(src.name, slug, "hata", f"{type(e).__name__}: {e}")
                 say(f"[{idx}/{len(kaynaklar)}] HATA {src.name}: {type(e).__name__}: {e}")
     finally:
@@ -294,7 +370,7 @@ def isle(space: Path, redo: bool = False, sessiz: bool = False) -> dict:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="KOVAN metin/md/docx -> Markdown donusturucu")
+    ap = argparse.ArgumentParser(description="KOVAN metin/md/docx/ofis -> Markdown donusturucu")
     ap.add_argument("space", nargs="?", default="",
                     help="petek kok klasoru (bos: KOVAN_SPACE / kovan_paths.space_root())")
     ap.add_argument("--redo", action="store_true",

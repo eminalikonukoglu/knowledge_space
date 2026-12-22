@@ -26,6 +26,15 @@ MODEL_RR = None  # ilklemede bulunur (kp.reranker_model_dir)
 _CARDS = None     # (embeddings, meta) tembel yuklenir
 _CARD_SIM_CHUNK = 8192  # cards.npy (float16 mmap) benzerlik hesabi: blok blok float32'ye cevrilir
 
+# Prompt baglam butcesi (6. tur, P0-1): tam metin meta artik 500 kar degil; LLM'e giden baglam
+# chunk basina ~1800 kar ile sinirlanir ve toplam tahmini token (kar/4) hedef/sert tavanla korunur.
+CHUNK_MAX_KAR = 1800      # chunk basina prompt'a girecek en fazla karakter
+CHUNK_BAS_KAR = 1200      # uzun chunk'ta korunan bas
+CHUNK_SON_KAR = 500       # uzun chunk'ta korunan son
+BAGLAM_HEDEF_TOKEN = 4000 # hedef baglam butcesi (tahmini token = kar/4; kartlar dahil)
+BAGLAM_SERT_TOKEN = 8000  # sert tavan: asla asilmaz
+KAR_PER_TOKEN = 4
+
 def rerank_model():
     global MODEL_RR
     if MODEL_RR is None:
@@ -49,7 +58,10 @@ def retrieve(q, top_k=5, cand=24):
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     E = np.load(IDXD / "_all.npy")
-    meta = [json.loads(l) for l in open(IDXD / "_all.meta.jsonl", encoding="utf-8")]
+    with open(IDXD / "_all.meta.jsonl", encoding="utf-8") as f:
+        meta = [json.loads(l) for l in f if l.strip()]
+    if len(meta) != int(E.shape[0]):
+        raise ValueError(f"_all.meta.jsonl satir sayisi ({len(meta)}) != _all.npy satir sayisi ({E.shape[0]})")
     m = emb_model()
     qv = m.encode([q], normalize_embeddings=True).astype(np.float32)[0]
     sims = E @ qv
@@ -109,6 +121,127 @@ def _persona():
     p = ROOT / "persona.md"
     return p.read_text(encoding="utf-8").strip() if p.exists() else ""
 
+GOREV_METNI = ("GOREV: Asagidaki kaynak parcalarina DAYANARAK soruyu cevapla. "
+               "Cevabinda kullandigin parcalari [K1], [K2] gibi isaret et. "
+               "Graf bilgi kartlari ([G1], [G2]...) yapisal ozet sunar; onlardan yararlanirsan [G#] ile isaret et. "
+               "Kaynaklarda olmayan bilgiyi uydurma; yoksa 'kaynaklarda yok' de. "
+               "Kaynak gostergesi olarak daima [K1]/[K2]... (ve gerekirse [G1]...) bicimini kullan.")
+
+def _chunk_kirp(metin, max_kar=CHUNK_MAX_KAR, bas=CHUNK_BAS_KAR, son=CHUNK_SON_KAR):
+    """Chunk metnini prompt icin kirpar: kisa chunk TAM; uzun chunk bas 1200 + "\\n…\\n" + son 500."""
+    metin = metin or ""
+    if len(metin) <= max_kar:
+        return metin
+    return metin[:bas] + "\n…\n" + metin[-son:]
+
+def _tahmini_token(kar):
+    """Kaba token tahmini: karakter / 4 (yukari yuvarlanir)."""
+    return (int(kar) + KAR_PER_TOKEN - 1) // KAR_PER_TOKEN
+
+def _baglam_kur(hits, cards=None, hedef_token=BAGLAM_HEDEF_TOKEN, sert_token=BAGLAM_SERT_TOKEN):
+    """LLM prompt baglamini (K ve G bloklarini) butceye gore kurar (saf; model/LLM cagirmaz).
+
+    - Chunk basina en cok ~1800 kar: kisa chunk tam, uzun chunk bas 1200 + "\\n…\\n" + son 500.
+    - Tahmini token = toplam baglam karakteri / 4 (blok etiketleri ve kartlar dahil).
+    - Hedef ~4000 token: asilirsa en dusuk skorlu chunk/kart (siralamanin sonu) disarida birakilir;
+      en iyi chunk (K1) korunur, kartlar da dusuk skorluysa dusurulebilir. Sert tavan 8000 token.
+    - Kalan bloklar sirasi korunur ve [K1]..[Kn] / [G1]..[Gm] olarak ardil numaralanir.
+    Donen: {"bloklar", "gbloklar", "tahmini_token", "kar", "hit_sayisi", "kart_sayisi",
+            "hit_toplam", "kart_toplam"}
+    """
+    hits = list(hits or [])
+    cards = list(cards or [])
+    h_parca = []
+    for mt, _sc in hits:
+        src = f"{mt['book']} s.{mt['p0']}-{mt['p1']}" if mt.get("p0") else f"{mt['book']}"
+        h_parca.append((src, _chunk_kirp(mt.get("text", ""))))
+    g_parca = []
+    for cd, _cs in cards:
+        g_parca.append((f"({cd['name']} — {cd['type']}; kaynak: {cd.get('books', '')})", cd.get("text", "")))
+
+    def _skor(x):
+        try:
+            return float(x[1])
+        except Exception:
+            return 0.0
+    h_skor = [_skor(x) for x in hits]
+    c_skor = [_skor(x) for x in cards]
+    h_aktif = [True] * len(h_parca)
+    g_aktif = [True] * len(g_parca)
+
+    def _bloklari_kur():
+        bloklar = []
+        n = 0
+        for i, a in enumerate(h_aktif):
+            if a:
+                n += 1
+                src, txt = h_parca[i]
+                bloklar.append(f"[K{n}] ({src}) {txt}")
+        gbloklar = []
+        m = 0
+        for j, a in enumerate(g_aktif):
+            if a:
+                m += 1
+                etiket, txt = g_parca[j]
+                gbloklar.append(f"[G{m}] {etiket} {txt}")
+        return bloklar, gbloklar
+
+    def _kar_hesap():
+        bloklar, gbloklar = _bloklari_kur()
+        tumu = bloklar + gbloklar
+        return sum(len(x) for x in tumu) + 2 * max(0, len(tumu) - 1)
+
+    def _dusur():
+        adaylar = []
+        for i, a in enumerate(h_aktif):
+            if a and i > 0:  # en iyi chunk (K1) korunur
+                adaylar.append((h_skor[i], 1, -i))
+        for j, a in enumerate(g_aktif):
+            if a:
+                adaylar.append((c_skor[j], 0, -j))  # esitlikte kart once, sonra sonda olan duser
+        if not adaylar:
+            return False
+        _skor_d, tur, neg = min(adaylar)
+        idx = -neg
+        if tur == 0:
+            g_aktif[idx] = False
+        else:
+            h_aktif[idx] = False
+        return True
+
+    while _tahmini_token(_kar_hesap()) > hedef_token:
+        if not _dusur():
+            break
+    while _tahmini_token(_kar_hesap()) > sert_token:
+        if not _dusur():
+            # yalniz K1 kaldi: metnini sert tavanin altina kirp (normalde olmaz; guvenlik)
+            for i, a in enumerate(h_aktif):
+                if a:
+                    src, txt = h_parca[i]
+                    izin = max(0, sert_token * KAR_PER_TOKEN - len(f"[K1] ({src}) "))
+                    if len(txt) > izin:
+                        h_parca[i] = (src, txt[:izin])
+            break
+    bloklar, gbloklar = _bloklari_kur()
+    tumu = bloklar + gbloklar
+    kar = sum(len(x) for x in tumu) + 2 * max(0, len(tumu) - 1)
+    return {"bloklar": bloklar, "gbloklar": gbloklar, "tahmini_token": _tahmini_token(kar),
+            "kar": int(kar), "hit_sayisi": len(bloklar), "kart_sayisi": len(gbloklar),
+            "hit_toplam": len(hits), "kart_toplam": len(cards)}
+
+def _prompt_kur(q, hits, cards=None, persona=""):
+    """LLM prompt'unu kurar (saf; LLM cagirmaz). Cikti bicimi eski answer() ile aynidir."""
+    baglam = _baglam_kur(hits, cards)
+    parts = []
+    if persona:
+        parts.append(persona + "\n\n---")
+    parts.append(GOREV_METNI)
+    parts.append("\n\n".join(baglam["bloklar"]))
+    if baglam["gbloklar"]:
+        parts.append("GRAF BILGI KARTLARI:\n" + "\n".join(baglam["gbloklar"]))
+    parts.append(f"SORU: {q}")
+    return "\n\n".join(parts)
+
 def answer(q, hits, cards=None):
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -118,28 +251,7 @@ def answer(q, hits, cards=None):
             cards = retrieve_cards(q)
         except Exception:
             cards = []
-    blocks = []
-    for i, (mt, sc) in enumerate(hits, 1):
-        src = f"{mt['book']} s.{mt['p0']}-{mt['p1']}" if mt["p0"] else f"{mt['book']}"
-        blocks.append(f"[K{i}] ({src}) {mt['text']}")
-    gblocks = []
-    for j, (cd, cs) in enumerate(cards, 1):
-        gblocks.append(f"[G{j}] ({cd['name']} — {cd['type']}; kaynak: {cd.get('books', '')}) {cd['text']}")
-    persona = _persona()
-    gorev = ("GOREV: Asagidaki kaynak parcalarina DAYANARAK soruyu cevapla. "
-             "Cevabinda kullandigin parcalari [K1], [K2] gibi isaret et. "
-             "Graf bilgi kartlari ([G1], [G2]...) yapisal ozet sunar; onlardan yararlanirsan [G#] ile isaret et. "
-             "Kaynaklarda olmayan bilgiyi uydurma; yoksa 'kaynaklarda yok' de. "
-             "Kaynak gostergesi olarak daima [K1]/[K2]... (ve gerekirse [G1]...) bicimini kullan.")
-    parts = []
-    if persona:
-        parts.append(persona + "\n\n---")
-    parts.append(gorev)
-    parts.append("\n\n".join(blocks))
-    if gblocks:
-        parts.append("GRAF BILGI KARTLARI:\n" + "\n".join(gblocks))
-    parts.append(f"SORU: {q}")
-    prompt = "\n\n".join(parts)
+    prompt = _prompt_kur(q, hits, cards, _persona())
     r = KovanLLM().ask(prompt)
     return r.get("text", ""), r.get("seconds")
 

@@ -4,12 +4,18 @@
 Bir KOVAN space klasörüne, bir agent'ın context'ini doldurmadan gezinebilmesi için
 hafif bir "paket" yazar:
 
-  manifest.json            sürüm, tarih, sayımlar, boyutlar, kitap tablosu, notlar
-  index/space_map.json     kompakt harita: katmanlar + kitaplar + en yüksek dereceli 100 varlık + ipuçları
+  manifest.json            sürüm (kovan-space/2), tarih, sayımlar, tür dağılımı (kinds), katmanlar,
+                           eser tablosu (kind/symbols/sheets/slides/has_raw/has_raw_pdf), notlar
+  index/space_map.json     kompakt harita: 9 katman + eserler + komutlar + en yüksek dereceli 100 varlık + ipuçları
   index/toc.jsonl          kitap–sayfa–başlık (cleaned/<kitap>/<kitap>.md; <!-- s.N --> işaretleri izlenir)
   index/entity_index.tsv   name, type, degree, books (en fazla 2), desc (90 kar)
   SPACE_GUIDE.md           agent giriş rehberi (templates/SPACE_GUIDE.template.md'den)
   README.md                space README'si (güncel, kısa)
+
+v2 ekleri (`cleaned/<slug>/_meta.json` ve yeni `index/` dosyaları yoksa da çalışır; sayılar 0/boş kalır):
+  - kind algılama: `_meta.json.kind` (yoksa/bozuksa "book"); counts.{symbols,tables,slides,repos,code_files,code_lines};
+  - layers: mevcut v1 anahtarları korunur + metin/symbols/tables/slides/repo_map/package (path/size/count/exists);
+  - `cleaned/<slug>/_meta.json` bozuksa çökmez: o eser "book" sayılır + notlarda uyarı.
 
 Kullanım:
   python space_pack.py <space_kökü> [--max-entities N]
@@ -26,10 +32,35 @@ from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 
-FORMAT_VERSION = "kovan-space/1"
+FORMAT_VERSION = "kovan-space/2"
 GENERATOR = "space_pack.py"
 TOP_N = 100  # space_map.json'daki en yüksek dereceli varlık sayısı
+TOP_FILES = 20  # space_map.json'daki en çok sembollü dosya sayısı
 PACK_INDEX_FILES = ("space_map.json", "toc.jsonl", "entity_index.tsv")  # index/ altına yazılan paket dosyaları
+PACKAGE_FILES = ["manifest.json", "SPACE_GUIDE.md", "README.md",
+                 "index/space_map.json", "index/toc.jsonl", "index/entity_index.tsv"]
+# tek dosya kod türleri (kind → 1 kod dosyası; satır sayısı _meta.json.lines'tan)
+CODE_KINDS = ("py",)
+# manifest/space_map "layers" anahtarları (9 katman): mevcut v1 anahtarları (cleaned/sources/pack) korunur
+LAYER_NAMES = ("metin", "vector", "graph", "cards", "symbols", "tables", "slides", "repo_map", "package")
+# space_map.json "komutlar": space_explore.py komut adları (kullanımlar: komut_kullanim / explore.commands)
+EXPLORE_COMMANDS = ["overview", "books", "toc", "search", "read", "table", "slide",
+                    "symbol", "def", "repo", "card", "entity", "stats"]
+EXPLORE_USAGE = {
+    "overview": "overview",
+    "books": "books",
+    "toc": "toc <kitap> [--page N]",
+    "search": "search \"sorgu\" [--k 5] [--kind K]",
+    "read": "read <kitap> <sayfa>",
+    "table": "table <kitap> <sayfa|sheet> [--range A1:D10] [--formula]",
+    "slide": "slide <deck> <no>",
+    "symbol": "symbol \"<ad>\"",
+    "def": "def \"<ad>\"",
+    "repo": "repo <ad> [--tree|--symbols|--hot|--file <yol>]",
+    "card": "card \"ad\"",
+    "entity": "entity \"ad\"",
+    "stats": "stats",
+}
 
 
 # --------------------------------------------------------------------------- #
@@ -76,12 +107,252 @@ def md_path(space, slug):
 
 
 def meta_toc_path(space, slug):
-    """cleaned/<slug>/*_meta.json (marker meta dosyası; eski slug adıyla da olabilir)."""
+    """cleaned/<slug>/*_meta.json (marker meta dosyası; eski slug adıyla da olabilir).
+
+    Yeni tür meta dosyası `_meta.json` table_of_contents taşımaz → hariç tutulur
+    (aksi halde sıralamada önce geldiği için marker meta'sının TOC'u kaybolurdu).
+    """
     d = space / "cleaned" / slug
     if not d.is_dir():
         return None
-    cands = sorted(d.glob("*_meta.json"))
+    cands = sorted(p for p in d.glob("*_meta.json") if p.name != "_meta.json")
     return cands[0] if cands else None
+
+
+# --------------------------------------------------------------------------- #
+# Tür meta dosyası (`cleaned/<slug>/_meta.json`) ve yeni katman taramaları (v2)
+# --------------------------------------------------------------------------- #
+def kind_meta_path(space, slug):
+    """cleaned/<slug>/_meta.json (tür meta dosyası; yoksa None)."""
+    p = space / "cleaned" / slug / "_meta.json"
+    return p if p.is_file() else None
+
+
+def read_kind_meta(space, slug):
+    """(meta_dict, uyarı|None) — _meta.json yoksa ({}, None); bozuksa ({}, '…') → tür 'book' sayılır."""
+    p = kind_meta_path(space, slug)
+    if p is None:
+        return {}, None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+    except Exception as e:
+        return {}, f"{slug}: bozuk _meta.json ({type(e).__name__}) → 'book' sayıldı"
+    if not isinstance(data, dict):
+        return {}, f"{slug}: _meta.json nesne değil ({type(data).__name__}) → 'book' sayıldı"
+    return data, None
+
+
+def _int_val(v):
+    """bool hariç int → int; değilse None."""
+    if isinstance(v, bool) or not isinstance(v, int):
+        return None
+    return v
+
+
+def _count_list_or_int(v):
+    """liste → len; int → kendisi; değilse 0 (sheets/slides sayımı)."""
+    if isinstance(v, list):
+        return len(v)
+    n = _int_val(v)
+    return n if n is not None else 0
+
+
+def file_size(p):
+    """Dosya boyutu (bayt); yoksa/hata → 0."""
+    try:
+        return p.stat().st_size if p.is_file() else 0
+    except OSError:
+        return 0
+
+
+def _slug_norm(s):
+    """slug↔dosya adı eşleştirme anahtarı: fold + alnum-dışı → '-', uçlar kırpılır."""
+    return re.sub(r"[^a-z0-9]+", "-", fold(s or "")).strip("-")
+
+
+def scan_raw(space):
+    """sources/raw ve sources/repos dizinlerini tarar: ham eşleme kümeleri + PDF sayısı."""
+    raw_dir = space / "sources" / "raw"
+    pdf_stems, pdf_norm = set(), set()
+    file_stems, file_norm = set(), set()
+    n_pdf = 0
+    if raw_dir.is_dir():
+        for p in raw_dir.iterdir():
+            try:
+                if not p.is_file():
+                    continue
+            except OSError:
+                continue
+            file_stems.add(p.stem)
+            file_norm.add(_slug_norm(p.stem))
+            if p.suffix.lower() == ".pdf":
+                n_pdf += 1
+                pdf_stems.add(p.stem)
+                pdf_norm.add(_slug_norm(p.stem))
+    repos_dir = space / "sources" / "repos"
+    repo_dirs = set()
+    if repos_dir.is_dir():
+        repo_dirs = {d.name for d in repos_dir.iterdir() if d.is_dir()}
+    return {
+        "raw_dir": raw_dir,
+        "n_pdf": n_pdf,
+        "pdf_stems": pdf_stems,
+        "pdf_norm": pdf_norm,
+        "file_stems": file_stems,
+        "file_norm": file_norm,
+        "repo_dirs": repo_dirs,
+        "repo_norm": {_slug_norm(x) for x in repo_dirs},
+    }
+
+
+def raw_has_pdf(raw, slug):
+    """sources/raw/<slug>.pdf var mı (birebir ya da normalize edilmiş ad eşleşmesi)."""
+    if not slug:
+        return False
+    return slug in raw["pdf_stems"] or _slug_norm(slug) in raw["pdf_norm"]
+
+
+def raw_has_any(raw, slug):
+    """sources/raw/<slug>.* veya sources/repos/<slug>/ veya sources/raw/<slug>/ var mı."""
+    if not slug:
+        return False
+    if slug in raw["file_stems"] or _slug_norm(slug) in raw["file_norm"]:
+        return True
+    if slug in raw["repo_dirs"] or _slug_norm(slug) in raw["repo_norm"]:
+        return True
+    try:
+        return (raw["raw_dir"] / slug).is_dir()
+    except OSError:
+        return False
+
+
+def symbols_index_stats(space, top_n=TOP_FILES):
+    """index/symbols.tsv → (veri satırı, en çok sembollü dosyalar, var mı, bayt).
+
+    Başlık satırı (`book\\tpath\\tname\\t…`) sayılmaz; en çok sembollü dosyalar
+    (book, path) başına satır sayısına göre ilk `top_n` tanedir.
+    """
+    p = space / "index" / "symbols.tsv"
+    if not p.is_file():
+        return 0, [], False, 0
+    n, first = 0, True
+    per_file = Counter()
+    with open(p, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            parts = line.rstrip("\r\n").split("\t")
+            if first:
+                first = False
+                if parts[:1] == ["book"] and (len(parts) < 2 or parts[1] == "path"):
+                    continue
+            n += 1
+            book = parts[0] if len(parts) > 0 else ""
+            path = parts[1] if len(parts) > 1 else ""
+            per_file[(book, path)] += 1
+    top = [{"book": b, "path": pa, "symbols": c}
+           for (b, pa), c in sorted(per_file.items(), key=lambda x: (-x[1], x[0][0], x[0][1]))[:top_n]]
+    return n, top, True, file_size(p)
+
+
+def scan_slides_index(space):
+    """index/slides.jsonl → (satır sayısı, {book: satır sayısı}, var mı, bayt)."""
+    p = space / "index" / "slides.jsonl"
+    if not p.is_file():
+        return 0, Counter(), False, 0
+    total, by_book = 0, Counter()
+    with open(p, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            total += 1
+            try:
+                r = json.loads(line)
+            except Exception:
+                continue
+            if isinstance(r, dict) and r.get("book"):
+                by_book[(r.get("book") or "").strip()] += 1
+    return total, by_book, True, file_size(p)
+
+
+def repos_index_stats(space):
+    """index/repos/*.json → (dosya sayısı, toplam bayt, adlar); repo_map.md bayt ayrı."""
+    d = space / "index" / "repos"
+    if not d.is_dir():
+        return 0, 0, []
+    files = sorted(d.glob("*.json"))
+    return len(files), sum(file_size(p) for p in files), [p.stem for p in files]
+
+
+def files_tsv_stats(space):
+    """index/files.tsv → (veri satırı, toplam LOC); başlık: path lang loc sha256 kind converted."""
+    p = space / "index" / "files.tsv"
+    if not p.is_file():
+        return 0, 0
+    rows, loc, col = 0, 0, None
+    with open(p, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            parts = line.rstrip("\r\n").split("\t")
+            if col is None:
+                if parts and parts[0] == "path":
+                    col = parts.index("loc") if "loc" in parts else -1
+                    continue
+                col = 1 if len(parts) > 1 else -1
+            rows += 1
+            if 0 <= col < len(parts):
+                try:
+                    loc += int(parts[col])
+                except ValueError:
+                    pass
+    return rows, loc
+
+
+def book_meta_fields(space, slug, meta, slides_by_book=None):
+    """cleaned/<slug>/_meta.json + symbols.jsonl → kitap türü ve sayımları.
+
+    Döner: {kind, symbols, sheets, slides, code_files, code_lines}.
+    - kind: meta.kind (yoksa/boşsa "book"; PDF/MD kitaplarında _meta.json yoktur).
+    - symbols: meta.symbols (int) varsa o; yoksa cleaned/<slug>/symbols.jsonl satır sayısı; yoksa 0.
+    - sheets/slides: meta.sheets / meta.slides liste (veya int) sayısı; slides yoksa slides.jsonl'den.
+    - code_files/code_lines: repo → files/loc; py (CODE_KINDS) → 1 dosya / lines.
+    """
+    raw_kind = meta.get("kind")
+    kind = raw_kind.strip().lower() if isinstance(raw_kind, str) and raw_kind.strip() else "book"
+    sym = _int_val(meta.get("symbols"))
+    if sym is None:
+        sp = space / "cleaned" / slug / "symbols.jsonl"
+        sym = count_lines(sp) if sp.is_file() else 0
+    sheets = _count_list_or_int(meta.get("sheets"))
+    if "slides" in meta and meta.get("slides") is not None:
+        slides = _count_list_or_int(meta.get("slides"))
+    else:
+        slides = int((slides_by_book or {}).get(slug, 0))
+    code_files = code_lines = 0
+    if kind == "repo":
+        cf = _int_val(meta.get("files"))
+        if cf is None:
+            cf = _int_val(meta.get("n_files"))
+        code_files = cf if cf is not None else 0
+        cl = _int_val(meta.get("loc"))
+        if cl is None:
+            cl = _int_val(meta.get("code_lines"))
+        code_lines = cl if cl is not None else 0
+    elif kind in CODE_KINDS:
+        code_files = 1
+        cl = _int_val(meta.get("lines"))
+        if cl is None:
+            cl = _int_val(meta.get("loc"))
+        code_lines = cl if cl is not None else 0
+    return {
+        "kind": kind,
+        "symbols": max(0, sym),
+        "sheets": max(0, sheets),
+        "slides": max(0, slides),
+        "code_files": max(0, code_files),
+        "code_lines": max(0, code_lines),
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -451,64 +722,74 @@ def scan_toc(space, book_slugs):
 # --------------------------------------------------------------------------- #
 # Şablonlar (templates/SPACE_GUIDE.template.md yoksa gömülü kopya kullanılır)
 # --------------------------------------------------------------------------- #
-FALLBACK_GUIDE_TEMPLATE = """# SPACE_GUIDE — {{slug}}
+FALLBACK_GUIDE_TEMPLATE = r"""# SPACE_GUIDE — {{slug}}
 
-> **{{title}}** · `kovan-space/1` · üretim {{generated_at}} (`space_pack.py`)
+> **{{title}}** · `{{format_version}}` · üretim {{generated_at}} (`space_pack.py`)
 
-Bu klasör bir **KOVAN space**'tir: {{books}} kitabın Markdown metinleri, vektör indeksi,
-bilgi grafiği ve fact-card'ları tek klasörde durur. İçinde **GPU'suz, sadece stdlib**
-bir gezginle (`space_explore.py`) gezilir.
+Bu klasör bir **KOVAN space**'tir: {{books}} eser (türler: {{kinds}}; kitap/ofis/kod/repo) —
+Markdown metinler, vektör indeksi, graf, fact-card'lar ve yeni katmanlar (sembol, tablo, slayt,
+repo haritası) tek klasörde. **GPU'suz, sadece stdlib** gezgin: `space_explore.py`.
 
 ## Ne nerede?
 
 | Katman | Yol | İçerik |
 |---|---|---|
-| metin | `cleaned/<kitap>/<kitap>.md` | Markdown; sayfa işaretleri `<!-- s.N -->` ({{books_with_pages}}/{{books}} kitapta var) |
-| vektör | `index/vector/_all.meta.jsonl` + `_all.npy` | {{chunks}} chunk `{book,p0,p1,text}` · `_all.npy` bge-m3 1024d (GPU'lu arama) |
+| metin | `cleaned/<kitap>/<kitap>.md` (+ `_meta.json`) | Markdown; `<!-- s.N -->` blok işaretleri ({{books_with_pages}}/{{books}} eserde); tür `_meta.json`'dan (yoksa `book`) |
+| vektör | `index/vector/_all.meta.jsonl` + `_all.npy` | {{chunks}} chunk `{book,p0,p1,text,kind,loc,…}` · `_all.npy` bge-m3 1024d (GPU'lu arama) |
 | graf | `outputs/logs/graph_entities_clean.jsonl` + `graph_edges_clean.jsonl` | {{entities}} varlık `{h,file,name,type,desc}` · {{relations}} ilişki `{h,file,from,to,type,evidence}` |
-| kart | `index/fact_cards/cards.jsonl` + `cards.npy` (+ `cards.pages.tsv`) | {{cards}} kart `{name,type,text,books,deg}` · sayfa önerileri `cards.pages.tsv` (varsa; `space_explore.py card <ad>`) |
-| ham | `sources/raw/*.pdf` | {{pdfs}} PDF (taşımada çıkarılabilir) |
+| kart | `index/fact_cards/cards.jsonl` + `cards.npy` (+ `cards.pages.tsv`) | {{cards}} kart `{name,type,text,books,deg}` · sayfa önerileri `cards.pages.tsv` (varsa) |
+| sembol | `index/symbols.tsv` | {{symbols}} sembol: `book, path, name, type, container, line_start, line_end, sig, doc90` · `symbol "<ad>"` / `def "<ad>"` |
+| tablo | `index/tables/tables.jsonl` | {{tables}} tablo `{table_id, book, kind, sheet, pages, range, headers, n_rows, n_cols, formulas}` · `table <kitap> <sayfa\|sheet> [--range A1:D10] [--formula]` |
+| slayt | `index/slides.jsonl` | {{slides}} slayt `{book, slide_no, pages, title, bullets, notes_chars, images, tables}` · `slide <deck> <no>` |
+| repo | `index/repo_map.md` + `index/repos/<slug>.json` (+ `index/files.tsv`) | {{repos}} repo ({{code_files}} dosya, {{code_lines}} satır): diller, LOC, giriş noktaları, sıcak dosyalar, semboller · `repo <ad> [--tree\|--symbols\|--hot\|--file <yol>]` |
+| ham | `sources/raw/*` (+ `sources/repos/<slug>/`) | {{pdfs}} PDF ve diğer ham kaynaklar (taşımada çıkarılabilir) |
 | paket | `manifest.json` · `index/space_map.json` · `index/toc.jsonl` · `index/entity_index.tsv` | bu paketle üretilen harita/dizinler |
 
-Büyük dosyaları (`_all.meta.jsonl`, `cards.jsonl`, graf jsonl'leri) doğrudan okuma; context'i
-doldurur. Aşağıdaki komutları kullan.
+Büyük jsonl'leri (`_all.meta.jsonl`, `cards.jsonl`, graf) doğrudan okuma; komutları kullan.
 
 ## GPU'suz keşif — `space_explore.py`
 
 Script runtime'ın `scripts/` klasöründedir (bu space'in üst klasöründe `runtime/` kuruluysa
-`python ..\\runtime\\scripts\\space_explore.py . <komut>`; değilse `space_explore.py`'yi yanına kopyala).
+`python ..\runtime\scripts\space_explore.py . <komut>`; değilse `space_explore.py`'yi yanına kopyala).
 
 ```bash
-python space_explore.py . overview                       # sayılar + katmanlar + ipuçları
-python space_explore.py . books                          # kitap, chunk, sayfa, md KB, PDF
-python space_explore.py . toc {{ex_toc_book}}            # başlıklar (bölüm başlığı {{toc_section_books}}/{{books}} kitapta)
-python space_explore.py . search "{{ex_query}}" --k 5    # lexical BM25 (Türkçe-duyarlı, diakritik-duyarsız)
+python space_explore.py . overview                       # sayılar + katmanlar + tür dağılımı
+python space_explore.py . books                          # eser, tür, chunk, sayfa/blok, md KB, ham
+python space_explore.py . toc {{ex_toc_book}}            # başlıklar (bölüm başlığı {{toc_section_books}}/{{books}} eserde)
+python space_explore.py . search "{{ex_query}}" --k 5    # lexical BM25 (Türkçe-duyarlı; --kind K)
 python space_explore.py . card "{{ex_entity}}"           # fact-card (en fazla 3)
 python space_explore.py . entity "{{ex_entity}}"         # graf varlığı + ilişkiler (en fazla 10)
-python space_explore.py . read {{ex_book}} {{ex_page}}   # sayfanın tam metni
+python space_explore.py . read {{ex_book}} {{ex_page}}   # cleaned md sayfa bloğunun tam metni (≤ ~2400 kar)
+python space_explore.py . table <kitap> <sayfa|sheet> [--range A1:D10] [--formula]   # formül: =… (önbellek)
+python space_explore.py . slide <deck> <no>              # başlık, maddeler, notlar, görsel/tablo
+python space_explore.py . symbol "<ad>"                  # sembol yeri/tanımı (def "<ad>" eş anlamlı)
+python space_explore.py . repo <ad> [--tree|--symbols|--hot|--file <yol>]   # repo haritası / dilim
 python space_explore.py . stats                          # dosya bazlı sayımlar
 ```
 
-- İlk argüman space klasörüdür (`.` = bu klasör).
-- Her komut sonunda `[~N token]` tahmini basar; `--max-tokens N` (varsayılan **1200** ≈ 4.800 kar)
-  çıktıyı keser ve `[kırpıldı]` notu düşer. Token bütçeni korumak için küçük tut (ör. 600–1200).
-- `search` yalnız chunk metnine bakar (LEXICAL, embedding yok). Chunk metinleri ağırlıklı
-  İngilizcedir; Türkçe kavram adları için `card` / `entity` daha zengindir.
-- `toc` çoğu kitapta yalnız belge başlığı döndürür (bu space'te bölüm başlığı {{toc_section_books}} kitapta var);
-  o kitaplarda `search` + `read` kullan.
+- İlk argüman space klasörüdür (`.` = bu klasör). Her komut sonunda `[~N token]` basar;
+  `--max-tokens N` (varsayılan **1200** ≈ 4.800 kar) keser, `[kırpıldı]` notu düşer.
+- `read` cleaned md'deki sayfa bloğunun **tam metnini** verir (≤ ~2400 kar); 500-kar kırpması yoktur.
+- `search` LEXICAL'dir (embedding yok); `--kind` tür süzer (book/xlsx/py/…). Chunk metinleri ağırlıklı
+  İngilizcedir; Türkçe kavramlar için `card`/`entity` daha zengindir.
+- `toc` çoğu kitapta yalnız belge başlığı döndürür (bölüm başlığı {{toc_section_books}} eserde);
+  yeni katman dosyası yoksa `table/slide/symbol/repo` boş döner.
 
 ## Önerilen akış: overview → search → card/read
 
-1. `overview` — space'in sayıları, katmanları (manifest yoksa anlık hesaplar).
-2. `books` / `toc <kitap>` — hangi kitaplar var, sayfa aralıkları.
-3. `search "<soru>"` — en iyi {{k}} chunk; her sonuçta skor, `kitap s.X` ve ~300 kar bağlam.
-4. `card "<ad>"` / `entity "<ad>"` — kavramın özeti, kitap(lar)ı, graf ilişkileri + kanıt alıntısı.
-5. `read <kitap> <sayfa>` — ilgili sayfanın tam chunk metni (token sınırıyla).
+1. `overview` — sayılar, tür dağılımı, katmanlar (manifest yoksa anlık hesaplar).
+2. `books` / `toc <kitap>` — eserler (tür, blok/sayfa aralığı).
+3. `search "<soru>"` — en iyi {{k}} chunk; skor, `kitap s.X` (ve `kind`), ~300 kar bağlam.
+4. `card "<ad>"` / `entity "<ad>"` — kavram özeti, kitap(lar), graf ilişkileri + kanıt.
+5. `table` / `slide` / `symbol` (`def`) / `repo` — Excel sayfası, slayt, kod sembolü, repo kesiti.
+6. `read <kitap> <sayfa>` — cleaned md'deki sayfa bloğunun tam metni (token sınırıyla).
 
 ## Atıf biçimi
 
-Cevaplarında kaynağı `[K: kitap, s.X]` diye göster — ör. `[K: {{ex_book}}, s.{{ex_page}}]`.
-Sayfa bilgisi yoksa (p0=0) `[K: kitap]` yaz; `search` bağlamı + `card` metni yeterlidir.
+Kaynağı türüne göre göster: `[K: {{ex_book}}, s.{{ex_page}}]` · `[K: kitap, s.174]` ·
+`[K: kitap, s.12 "Şekil 4.2"]` · `[K: kitap, s.Formuller!C2]` (Excel sayfa+hücre) ·
+`[K: sunum, slayt 4]` · `[K: repo/scripts/x.py, L199-L293]`.
+Sayfa yoksa (p0=0) `[K: kitap]` yaz; `search` bağlamı + `card` metni + `table`/`symbol` kesiti yeterlidir.
 
 ## GPU'lu soru-cevap (opsiyonel)
 
@@ -543,15 +824,16 @@ def run_space_dir(space):
 def build_readme(vals):
     return f"""# {vals['slug']} — {vals['title']}
 
-KOVAN space'i (`kovan-space/1`; paket: {vals['generated_at']}, `space_pack.py`).
+KOVAN space'i (`{vals['format_version']}`; paket: {vals['generated_at']}, `space_pack.py`).
 **Agent isen önce [`SPACE_GUIDE.md`](SPACE_GUIDE.md) oku.** Kompakt harita: `index/space_map.json`,
 sayımlar: `manifest.json`.
 
-**İçerik:** {vals['books']} kitap · {vals['chunks']} chunk · {vals['entities']} varlık · {vals['relations']} ilişki · {vals['cards']} fact-card · {vals['pdfs']} ham PDF.
+**İçerik:** {vals['books']} eser (türler: {vals['kinds']}) · {vals['chunks']} chunk · {vals['entities']} varlık · {vals['relations']} ilişki · {vals['cards']} fact-card · {vals['symbols']} sembol · {vals['tables']} tablo · {vals['slides']} slayt · {vals['repos']} repo · {vals['pdfs']} ham PDF.
 
 ## Hızlı başlangıç
 - **GPU'suz gezinme** (`space_explore.py`, sadece stdlib; runtime `scripts/` klasöründe):
-  `python space_explore.py . overview` → `books` → `search "soru"` → `card "ad"` / `entity "ad"` / `read <kitap> <sayfa>` → `stats`.
+  `python space_explore.py . overview` → `books` → `search "soru"` → `card "ad"` / `entity "ad"` / `read <kitap> <sayfa>`
+  → `table` / `slide` / `symbol` (`def`) / `repo` (varsa) → `stats`.
   Her komut `--max-tokens N` (varsayılan 1200) ile kırpılır ve sonunda `[~N token]` basar.
 - **Paketi yenile:** `python space_pack.py <bu-klasör>` → `manifest.json`, `SPACE_GUIDE.md`,
   `index/space_map.json`, `index/toc.jsonl`, `index/entity_index.tsv`, `README.md`.
@@ -561,18 +843,20 @@ sayımlar: `manifest.json`.
 ## Klasörler
 | Yol | İçerik |
 |---|---|
-| `sources/` | ham kaynaklar: `raw/*.pdf`, `manifest.yaml`, `kitap_listesi.csv` |
-| `cleaned/` | kitap başına Markdown: `<kitap>/<kitap>.md` (sayfa işaretleri `<!-- s.N -->`) |
-| `index/vector/` | `_all.meta.jsonl` (chunk metni + sayfa) + `_all.npy` (bge-m3 1024d) |
+| `sources/` | ham kaynaklar: `raw/*` (PDF/ofis/kod), `repos/<slug>/` (repo kopyası), `manifest.yaml`, `kitap_listesi.csv` |
+| `cleaned/` | eser başına Markdown: `<eser>/<eser>.md` (blok işaretleri `<!-- s.N -->`) + tür meta'sı `_meta.json` (kitap dışı türler) |
+| `index/vector/` | `_all.meta.jsonl` (tam chunk metni + sayfa/tür) + `_all.npy` (bge-m3 1024d) |
 | `index/fact_cards/` | `cards.jsonl` + `cards.npy` (bge-m3 vektörleri) + `cards.pages.tsv` (kart→sayfa önerileri, varsa) |
 | `index/lightrag/` | LightRAG deposu (hibrit fallback) |
 | `index/space_map.json` · `index/toc.jsonl` · `index/entity_index.tsv` | bu paketin gezinme dosyaları |
+| `index/symbols.tsv` · `index/tables/tables.jsonl` · `index/slides.jsonl` | yeni katmanlar (varsa): sembol, tablo, slayt üst verisi |
+| `index/repo_map.md` · `index/repos/<slug>.json` · `index/files.tsv` | repo haritası ve dosya envanteri (varsa) |
 | `outputs/logs/` | `graph_entities_clean.jsonl`, `graph_edges_clean.jsonl`, marker logları |
 | `outputs/raporlar/` · `outputs/testler/` | koşu raporları ve test sonuçları |
 | `eval/questions.yaml` | altın soru seti |
 | `config.yaml` · `ontology.yaml` · `persona.md` | petek ayarları, alan sözlüğü, uzman kimliği |
 
-**Atıf biçimi:** `[K: kitap, s.X]` (sayfa yoksa `[K: kitap]`).
+**Atıf biçimi:** `[K: kitap, s.X]` · `[K: kitap, s.Formuller!C2]` · `[K: sunum, slayt 4]` · `[K: repo/scripts/x.py, L199-L293]` (sayfa yoksa `[K: kitap]`).
 """
 
 
@@ -610,8 +894,8 @@ def main(argv=None):
     meta_books, meta_total, zero_page_chunks = scan_meta(space)
     clean_slugs = sorted(d.name for d in (space / "cleaned").iterdir()
                          if d.is_dir() and (d / f"{d.name}.md").exists()) if (space / "cleaned").exists() else []
-    raw_dir = space / "sources" / "raw"
-    raw_slugs = sorted(p.stem for p in raw_dir.glob("*.pdf")) if raw_dir.exists() else []
+    raw = scan_raw(space)
+    raw_slugs = sorted(raw["pdf_stems"])
     print(f"meta: {fmt_n(meta_total)} chunk / {len(meta_books)} kitap (p0=0 chunk: {fmt_n(zero_page_chunks)})", flush=True)
 
     # --- 2) graf -------------------------------------------------------------
@@ -626,20 +910,49 @@ def main(argv=None):
     print(f"graf: {fmt_n(n_entities)} varlık kaydı → {fmt_n(len(ent_rows))} tekil ad · {fmt_n(n_relations)} ilişki · {fmt_n(n_cards)} kart",
           flush=True)
 
-    # --- 3) kitaplar (meta ∪ cleaned ∪ graf ∪ raw) --------------------------
-    all_slugs = sorted(set(meta_books) | set(clean_slugs) | set(book_ent) | set(raw_slugs))
-    books = []
+    # --- 3) kitaplar (meta ∪ cleaned ∪ graf) + tür meta / yeni katman durumu --
+    # Ham PDF tek başına kitap sayılmaz: cleaned/meta/grafı olan eserler kitaplıktır;
+    # henüz dönüştürülmemiş ham PDF'ler notlarda "convert bekliyor" diye raporlanır.
+    all_slugs = sorted(set(meta_books) | set(clean_slugs) | set(book_ent))
+    slides_total_idx, slides_by_book, slides_exists, slides_size = scan_slides_index(space)
+    tables_path = index_dir / "tables" / "tables.jsonl"
+    tables_exists, tables_size = tables_path.is_file(), file_size(tables_path)
+    n_tables = count_lines(tables_path) if tables_exists else 0
+    n_symbols_idx, top_symbol_files, symbols_exists, symbols_size = symbols_index_stats(space)
+    repos_n_idx, repos_dir_size, repo_names = repos_index_stats(space)
+    repo_map_path = index_dir / "repo_map.md"
+    repo_map_size = file_size(repo_map_path)
+    repos_exists = repo_map_path.is_file() or (index_dir / "repos").is_dir()
+    files_tsv_n, files_tsv_loc = files_tsv_stats(space)
+
+    meta_by_slug, meta_warnings = {}, []
+    for s in all_slugs:
+        meta, warn = read_kind_meta(space, s)
+        meta_by_slug[s] = meta
+        if warn:
+            meta_warnings.append(warn)
+
+    books, book_kf = [], {}
     for s in all_slugs:
         mb = meta_books.get(s, {"chunks": 0, "pages": 0, "sample_page": 0})
         p = md_path(space, s)
+        kf = book_meta_fields(space, s, meta_by_slug.get(s) or {}, slides_by_book)
+        book_kf[s] = kf
         books.append({
             "slug": s,
+            "kind": kf["kind"],
             "chunks": mb["chunks"],
             "entities": int(book_ent.get(s, 0)),
-            "has_raw_pdf": (raw_dir / f"{s}.pdf").exists(),
+            "has_raw": raw_has_any(raw, s),
+            "has_raw_pdf": raw_has_pdf(raw, s),
             "md_bytes": p.stat().st_size if p.exists() else 0,
             "pages": mb["pages"],
+            "symbols": kf["symbols"],
+            "sheets": kf["sheets"],
+            "slides": kf["slides"],
         })
+    if meta_warnings:
+        print(f"uyarı: {len(meta_warnings)} bozuk _meta.json → 'book' sayıldı: " + "; ".join(meta_warnings), flush=True)
 
     # --- 4) TOC --------------------------------------------------------------
     toc_rows, toc_info = scan_toc(space, all_slugs)
@@ -652,12 +965,31 @@ def main(argv=None):
     # --- 5) sayımlar / boyutlar ---------------------------------------------
     mfs = meta_files(space)
     n_chunks = sum(count_lines(m) for m in mfs) if mfs else 0
+    kinds_counter = Counter(b["kind"] for b in books)
+    kinds = dict(sorted(kinds_counter.items(), key=lambda kv: (-kv[1], kv[0])))
+    sum_book_symbols = sum(kf["symbols"] for kf in book_kf.values())
+    sum_book_slides = sum(kf["slides"] for kf in book_kf.values())
+    symbols_count = n_symbols_idx if symbols_exists else sum_book_symbols
+    slides_count = slides_total_idx if slides_exists else sum_book_slides
+    repos_count = repos_n_idx if repos_n_idx > 0 else sum(1 for kf in book_kf.values() if kf["kind"] == "repo")
+    code_files_count = sum(kf["code_files"] for kf in book_kf.values())
+    code_lines_count = sum(kf["code_lines"] for kf in book_kf.values())
+    if code_files_count == 0 and files_tsv_n:
+        code_files_count = files_tsv_n
+    if code_lines_count == 0 and files_tsv_loc:
+        code_lines_count = files_tsv_loc
     counts = {
         "books": len(books),
         "chunks": n_chunks,
         "entities": n_entities,
         "relations": n_relations,
         "cards": n_cards,
+        "symbols": symbols_count,
+        "tables": n_tables,
+        "slides": slides_count,
+        "repos": repos_count,
+        "code_files": code_files_count,
+        "code_lines": code_lines_count,
     }
     # index boyutu: paketin kendi 3 dosyası hariç diğerleri + birazdan yazılacak yeni paket dosyaları
     index_other = dir_size(index_dir) - sum(
@@ -695,9 +1027,24 @@ def main(argv=None):
             f"sayfa bilgisi olmayan chunk: {fmt_n(zero_page_chunks)} / {fmt_n(n_chunks)} "
             f"({len(zero_books)} kitap: {', '.join(zero_books)}; p0=0 → [K: kitap] ile atıf yapın)."
         )
+    book_slug_set = set(all_slugs)
+    book_norm_set = {_slug_norm(s) for s in all_slugs}
+    pending_pdfs = sorted(s for s in raw_slugs if s not in book_slug_set and _slug_norm(s) not in book_norm_set)
+    pending_other = sorted(s for s in raw["file_stems"]
+                           if s not in raw["pdf_stems"] and s not in book_slug_set and _slug_norm(s) not in book_norm_set)
     no_pdf = [b["slug"] for b in books if not b["has_raw_pdf"]]
-    notes.append(f"sources/raw: {len(raw_slugs)} PDF; ham PDF'i olmayan {len(no_pdf)} kitap: {', '.join(no_pdf) if no_pdf else 'yok'}."
-                 if no_pdf else f"sources/raw: {len(raw_slugs)} PDF (tüm kitapların ham PDF'i var).")
+    raw_note = f"sources/raw: {raw['n_pdf']} PDF"
+    if pending_pdfs:
+        matched_pdf = raw["n_pdf"] - len(pending_pdfs)
+        raw_note += (f" ({matched_pdf} PDF kitaplarla eşleşiyor; {len(pending_pdfs)} PDF henüz cleaned'da yok — "
+                     f"convert bekliyor: {', '.join(pending_pdfs)})")
+    if pending_other:
+        raw_note += f"; ham dosya (PDF dışı) cleaned'da yok: {len(pending_other)} ({', '.join(pending_other)})"
+    if no_pdf:
+        raw_note += f"; ham PDF'i olmayan {len(no_pdf)} kitap: {', '.join(no_pdf)}."
+    else:
+        raw_note += " (tüm kitapların ham PDF'i var)."
+    notes.append(raw_note)
     cards_pages = index_dir / "fact_cards" / "cards.pages.tsv"
     if cards_pages.exists():
         cp_n = max(0, count_lines(cards_pages) - 1)
@@ -709,12 +1056,42 @@ def main(argv=None):
         "graph_edges_clean.jsonl'den ada göre (Türkçe-duyarlı fold) hesaplandı; sütunlar: name, type, degree, "
         "books (en fazla 2), desc (90 kar)."
     )
-    notes.append("Gezinme: python space_explore.py <space> overview|books|toc|search|card|entity|read|stats (stdlib, GPU'suz).")
+    notes.append("Gezinme: python space_explore.py <space> overview|books|toc|search|read|table|slide|symbol|def|repo|card|entity|stats (stdlib, GPU'suz).")
+    # v2 notları (mevcut notlar yukarıda korunur)
+    notes.append("paket v2: kovan-space/2 — kind/sembol/tablo/slayt/repo/katman alanları eklendi (v1 alanları korunur).")
+    notes.append("metin: tam chunk (P0-1) — read cleaned/<kitap>/<kitap>.md sayfa bloğunun tam metnini verir "
+                 "(≤ ~2400 kar); chunk meta 'text' alanı tam metindir.")
+    notes.append("tür dağılımı: " + (", ".join(f"{k} {v}" for k, v in kinds.items()) if kinds else "yok") + ".")
+    notes.append(
+        f"yeni katmanlar: sembol {fmt_n(counts['symbols'])} (index/symbols.tsv {'var' if symbols_exists else 'yok'}), "
+        f"tablo {fmt_n(counts['tables'])} (index/tables/tables.jsonl {'var' if tables_exists else 'yok'}), "
+        f"slayt {fmt_n(counts['slides'])} (index/slides.jsonl {'var' if slides_exists else 'yok'}), "
+        f"repo {fmt_n(counts['repos'])} (index/repos/ {'var' if (repos_n_idx or repos_exists) else 'yok'}"
+        + (f": {', '.join(repo_names)}" if repo_names else "")
+        + f"); kod dosyası {fmt_n(counts['code_files'])}, kod satırı {fmt_n(counts['code_lines'])}."
+    )
+    if meta_warnings:
+        notes.append(f"uyarı: bozuk/okunamayan _meta.json ({len(meta_warnings)}) → 'book' sayıldı: "
+                     + "; ".join(meta_warnings) + ".")
 
     layers = {
+        # v1 anahtarları (düz yol metni) korunur
+        "metin": "cleaned/<kitap>/<kitap>.md (+ cleaned/<kitap>/_meta.json)",
         "vector": "index/vector/_all.*",
         "graph": "outputs/logs/graph_*_clean.jsonl",
         "cards": "index/fact_cards/cards.*",
+        # v2 yeni katmanlar: path/size/count/exists
+        "symbols": {"path": "index/symbols.tsv", "exists": symbols_exists, "size": symbols_size,
+                    "count": counts["symbols"]},
+        "tables": {"path": "index/tables/tables.jsonl", "exists": tables_exists, "size": tables_size,
+                   "count": n_tables},
+        "slides": {"path": "index/slides.jsonl", "exists": slides_exists, "size": slides_size,
+                   "count": counts["slides"]},
+        "repo_map": {"path": "index/repo_map.md", "repos_dir": "index/repos/", "exists": repos_exists,
+                     "size": repo_map_size + repos_dir_size, "count": counts["repos"]},
+        "package": {"path": "manifest.json · SPACE_GUIDE.md · README.md · index/space_map.json · "
+                            "index/toc.jsonl · index/entity_index.tsv",
+                    "files": list(PACKAGE_FILES), "exists": True, "count": len(PACKAGE_FILES)},
     }
 
     manifest = {
@@ -724,9 +1101,10 @@ def main(argv=None):
         "generated_at": generated_at,
         "generator": GENERATOR,
         "counts": counts,
+        "kinds": kinds,
         "sizes_mb": sizes_mb,
-        "books": books,
         "layers": layers,
+        "books": books,
         "notes": notes,
     }
 
@@ -752,13 +1130,21 @@ def main(argv=None):
     guide_vals = {
         "slug": slug,
         "title": title,
+        "format_version": FORMAT_VERSION,
         "generated_at": generated_at,
         "books": fmt_n(counts["books"]),
         "chunks": fmt_n(counts["chunks"]),
         "entities": fmt_n(counts["entities"]),
         "relations": fmt_n(counts["relations"]),
         "cards": fmt_n(counts["cards"]),
-        "pdfs": str(len(raw_slugs)),
+        "symbols": fmt_n(counts["symbols"]),
+        "tables": fmt_n(counts["tables"]),
+        "slides": fmt_n(counts["slides"]),
+        "repos": fmt_n(counts["repos"]),
+        "code_files": fmt_n(counts["code_files"]),
+        "code_lines": fmt_n(counts["code_lines"]),
+        "kinds": ", ".join(f"{k} {v}" for k, v in kinds.items()) or "yok",
+        "pdfs": str(raw["n_pdf"]),
         "books_with_pages": str(sum(1 for b in books if b["pages"] > 0)),
         "toc_section_books": str(len(section_books)),
         "toc_lines": fmt_n(len(toc_rows)),
@@ -795,41 +1181,92 @@ def main(argv=None):
         "title": title,
         "generated_at": generated_at,
         "counts": counts,
+        "kinds": kinds,
         "sizes_mb": sizes_mb,
         "layers": {
+            "metin": {
+                "path": "cleaned/<kitap>/<kitap>.md (+ cleaned/<kitap>/_meta.json)",
+                "what": "Markdown metin; blok işaretleri <!-- s.N --> (kitap/ofis/kod/repo); tür _meta.json'dan (yoksa: book)",
+                "books": len(books),
+                "kinds": kinds,
+                "command": "read <kitap> <sayfa>",
+            },
             "vector": {
                 "path": "index/vector/_all.meta.jsonl + _all.npy (+ <kitap>.meta.jsonl/.npy)",
-                "what": "chunk meta {book,p0,p1,text} (satır sırası = _all.npy satırı); bge-m3 1024d vektörler (GPU'lu arama)",
+                "what": "chunk meta {book,p0,p1,text,kind,loc,…} (satır sırası = _all.npy satırı); bge-m3 1024d vektörler (GPU'lu arama)",
                 "chunks": counts["chunks"],
+                "command": "search \"sorgu\" [--k 5] [--kind K]",
             },
             "graph": {
                 "path": "outputs/logs/graph_entities_clean.jsonl + graph_edges_clean.jsonl",
                 "what": "varlık {h,file,name,type,desc} · ilişki {h,file,from,to,type,evidence}",
                 "entities": counts["entities"],
                 "relations": counts["relations"],
+                "command": "entity \"ad\"",
             },
             "cards": {
                 "path": "index/fact_cards/cards.jsonl + cards.npy",
                 "what": "fact-card {name,type,text,books,deg}; cards.npy satırı = cards.jsonl satırı; sayfa önerileri cards.pages.tsv (varsa)",
                 "cards": counts["cards"],
+                "command": "card \"ad\"",
             },
+            "symbols": {
+                "path": "index/symbols.tsv",
+                "what": "sembol indeksi: book, path, name, type, container, line_start, line_end, sig, doc90, no",
+                "exists": symbols_exists,
+                "count": counts["symbols"],
+                "command": "symbol \"<ad>\" | def \"<ad>\"",
+            },
+            "tables": {
+                "path": "index/tables/tables.jsonl",
+                "what": "tablo üst verisi: {table_id, book, kind, sheet, pages, range, headers, n_rows, n_cols, formulas, md_offset}",
+                "exists": tables_exists,
+                "count": counts["tables"],
+                "command": "table <kitap> <sayfa|sheet> [--range A1:D10] [--formula]",
+            },
+            "slides": {
+                "path": "index/slides.jsonl",
+                "what": "slayt üst verisi: {book, slide_no, pages, title, bullets, notes_chars, images, tables}",
+                "exists": slides_exists,
+                "count": counts["slides"],
+                "command": "slide <deck> <no>",
+            },
+            "repo_map": {
+                "path": "index/repo_map.md + index/repos/<slug>.json (+ index/files.tsv)",
+                "what": "repo haritası: diller, LOC, giriş noktaları, sıcak dosyalar, en çok sembollü dosyalar",
+                "exists": repos_exists,
+                "count": counts["repos"],
+                "command": "repo <ad> [--tree|--symbols|--hot|--file <yol>]",
+            },
+            "package": {
+                "path": "manifest.json · SPACE_GUIDE.md · README.md · index/space_map.json · index/toc.jsonl · index/entity_index.tsv",
+                "what": "bu paket (space_pack.py) — agent'ın ilk bakacağı hafif dosyalar",
+                "files": list(PACKAGE_FILES),
+                "command": "overview",
+            },
+            # v1 uyumluluk anahtarları (eski okuyucular için korunur)
             "cleaned": {
                 "path": "cleaned/<kitap>/<kitap>.md",
                 "what": "Markdown metin; sayfa işaretleri <!-- s.N --> (p0=0 olan kitaplarda işaret yok)",
             },
             "sources": {
-                "path": "sources/raw/*.pdf",
-                "what": "ham PDF'ler (taşımada çıkarılabilir; light paket)",
-                "pdfs": len(raw_slugs),
+                "path": "sources/raw/*",
+                "what": "ham kaynaklar (PDF/ofis/kod; taşımada çıkarılabilir; light paket)",
+                "pdfs": raw["n_pdf"],
+                "pending_pdfs": len(pending_pdfs),
             },
             "pack": {
                 "path": "manifest.json · SPACE_GUIDE.md · index/space_map.json · index/toc.jsonl · index/entity_index.tsv",
                 "what": "bu paket (space_pack.py) — agent'ın ilk bakacağı hafif dosyalar",
             },
         },
-        "books": [{"slug": b["slug"], "chunks": b["chunks"], "pages": b["pages"],
-                   "md_bytes": b["md_bytes"], "has_raw_pdf": b["has_raw_pdf"]} for b in books],
+        "komutlar": list(EXPLORE_COMMANDS),
+        "komut_kullanim": dict(EXPLORE_USAGE),
+        "books": [{"slug": b["slug"], "kind": b["kind"], "chunks": b["chunks"], "pages": b["pages"],
+                   "md_bytes": b["md_bytes"], "has_raw": b["has_raw"], "has_raw_pdf": b["has_raw_pdf"],
+                   "symbols": b["symbols"], "sheets": b["sheets"], "slides": b["slides"]} for b in books],
         "top_entities": top_entities,
+        "top_symbol_files": top_symbol_files,
         "toc": {
             "file": "index/toc.jsonl",
             "rows": len(toc_rows),
@@ -846,18 +1283,23 @@ def main(argv=None):
         "explore": {
             "script": "space_explore.py (runtime/scripts/, stdlib)",
             "usage": "python space_explore.py <space> <komut>",
-            "commands": [
-                "overview", "books", "toc <kitap> [--page N]", "search \"sorgu\" [--k 5]",
-                "card \"ad\"", "entity \"ad\"", "read <kitap> <sayfa>", "stats",
-            ],
+            "commands": [EXPLORE_USAGE[name] for name in EXPLORE_COMMANDS],
+            "komutlar": list(EXPLORE_COMMANDS),
             "max_tokens": 1200,
         },
+        "notes": [
+            "Token bütçesi: her komut sonunda [~N token]; --max-tokens N (varsayılan 1200 ≈ 4.800 kar) çıktıyı keser.",
+            "Atıf: [K: kitap, s.X] · [K: kitap, s.Formuller!C2] · [K: sunum, slayt 4] · [K: repo/scripts/x.py, L199-L293].",
+            "read cleaned/<kitap>/<kitap>.md sayfa bloğunun tam metnini verir (≤ ~2400 kar); bütçe için --max-tokens.",
+            "Büyük katman jsonl'lerini (vector meta, cards, graf) doğrudan okuma; space_explore.py komutlarını kullan.",
+        ],
         "tips": [
-            "Akış: önce overview → sonra search → sonra card/entity/read. Büyük jsonl'leri doğrudan okuma.",
+            "Akış: overview → books → (search | symbol | table | slide | repo) → read → card/entity. Büyük jsonl'leri doğrudan okuma.",
             "space_explore.py her komut sonunda [~N token] basar; --max-tokens N (varsayılan 1200) ile kırpar.",
-            "search LEXICAL'dir (BM25, GPU'suz): Türkçe büyük/küçük harf ve diakritik duyarsız (ucak = Uçak, phugoid = Phugoid).",
+            "search LEXICAL'dir (BM25, GPU'suz): Türkçe büyük/küçük harf ve diakritik duyarsız (ucak = Uçak, phugoid = Phugoid); --kind K tür süzer.",
             "Chunk metinleri ağırlıklı İngilizcedir; Türkçe kavram adları için card/entity kullan (kartlar Türkçe özet içerir).",
-            "Atıf: [K: kitap, s.X]; sayfa bilgisi yoksa (p0=0) [K: kitap].",
+            "Atıf: [K: kitap, s.X] · [K: kitap, s.Formuller!C2] · [K: sunum, slayt 4] · [K: repo/scripts/x.py, L199-L293]; sayfa yoksa (p0=0) [K: kitap].",
+            "read cleaned md'deki sayfa bloğunun tam metnini verir (≤ ~2400 kar); tablo için table, slayt için slide, kod sembolü için symbol/def, repo için repo komutu.",
             "Kart sayfa önerileri cards.pages.tsv'de (varsa) — space_explore.py card <ad> gösterir; tam metin için read <kitap> <sayfa>.",
         ],
     }

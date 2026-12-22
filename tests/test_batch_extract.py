@@ -406,5 +406,162 @@ class CliExitCodeTests(BatchExtractTestBase):
         self.assertEqual(len(self.jsonl("graph_entities.jsonl")), 4)
 
 
+class StateBudaTests(BatchExtractTestBase):
+    """state_buda (saf) + main() başında otomatik state budama."""
+
+    def test_state_buda_saf_girdi_degistirmez(self):
+        be = self.load()
+        st = {"a": "ok", "b": "ok", "c": "ok"}
+        yeni, budanan = be.state_buda(st, {"a", "c", "yeni"})
+        self.assertEqual(yeni, {"a": "ok", "c": "ok"})
+        self.assertEqual(budanan, 1)
+        self.assertEqual(st, {"a": "ok", "b": "ok", "c": "ok"})   # girdi degismez
+        self.assertEqual(be.state_buda({}, {"a"}), ({}, 0))
+        self.assertEqual(be.state_buda({"x": "ok"}, set()), ({}, 1))
+        self.assertEqual(be.state_buda(None, {"a"}), ({}, 0))
+        # gecerli_hashler list/tuple da olabilir
+        self.assertEqual(be.state_buda({"a": "ok", "b": "ok"}, ["a"]), ({"a": "ok"}, 1))
+
+    def test_main_bayat_state_anahtarlarini_budar(self):
+        be = self.load()
+        rc, out = self.run_main(be, FakeLLM(lambda n, p: ok_response(p)), "--batch-size", "2")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("budanan=0", out)
+        self.assertEqual(set(self.state()), {chunk_hash(b) for b in BOOKS})
+
+        # delta kitabi kaldirildi -> sonraki kosuda state'teki delta hash'i bayat -> budanir
+        shutil.rmtree(self.space / "cleaned" / "delta")
+        llm2 = FakeLLM(lambda n, p: ok_response(p))
+        rc, out = self.run_main(be, llm2, "--batch-size", "2")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("budanan=1", out)
+        self.assertIn("chunk=3 todo=0 batch=0", out)
+        self.assertEqual(len(llm2.calls), 0)
+        beklenen = {chunk_hash(b) for b in ("alfa", "beta", "gama")}
+        self.assertEqual(set(self.state()), beklenen)
+        st_disk = json.loads((self.space / "outputs" / "logs" / "extract_state.json")
+                             .read_text(encoding="utf-8"))
+        self.assertEqual(set(st_disk), beklenen)
+
+        # delta ayni icerikle geri gelirse state'te olmadigi icin yeniden cikarilir
+        d = self.space / "cleaned" / "delta"
+        d.mkdir(parents=True)
+        (d / "delta.md").write_text(chunk_text("delta"), encoding="utf-8")
+        llm3 = FakeLLM(lambda n, p: ok_response(p))
+        rc, out = self.run_main(be, llm3, "--batch-size", "2")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(len(llm3.calls), 1)
+        self.assertEqual(set(self.state()), {chunk_hash(b) for b in BOOKS})
+
+    def test_budama_book_filtresinden_etkilenmez(self):
+        be = self.load()
+        rc, out = self.run_main(be, FakeLLM(lambda n, p: ok_response(p)), "--batch-size", "5")
+        self.assertEqual(rc, 0, out)
+        llm2 = FakeLLM(lambda n, p: ok_response(p))
+        rc, out = self.run_main(be, llm2, "--batch-size", "5", "--book", "beta")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("budanan=0", out)
+        self.assertEqual(len(llm2.calls), 0)
+        self.assertEqual(set(self.state()), {chunk_hash(b) for b in BOOKS})
+
+
+class KitapTemizleTests(BatchExtractTestBase):
+    """--kitap <slug> --temizle: graf satirlari (yedekli, atomik) + state hash temizligi."""
+
+    def _loglar(self):
+        return self.space / "outputs" / "logs"
+
+    def _graf_yaz(self, entities, edges, bozuk_satir=None):
+        logs = self._loglar()
+        logs.mkdir(parents=True, exist_ok=True)
+        e_metin = "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in entities)
+        e_metin += bozuk_satir or ""
+        (logs / "graph_entities.jsonl").write_text(e_metin, encoding="utf-8")
+        (logs / "graph_edges.jsonl").write_text(
+            "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in edges), encoding="utf-8")
+
+    def _state_yaz(self, anahtarlar):
+        logs = self._loglar()
+        logs.mkdir(parents=True, exist_ok=True)
+        (logs / "extract_state.json").write_text(
+            json.dumps({h: "ok" for h in anahtarlar}, ensure_ascii=False), encoding="utf-8")
+
+    def test_kitap_temizle_baska_kitap_kalir_yedek_olusur_state_guncellenir(self):
+        be = self.load()
+        ents = [
+            {"h": "h1", "file": "alfa", "name": "A1", "type": "KAVRAM"},
+            {"h": "h2", "file": "beta", "name": "B1", "type": "KAVRAM"},
+            {"h": "h3", "file": "gama", "name": "G1", "type": "KAVRAM"},
+            {"h": "h4", "file": "beta", "name": "B2", "type": "KAVRAM"},
+        ]
+        edges = [
+            {"h": "h1", "file": "alfa", "from": "A1", "to": "A2", "type": "ILISKI"},
+            {"h": "h2", "file": "beta", "from": "B1", "to": "B2", "type": "ILISKI"},
+            {"h": "h4", "file": "beta", "from": "B2", "to": "B3", "type": "ILISKI"},
+        ]
+        self._graf_yaz(ents, edges, bozuk_satir="{bozuk json satiri\n")
+        e_once = (self._loglar() / "graph_entities.jsonl").read_text(encoding="utf-8")
+        s_once = (self._loglar() / "graph_edges.jsonl").read_text(encoding="utf-8")
+        anahtarlar = [chunk_hash(b) for b in BOOKS] + ["bayat0000000"]
+        self._state_yaz(anahtarlar)
+
+        rc, out = self.run_main(be, None, "--kitap", "beta", "--temizle")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("kitap=beta silinen_varlik=2 silinen_iliski=2 state_silinen=1", out)
+
+        # kalan satirlar birebir korunur; beta satirlari yok; bozuk satira dokunulmaz
+        e_sonra = (self._loglar() / "graph_entities.jsonl").read_text(encoding="utf-8")
+        s_sonra = (self._loglar() / "graph_edges.jsonl").read_text(encoding="utf-8")
+        self.assertEqual(e_sonra, "".join(
+            json.dumps(x, ensure_ascii=False) + "\n" for x in (ents[0], ents[2])) + "{bozuk json satiri\n")
+        self.assertEqual(s_sonra, json.dumps(edges[0], ensure_ascii=False) + "\n")
+        self.assertEqual({json.loads(s)["file"] for s in e_sonra.splitlines()
+                          if s.startswith("{") and "bozuk" not in s}, {"alfa", "gama"})
+        # atomik yazim: tmp kalmadi
+        self.assertEqual(list(self._loglar().glob("graph_*.tmp")), [])
+
+        # yedek: orijinal dosyalar kopyalanmis
+        yedekler = list(self._loglar().glob("_graf_bak_*"))
+        self.assertEqual(len(yedekler), 1)
+        self.assertEqual((yedekler[0] / "graph_entities.jsonl").read_text(encoding="utf-8"), e_once)
+        self.assertEqual((yedekler[0] / "graph_edges.jsonl").read_text(encoding="utf-8"), s_once)
+
+        # state: beta hash'i silinir; digerleri ve bayat anahtar (bu komutun isi degil) kalir
+        st = self.state()
+        self.assertNotIn(chunk_hash("beta"), st)
+        for b in ("alfa", "gama", "delta"):
+            self.assertIn(chunk_hash(b), st)
+        self.assertIn("bayat0000000", st)
+        self.assertEqual(len(st), 4)
+
+    def test_temizle_graf_yoksa_hata_yok_sifir(self):
+        be = self.load()
+        self._state_yaz([chunk_hash("beta"), chunk_hash("alfa")])
+        rc, out = self.run_main(be, None, "--kitap", "beta", "--temizle")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("kitap=beta silinen_varlik=0 silinen_iliski=0 state_silinen=1", out)
+        self.assertFalse((self._loglar() / "graph_entities.jsonl").exists())
+        self.assertFalse((self._loglar() / "graph_edges.jsonl").exists())
+        self.assertEqual(list(self._loglar().glob("_graf_bak_*")), [])
+        self.assertEqual(set(self.state()), {chunk_hash("alfa")})
+
+    def test_temizle_kitapsiz_hata_rc_nonzero(self):
+        env = dict(os.environ)
+        env.update({"PYTHONIOENCODING": "utf-8", "KOVAN_SPACE": str(self.space),
+                    "KOVAN_RAM_LIMIT_BEKCI": "0",
+                    "KOVAN_ENV_FILE": str(self.tmp / "yok.env")})
+        r = subprocess.run([PY, str(BATCH), "--petek", str(self.space), "--temizle"],
+                           env=env, cwd=str(RUNTIME), capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=120)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--kitap", r.stderr)
+
+    def test_gecersiz_slug_reddedilir(self):
+        be = self.load()
+        rc, out = self.run_main(be, None, "--kitap", "../x", "--temizle")
+        self.assertEqual(rc, 1)
+        self.assertFalse((self.tmp / "x").exists())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

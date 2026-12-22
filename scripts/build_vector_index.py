@@ -1,11 +1,30 @@
 """KOVAN — tam korpus vektör indeksi (API'siz katman).
 
 cleaned/ altındaki DOGRULANMIS kitapların tamamını:
-  sayfa-isaretli chunk -> bge-m3 (GPU, max_seq 512) -> index/vector/<kitap>.npy + <kitap>.meta.jsonl
-Kitap-basina resume: npy varsa o kitap atlanir.
+  sayfa-işaretli chunk -> bge-m3 (GPU, max_seq 512) -> index/vector/<kitap>.npy + <kitap>.meta.jsonl
+
+Temsil derinliği (6. tur, P0-1):
+  - <kitap>.meta.jsonl satırı v2 şemasıdır: {book,p0,p1,text:<TAM METİN>,kind,loc} (+ kod
+    chunk'ında symbol,symbol_type,lang). Metin 500 karakterde KIRPILMAZ.
+  - _all tekilleştirmesi TAM METNİN sha1'i iledir (ilk 500 karakter öneki değil): aynı tam metin
+    bir kez kalır; ilk 500 karakteri aynı olup kuyruğu farklı chunk'ların ikisi de kalır.
+  - Tazelik: <kitap>.stamp.json (md_sha1,md_mtime,chunks,model,seq,built_at). npy+meta varsa ve
+    stamp.md_sha1 == md dosya sha1'i ise atlanır (metin aynı -> mtime değişse bile gömülmez).
+    stamp yok/bayatsa eski davranış: md mtime <= npy mtime ve <= meta mtime ise atlanır, değilse
+    yeniden gömülür. `--yenile <slug>` (tekrarlanabilir) kitabı stamp'ten bağımsız yeniden gömer.
+  - Satır uyumsuzluğu (meta satır sayısı != npy satır sayısı) ya da boş/bozuk meta satırı: kitap
+    _all'a ALINMAZ ve hata olarak raporlanır (eski "dokunmadan ekle" yanlış hizalaması kaldırıldı).
+  - npy/meta/stamp yazımları atomiktir (tmp + os.replace).
+
+chunk_book notu: MAX_CHARS = 2400 sayfa-affı hedeftir; tek sayfa 2400 karakterden uzunsa
+BÖLÜNMEZ (sayfa > 2400 kar davranışı korunur; yeni ofis/kod dönüştürücüleri blokları <=2400 kar
+ve tekil <!-- s.N --> üretir). Sayfa işareti olmayan md sabit boyutlu parçalara bölünür (p0=p1=0).
+
+Kitap-basina resume: yukaridaki tazelik kararı.
 Sonunda altin sorular butun indekse karsi kosulur -> outputs/testler/retrieval_full.md
 """
-import json, re, sys, time
+import argparse, hashlib, json, os, re, sys, time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -20,8 +39,88 @@ IDXD = ROOT / "index" / "vector"
 RAPOR = ROOT / "outputs" / "testler" / "retrieval_full.md"
 MODELDIR = kp.resolve_model_dir(kp.MODEL_EMB_REPO, default=None)
 MAX_CHARS = 2400
+MODEL_ADI = "bge-m3"
+MAX_SEQ = 512
+
+
+# ------------------------------------------------------------------ saf yardimcilar
+
+def metin_sha1(text: str) -> str:
+    """Tam metnin UTF-8 sha1 ozeti (dedupe anahtari)."""
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()
+
+
+def dosya_sha1(path: Path) -> str:
+    """Dosya baytlarinin sha1 ozeti (parca parca okunur)."""
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        for blk in iter(lambda: f.read(1 << 20), b""):
+            h.update(blk)
+    return h.hexdigest()
+
+
+def simdi_iso() -> str:
+    """UTC ISO-8601 zaman damgasi (stamp.built_at)."""
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def atomik_yaz_bytes(path: Path, data: bytes):
+    """Dosyayi tmp + os.replace ile atomik yazar (yarim dosya kalmaz)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp{os.getpid()}")
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+
+
+def atomik_yaz_metin(path: Path, text: str):
+    """Metni UTF-8 olarak atomik yazar."""
+    atomik_yaz_bytes(path, text.encode("utf-8"))
+
+
+def atomik_kaydet_npy(path: Path, arr):
+    """numpy dizisini atomik kaydeder (tmp adi .npy ile biter; np.save uzantiyi korur)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.stem}.tmp{os.getpid()}.npy")
+    try:
+        np.save(tmp, arr)
+        os.replace(tmp, path)
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+
+
+def jsonl_metni(satirlar) -> str:
+    """Satir listesini (dict ya da hazir JSON metni) satir sonlu JSONL metnine cevirir."""
+    out = []
+    for s in satirlar:
+        out.append(s if isinstance(s, str) else json.dumps(s, ensure_ascii=False))
+    return "\n".join(out) + ("\n" if out else "")
+
 
 def chunk_book(md: Path):
+    """cleaned md'yi sayfa-isaretli chunk'lara boler: [(kitap, p0, p1, tam_metin), ...].
+
+    - <!-- s.N --> isaretli sayfalar MAX_CHARS=2400 hedefine kadar ardisik gruplanir
+      (komsu sayfalar toplami 2400'u asarsa yeni chunk). Tek sayfa >2400 kar ise BOLUNMEZ;
+      o sayfa tek basina (p0==p1==o sayfa) dev chunk olur (davranis degismedi).
+    - Sayfa isareti olmayan md: paragraflar sabit boyutlu parcalara bolunur, p0=p1=0.
+    - Donen metinler TAMDIR (kirpma yok).
+    """
     text = md.read_text(encoding="utf-8", errors="ignore")
     parts = re.split(r"<!--\s*s\.(\d+)\s*-->", text)
     pages = []
@@ -58,92 +157,436 @@ def chunk_book(md: Path):
         chunks = [(pages[0][0], pages[-1][0], "\n\n".join(t for _, t in pages))]
     return [(md.parent.name, a, b, t) for a, b, t in chunks]
 
-def main():
+# ------------------------------------------------------------ meta v2 (kind/loc/symbol)
+
+_UZANT_DIL = {
+    ".py": "py", ".pyw": "py", ".js": "js", ".jsx": "js", ".mjs": "js", ".ts": "ts", ".tsx": "ts",
+    ".java": "java", ".kt": "kotlin", ".kts": "kotlin", ".go": "go", ".rb": "rb", ".rs": "rust",
+    ".c": "c", ".h": "c", ".cc": "cpp", ".cpp": "cpp", ".cxx": "cpp", ".hpp": "cpp", ".hh": "cpp",
+    ".cs": "cs", ".php": "php", ".swift": "swift", ".sh": "sh", ".bash": "sh", ".ps1": "powershell",
+    ".r": "r", ".m": "matlab", ".scala": "scala", ".lua": "lua", ".sql": "sql", ".dart": "dart",
+}
+
+
+def _json_oku_yumusak(path: Path, varsayilan):
+    """JSON dosyasi varsa ve gecerliyse icerigini, yoksa/bozuksa varsayilani dondurur."""
+    try:
+        path = Path(path)
+        if path.is_file():
+            return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return varsayilan
+
+
+def _sembol_oku(md_dir: Path) -> dict:
+    """cleaned/<slug>/symbols.jsonl -> {no: satir} sozlugu (bozuk satirlar atlanir)."""
+    out = {}
+    p = Path(md_dir) / "symbols.jsonl"
+    if not p.is_file():
+        return out
+    try:
+        satirlar = p.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return out
+    for ln in satirlar:
+        ln = ln.strip()
+        if not ln:
+            continue
+        try:
+            r = json.loads(ln)
+        except Exception:
+            continue
+        if not isinstance(r, dict):
+            continue
+        try:
+            no = int(r.get("no"))
+        except Exception:
+            continue
+        out[no] = r
+    return out
+
+
+def _meta_ek_bilgi(md_dir: Path) -> dict:
+    """cleaned/<slug>/_meta.json + symbols.jsonl -> meta_satiri icin ek bilgi.
+
+    Donen: {"kind": str, "meta": dict, "semboller": {no: satir}}.
+    _meta.json yoksa/bozuksa kind="book" (eski PDF/MD kitaplari icin geriye uyum).
+    """
+    md_dir = Path(md_dir)
+    meta = _json_oku_yumusak(md_dir / "_meta.json", {})
+    if not isinstance(meta, dict):
+        meta = {}
+    kind = meta.get("kind")
+    if not isinstance(kind, str) or not kind.strip():
+        kind = "book"
+    return {"kind": kind.strip(), "meta": meta, "semboller": _sembol_oku(md_dir)}
+
+
+def _sayfa_esle(kayitlar, sayfa):
+    """sheets/slides listesinde `pages` icinde `sayfa` gecen kaydi dondurur (yoksa None)."""
+    if not isinstance(kayitlar, list):
+        return None
+    for k in kayitlar:
+        if not isinstance(k, dict):
+            continue
+        sayfalar = k.get("pages")
+        if not isinstance(sayfalar, list):
+            continue
+        try:
+            if sayfa in {int(x) for x in sayfalar}:
+                return k
+        except Exception:
+            continue
+    return None
+
+
+def _chunk_sembol(ek: dict, p0, p1):
+    """Kod chunk'i ise (p0==p1 ve symbols.jsonl'de o `no` var) sembol satirini dondurur."""
+    if not ek or p0 != p1:
+        return None
+    row = (ek.get("semboller") or {}).get(p0)
+    if not isinstance(row, dict):
+        return None
+    if not row.get("name") or row.get("line_start") is None or row.get("line_end") is None:
+        return None
+    return row
+
+
+def _dil_bul(kind: str, meta: dict, sembol: dict):
+    """Kod chunk'inin dili: sembol/meta alanlari -> repo yol uzantisi -> tek dilli repo."""
+    d = sembol.get("lang") or meta.get("lang")
+    if d:
+        return d
+    yol = sembol.get("path")
+    if yol:
+        uz = Path(str(yol)).suffix.lower()
+        if uz in _UZANT_DIL:
+            return _UZANT_DIL[uz]
+        if uz:
+            return uz.lstrip(".")
+    if kind == "py":
+        return "py"
+    langs = meta.get("langs")
+    if kind == "repo" and isinstance(langs, dict) and len(langs) == 1:
+        return str(next(iter(langs)))
+    return None
+
+
+def _loc_hesapla(kind: str, p0: int, p1: int, meta: dict, sembol) -> str:
+    """Yer bilgisi: kod sembolu / xlsx sayfa / pptx slayt eslemesi; yoksa s.p0[-p1]."""
+    if sembol is not None and p0 == p1:
+        aralik = f"L{sembol['line_start']}-L{sembol['line_end']}"
+        yol = sembol.get("path")
+        if kind == "repo" or yol:
+            return f"{yol}:{aralik}" if yol else aralik
+        return aralik
+    if p0 == p1:
+        if kind == "xlsx":
+            sh = _sayfa_esle(meta.get("sheets"), p0)
+            if sh and sh.get("name") is not None and sh.get("range"):
+                return f"{sh['name']}!{sh['range']}"
+        elif kind == "pptx":
+            sl = _sayfa_esle(meta.get("slides"), p0)
+            if sl and sl.get("no") is not None:
+                return f"slayt {sl['no']}"
+    return f"s.{p0}" if p0 == p1 else f"s.{p0}-{p1}"
+
+
+def meta_satiri(book: str, p0: int, p1: int, text: str, ek: dict | None = None) -> dict:
+    """Tek meta satiri (v2): book, p0, p1, text (TAM), kind, loc [+ symbol, symbol_type, lang].
+
+    ek: _meta_ek_bilgi(md_dir) ciktisi; None ise kind="book", sembol eslemesi yok.
+    symbol/symbol_type/lang yalniz kod chunk'inda (p0==p1 ve symbols.jsonl'de o no varsa) eklenir.
+    """
+    ek = ek or {}
+    kind = ek.get("kind") or "book"
+    meta = ek.get("meta") or {}
+    sembol = _chunk_sembol(ek, p0, p1)
+    satir = {
+        "book": book, "p0": int(p0), "p1": int(p1), "text": text,
+        "kind": kind, "loc": _loc_hesapla(kind, p0, p1, meta, sembol),
+    }
+    if sembol is not None:
+        satir["symbol"] = sembol.get("name")
+        satir["symbol_type"] = sembol.get("type")
+        satir["lang"] = _dil_bul(kind, meta, sembol)
+    return satir
+
+
+def gome_metni(slug: str, text: str, ek: dict | None = None, p0=None, p1=None) -> str:
+    """Gomme metni: kitap icin "kitap | metin"; kod chunk'inda sembol varsa "kitap | sembol | metin"."""
+    sembol = _chunk_sembol(ek or {}, p0, p1) if p0 is not None else None
+    if sembol is not None and sembol.get("name"):
+        return f"{slug} | {sembol['name']} | {text}"
+    return f"{slug} | {text}"
+
+
+# ------------------------------------------------------------------ tazelik damgasi
+
+def stamp_yolu(idxd: Path, slug: str) -> Path:
+    return Path(idxd) / f"{slug}.stamp.json"
+
+
+def stamp_oku(idxd: Path, slug: str):
+    """<slug>.stamp.json icerigi (dict); yoksa/bozuksa None."""
+    d = _json_oku_yumusak(stamp_yolu(idxd, slug), None)
+    return d if isinstance(d, dict) else None
+
+
+def stamp_olustur(md: Path, chunks: int, built_at: str | None = None) -> dict:
+    """Tazelik damgasi sozlugu: md_sha1, md_mtime, chunks, model, seq, built_at."""
+    md = Path(md)
+    return {
+        "md_sha1": dosya_sha1(md),
+        "md_mtime": float(md.stat().st_mtime),
+        "chunks": int(chunks),
+        "model": MODEL_ADI,
+        "seq": MAX_SEQ,
+        "built_at": built_at or simdi_iso(),
+    }
+
+
+def stamp_yaz(idxd: Path, slug: str, md: Path, chunks: int) -> dict:
+    """<slug>.stamp.json dosyasini atomik yazar ve icerigini dondurur."""
+    s = stamp_olustur(md, chunks)
+    atomik_yaz_metin(stamp_yolu(idxd, slug), json.dumps(s, ensure_ascii=False) + "\n")
+    return s
+
+
+def tazelik_karari(md: Path, npy: Path, met: Path, stamp: dict | None = None) -> str:
+    """Kitap icin "atla" | "yeniden_gom" karari (saf; model gerektirmez).
+
+    - npy veya meta yoksa: "yeniden_gom".
+    - stamp.md_sha1 == md dosya sha1'i: "atla" (metin ayni; mtime degismis olsa bile).
+    - stamp yok/bayatsa eski davranis: md mtime <= npy mtime ve <= meta mtime ise "atla".
+    - aksi halde: "yeniden_gom".
+    stamp verilmezse npy'nin yanindaki <slug>.stamp.json okunur.
+    """
+    md, npy, met = Path(md), Path(npy), Path(met)
+    if not (npy.is_file() and met.is_file()):
+        return "yeniden_gom"
+    md_sha = dosya_sha1(md)
+    if stamp is None:
+        slug = npy.name[:-4] if npy.name.endswith(".npy") else md.parent.name
+        stamp = stamp_oku(npy.parent, slug)
+    if isinstance(stamp, dict) and stamp.get("md_sha1") == md_sha:
+        return "atla"
+    md_m = md.stat().st_mtime
+    if md_m <= npy.stat().st_mtime and md_m <= met.stat().st_mtime:
+        return "atla"
+    return "yeniden_gom"
+
+
+# ------------------------------------------------------- satir dogrulama / _all dedupe
+
+def _meta_satirlari_coz(met_lines):
+    """JSONL satirlarini dict listesine cevirir; bos/bozuk/uyumsuz satir varsa (None, hata)."""
+    out = []
+    for j, ln in enumerate(met_lines, 1):
+        if not ln.strip():
+            return None, f"satir {j}: bos"
+        try:
+            o = json.loads(ln)
+        except Exception as e:
+            return None, f"satir {j}: JSON bozuk ({e})"
+        if not isinstance(o, dict):
+            return None, f"satir {j}: JSON nesnesi degil"
+        if not isinstance(o.get("text"), str):
+            return None, f"satir {j}: 'text' metin degil"
+        out.append(o)
+    return out, None
+
+
+def _all_ekle(all_meta, all_emb, seen, satirlar, E):
+    """Dogrulanmis kitabin satirlarini tam-metin sha1 dedupe ile _all'a ekler.
+
+    seen: simdiye kadar gorulen metin_sha1 kumesi (yerinde guncellenir).
+    E: kitabin vektor dizisi (satirlar ile ayni sirada). (eklenen_satir, None) dondurur.
+    """
+    keep_idx = []
+    for j, o in enumerate(satirlar):
+        h = metin_sha1(o["text"])
+        if h in seen:
+            continue
+        seen.add(h)
+        keep_idx.append(j)
+    all_meta.extend(satirlar[j] for j in keep_idx)
+    if keep_idx:
+        if len(keep_idx) == len(satirlar):
+            all_emb.append(np.asarray(E))
+        else:
+            all_emb.append(np.asarray(E[keep_idx]))
+    return len(keep_idx)
+
+# ------------------------------------------------------------------- indeks kurma
+
+def _eval_raporu(model, qy: Path, E_all, all_meta, kitap_sayisi: int, t0: float, rapor_yolu: Path):
+    """Altin sorulari butun indekse karsi kosar -> retrieval_full.md (mevcut bicim korunur)."""
+    try:
+        with open(qy, encoding="utf-8") as f:
+            qs = yaml.safe_load(f) or []
+        queries = [(q["id"], q["soru"]) for q in qs]
+        _ids = {qid for qid, _ in queries}
+        queries += [(qid, q) for qid, q in [("xtra1", "roll damping nedir ve hangi parametreler etkiler?"),
+                                            ("xtra2", "PID kontroloru ucun aracta neden yeterli olur ya da olmaz?"),
+                                            ("xtra3", "Kalman filtresi UAV navigasyonunda nerede kullanilir?")]
+                    if qid not in _ids]
+        Q = model.encode([q for _, q in queries], batch_size=8, normalize_embeddings=True,
+                         show_progress_bar=False).astype(np.float32)
+        S = Q @ E_all.T
+        lines = ["# Tam Korpus Retrieval Testi (API'siz)", "",
+                 f"Kitap: {kitap_sayisi} | Chunk: {E_all.shape[0]} | Boyut: {E_all.shape[1]} | Sure: {time.time()-t0:.0f} sn", ""]
+        for (qid, q), row in zip(queries, S):
+            top = np.argsort(-row)[:5]
+            lines += [f"## [{qid}] {q}", ""]
+            for rank, idx in enumerate(top, 1):
+                m = all_meta[idx]
+                snip = re.sub(r"\s+", " ", m["text"])[:260]
+                lines.append(f"{rank}. **{m['book']}** s.{m['p0']}-{m['p1']} skor={row[idx]:.3f} — {snip}...")
+            lines.append("")
+        rapor_yolu = Path(rapor_yolu)
+        rapor_yolu.parent.mkdir(parents=True, exist_ok=True)
+        rapor_yolu.write_text("\n".join(lines), encoding="utf-8")
+        print("rapor:", rapor_yolu, flush=True)
+        for (qid, q), row in zip(queries, S):
+            i = int(np.argmax(row))
+            m = all_meta[i]
+            print(f"  [{qid}] {m['book']} s.{m['p0']}-{m['p1']} {row[i]:.3f}", flush=True)
+    except Exception as e:
+        print(f"UYARI: eval raporu uretilemedi: {e}", flush=True)
+
+
+def _indeksle(model, idxd: Path, clean: Path, root: Path | None = None, yenile=(),
+              rapor: bool = True, rapor_yolu: Path | None = None) -> dict:
+    """Vektor indeksini kurar; model disaridan verilir (testlerde sahte encode nesnesi).
+
+    model.encode(texts, batch_size=64, normalize_embeddings=True, show_progress_bar=False)
+    sozlesmesini saglamalidir. Donen ozet:
+      {"kitap_sayisi", "gomulen": [...], "atlanan": [...], "bos_kitaplar": [...], "hatalar": [...],
+       "all_satir": int, "all_boyut": [n, d] | None, "bos": bool (hic gecerli kitap yoksa True)}
+    """
+    idxd, clean = Path(idxd), Path(clean)
+    idxd.mkdir(parents=True, exist_ok=True)
+    yenile = set(yenile or ())
+    t0 = time.time()
+    ozet = {"kitap_sayisi": 0, "gomulen": [], "atlanan": [], "bos_kitaplar": [], "hatalar": [],
+            "all_satir": 0, "all_boyut": None, "bos": False}
+    books = sorted(d for d in clean.iterdir() if d.is_dir()) if clean.is_dir() else []
+    all_meta, all_emb = [], []
+    seen = set()  # tam metin sha1 kumesi (eski 500-kar onek dedupe'u yerine)
+    for bi, d in enumerate(books, 1):
+        md = d / f"{d.name}.md"
+        if not md.exists():
+            continue
+        ozet["kitap_sayisi"] += 1
+        slug = d.name
+        npy, met = idxd / f"{slug}.npy", idxd / f"{slug}.meta.jsonl"
+        karar = "yeniden_gom" if slug in yenile else tazelik_karari(md, npy, met)
+        atlandi = (karar == "atla")
+        stamp_gerek = False
+        if atlandi:
+            try:
+                E = np.load(npy)
+            except Exception as e:
+                msg = f"npy okunamadi: {e} -> kitap _all'a alinmadi"
+                print(f"[{bi}/{len(books)}] HATA: {slug}: {msg}", flush=True)
+                ozet["hatalar"].append({"kitap": slug, "neden": msg})
+                continue
+            stamp_gerek = stamp_oku(idxd, slug) is None
+            print(f"[{bi}/{len(books)}] ATLA (hazir): {slug} ({E.shape[0]})", flush=True)
+        else:
+            chunks = chunk_book(md)
+            if not chunks:
+                print(f"[{bi}/{len(books)}] BOS: {slug}", flush=True)
+                ozet["bos_kitaplar"].append(slug)
+                continue
+            ek = _meta_ek_bilgi(d)
+            texts = [gome_metni(slug, t, ek, a, z) for _, a, z, t in chunks]
+            try:
+                E = model.encode(texts, batch_size=64, normalize_embeddings=True,
+                                 show_progress_bar=False).astype(np.float32)
+            except Exception as e:
+                msg = f"gomme hatasi: {e} -> kitap _all'a alinmadi"
+                print(f"[{bi}/{len(books)}] HATA: {slug}: {msg}", flush=True)
+                ozet["hatalar"].append({"kitap": slug, "neden": msg})
+                continue
+            satirlar_yeni = [meta_satiri(b, a, z, t, ek) for b, a, z, t in chunks]
+            atomik_kaydet_npy(npy, E)
+            atomik_yaz_metin(met, jsonl_metni(satirlar_yeni))
+            try:
+                stamp_yaz(idxd, slug, md, int(E.shape[0]))
+            except Exception as e:
+                print(f"[{bi}/{len(books)}] UYARI: {slug}: stamp yazilamadi ({e})", flush=True)
+            print(f"[{bi}/{len(books)}] {slug}: {E.shape[0]} chunk ({time.time()-t0:.0f} sn)", flush=True)
+
+        # meta satirlarini diskten oku ve dogrula (hizalama kaymaz)
+        try:
+            met_lines = met.read_text(encoding="utf-8").splitlines()
+        except Exception as e:
+            msg = f"meta okunamadi: {e} -> kitap _all'a alinmadi"
+            print(f"[{bi}/{len(books)}] HATA: {slug}: {msg}", flush=True)
+            ozet["hatalar"].append({"kitap": slug, "neden": msg})
+            continue
+        if len(met_lines) != int(E.shape[0]):
+            msg = f"satir uyumsuzlugu: meta {len(met_lines)} != npy {int(E.shape[0])} -> kitap _all'a alinmadi"
+            print(f"[{bi}/{len(books)}] HATA: {slug}: {msg}", flush=True)
+            ozet["hatalar"].append({"kitap": slug, "neden": msg})
+            continue
+        satirlar, hata = _meta_satirlari_coz(met_lines)
+        if hata:
+            msg = f"meta satiri bozuk ({hata}) -> kitap _all'a alinmadi"
+            print(f"[{bi}/{len(books)}] HATA: {slug}: {msg}", flush=True)
+            ozet["hatalar"].append({"kitap": slug, "neden": msg})
+            continue
+        if stamp_gerek:
+            try:
+                stamp_yaz(idxd, slug, md, int(E.shape[0]))
+            except Exception as e:
+                print(f"[{bi}/{len(books)}] UYARI: {slug}: stamp yazilamadi ({e})", flush=True)
+        (ozet["atlanan"] if atlandi else ozet["gomulen"]).append(slug)
+        _all_ekle(all_meta, all_emb, seen, satirlar, E)
+
+    if not all_emb:
+        print("HATA: _all icin gecerli kitap/chunk yok; _all yazilmadi", flush=True)
+        ozet["bos"] = True
+        ozet["all_boyut"] = None
+        return ozet
+    E_all = np.vstack(all_emb).astype(np.float32, copy=False)
+    if E_all.ndim != 2 or E_all.shape[0] == 0:
+        print("HATA: _all bos; _all yazilmadi", flush=True)
+        ozet["bos"] = True
+        return ozet
+    atomik_kaydet_npy(idxd / "_all.npy", E_all)
+    atomik_yaz_metin(idxd / "_all.meta.jsonl", jsonl_metni(all_meta))
+    ozet["all_satir"] = int(E_all.shape[0])
+    ozet["all_boyut"] = [int(x) for x in E_all.shape]
+    print(f"INDEX TAMAM: {E_all.shape} | {time.time()-t0:.0f} sn", flush=True)
+
+    # altin sorular butun indekse karsi (eval/questions.yaml yoksa atlanir)
+    if rapor:
+        qy = (Path(root) / "eval" / "questions.yaml") if root is not None else None
+        if qy is not None and qy.is_file():
+            rp = Path(rapor_yolu) if rapor_yolu else (Path(root) / "outputs" / "testler" / "retrieval_full.md")
+            _eval_raporu(model, qy, E_all, all_meta, len(books), t0, rp)
+    return ozet
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="KOVAN tam korpus vektor indeksi (bge-m3, tam metin meta v2)")
+    ap.add_argument("--yenile", action="append", default=[], metavar="SLUG",
+                    help="belirtilen kitabi stamp'ten bagimsiz yeniden gom (tekrarlanabilir)")
+    args = ap.parse_args(argv)
     IDXD.mkdir(parents=True, exist_ok=True)
     from sentence_transformers import SentenceTransformer
     t0 = time.time()
     model_dir = str(MODELDIR or kp.embedding_model_dir())
     model = SentenceTransformer(model_dir, device=kp.device())
-    model.max_seq_length = 512
-    print(f"model yuklendi {time.time()-t0:.0f} sn (seq=512, cihaz={kp.device()})", flush=True)
+    model.max_seq_length = MAX_SEQ
+    print(f"model yuklendi {time.time()-t0:.0f} sn (seq={MAX_SEQ}, cihaz={kp.device()})", flush=True)
+    ozet = _indeksle(model, IDXD, CLEAN, ROOT, yenile=args.yenile, rapor=True, rapor_yolu=RAPOR)
+    return 1 if ozet.get("bos") else 0
 
-    books = sorted(d for d in CLEAN.iterdir() if d.is_dir())
-    all_meta, all_emb = [], []
-    seen_texts = set()  # birebir ayni metinli kopya chunk'lar _all'da bir kez tutulur
-    for bi, d in enumerate(books, 1):
-        md = d / f"{d.name}.md"
-        if not md.exists():
-            continue
-        npy, met = IDXD / f"{d.name}.npy", IDXD / f"{d.name}.meta.jsonl"
-        if npy.exists() and met.exists():
-            E = np.load(npy)
-            lines = met.read_text(encoding="utf-8").splitlines()
-            print(f"[{bi}/{len(books)}] ATLA (hazir): {d.name} ({E.shape[0]})", flush=True)
-        else:
-            chunks = chunk_book(md)
-            if not chunks:
-                print(f"[{bi}/{len(books)}] BOS: {d.name}", flush=True)
-                continue
-            texts = [f"{d.name} | {t}" for _, _, _, t in chunks]
-            E = model.encode(texts, batch_size=64, normalize_embeddings=True,
-                             show_progress_bar=False).astype(np.float32)
-            np.save(npy, E)
-            with open(met, "w", encoding="utf-8") as w:
-                for b, a, z, t in chunks:
-                    w.write(json.dumps({"book": b, "p0": a, "p1": z, "text": t[:500]},
-                                       ensure_ascii=False) + "\n")
-            print(f"[{bi}/{len(books)}] {d.name}: {E.shape[0]} chunk ({time.time()-t0:.0f} sn)", flush=True)
-        met_lines = met.read_text(encoding="utf-8").splitlines()
-        if len(met_lines) != E.shape[0]:
-            # beklenmedik uyumsuzluk: dokunmadan ekle (satır hizası korunur)
-            all_meta.extend(met_lines)
-            all_emb.append(E)
-            continue
-        keep_idx = []
-        for j, ln in enumerate(met_lines):
-            try:
-                txt = json.loads(ln).get("text", "")
-            except Exception:
-                txt = ln
-            if txt in seen_texts:
-                continue
-            seen_texts.add(txt)
-            keep_idx.append(j)
-        all_meta.extend(met_lines[j] for j in keep_idx)
-        all_emb.append(E[keep_idx] if len(keep_idx) != len(met_lines) else E)
-
-    E_all = np.vstack(all_emb)
-    np.save(IDXD / "_all.npy", E_all)
-    (IDXD / "_all.meta.jsonl").write_text("\n".join(all_meta), encoding="utf-8")
-    print(f"INDEX TAMAM: {E_all.shape} | {time.time()-t0:.0f} sn", flush=True)
-
-    # altin sorular butun indekse karsi
-    qs = yaml.safe_load(open(ROOT / "eval" / "questions.yaml", encoding="utf-8"))
-    queries = [(q["id"], q["soru"]) for q in qs]
-    _ids = {qid for qid, _ in queries}
-    queries += [(qid, q) for qid, q in [("xtra1", "roll damping nedir ve hangi parametreler etkiler?"),
-                                        ("xtra2", "PID kontroloru ucun aracta neden yeterli olur ya da olmaz?"),
-                                        ("xtra3", "Kalman filtresi UAV navigasyonunda nerede kullanilir?")]
-                if qid not in _ids]
-    Q = model.encode([q for _, q in queries], batch_size=8, normalize_embeddings=True,
-                     show_progress_bar=False).astype(np.float32)
-    S = Q @ E_all.T
-    lines = ["# Tam Korpus Retrieval Testi (API'siz)", "",
-             f"Kitap: {len(books)} | Chunk: {E_all.shape[0]} | Boyut: {E_all.shape[1]} | Sure: {time.time()-t0:.0f} sn", ""]
-    for (qid, q), row in zip(queries, S):
-        top = np.argsort(-row)[:5]
-        lines += [f"## [{qid}] {q}", ""]
-        for rank, idx in enumerate(top, 1):
-            m = json.loads(all_meta[idx])
-            snip = re.sub(r"\s+", " ", m["text"])[:260]
-            lines.append(f"{rank}. **{m['book']}** s.{m['p0']}-{m['p1']} skor={row[idx]:.3f} — {snip}...")
-        lines.append("")
-    RAPOR.write_text("\n".join(lines), encoding="utf-8")
-    print("rapor:", RAPOR, flush=True)
-    for (qid, q), row in zip(queries, S):
-        i = int(np.argmax(row))
-        m = json.loads(all_meta[i])
-        print(f"  [{qid}] {m['book']} s.{m['p0']}-{m['p1']} {row[i]:.3f}", flush=True)
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
