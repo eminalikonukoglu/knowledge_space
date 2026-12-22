@@ -2,10 +2,15 @@
 """KOVAN - Ogutucu: kesintisiz toplu isleme orkestratoru (P2).
 
 Tek giris noktasi:
-  inbox -> intake (sha256 dedupe) -> dogrulama -> PDF->MD (marker_runner) +
-  txt/md/docx->MD (metin_donustur) -> vektor -> graf -> norm -> kartlar -> paket -> durum
+  inbox -> intake (on kontroller + sha256 dedupe + repo klasoru) -> dogrulama ->
+  PDF->MD (marker_runner) + metin/ofis/docx->MD (metin_donustur) + .py (kod_donustur) +
+  repo (repo_donustur) -> vektor -> graf -> norm (graf_norm + kanit_sayfa) ->
+  kartlar (build_fact_cards + kart_sayfa) -> paket -> durum
 
-Intake: .pdf, .txt, .md, .docx kabul edilir (diger uzantilar inbox/_desteklenmeyen/).
+Intake: .pdf, .txt, .md, .docx, .xlsx, .xlsm, .pptx, .csv, .tsv, .html, .htm, .epub, .ipynb, .py
+kabul edilir (diger uzantilar inbox/_desteklenmeyen/). `inbox/<klasor>` (adı `_` ile başlamayan)
+repo adayıdır: sources/repos/<slug>/ altına taşınır ve repo_donustur ile işlenir.
+Gizli adlı dosyalar (.env, id_rsa, *.pem ...) icerik okunmadan sources/raw/rejected/gizli/ altına gider.
 
 Kullanim:
   python kovan_grind.py --space <petek-koku> [--inbox <klasor>] [--once | --watch]
@@ -19,11 +24,14 @@ Sadece stdlib + subprocess (torch/numpy import edilmez; agir isler ayri scriptle
 from __future__ import annotations
 
 import argparse
+import ast
 import collections
 import hashlib
+import importlib
 import json
 import os
 import queue
+import re
 import shutil
 import signal
 import socket
@@ -39,7 +47,9 @@ ALL_STAGES = ["intake", "verify", "convert", "vector", "graph", "norm", "cards",
 LOG_MAX_BYTES = 5 * 1024 * 1024
 DEFAULT_TIMEOUT_S = 3 * 3600
 BATCH_SIZE = 5
-SUPPORTED_EXTS = (".pdf", ".txt", ".md", ".docx")
+SUPPORTED_EXTS = (".pdf", ".txt", ".md", ".docx", ".xlsx", ".xlsm", ".pptx", ".csv", ".tsv",
+                  ".html", ".htm", ".epub", ".ipynb", ".py")
+OFIS_EXTS = (".xlsx", ".xlsm", ".pptx", ".csv", ".tsv", ".html", ".htm", ".epub", ".ipynb")
 
 
 # --------------------------------------------------------------------------- #
@@ -129,6 +139,33 @@ def unique_dest(folder: Path, name: str) -> Path:
 def move_file(src: Path, dst: Path) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(src), str(dst))
+
+
+def _load_helper(name: str):
+    """scripts/<name>.py yardimci modulunu lazy yukle (bulunamazsa/bozuksa None; stdlib)."""
+    try:
+        return importlib.import_module(name)
+    except Exception:
+        pass
+    try:
+        here = str(Path(__file__).resolve().parent)
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        return importlib.import_module(name)
+    except Exception:
+        return None
+
+
+def _slugify_fallback(name: str) -> str:
+    """metin_donustur.slugify yoksa ayni kuralin kucuk kopyasi (TR harfler -> ASCII)."""
+    tr = str.maketrans({"ç": "c", "ğ": "g", "ı": "i", "ö": "o", "ş": "s", "ü": "u",
+                        "Ç": "c", "Ğ": "g", "İ": "i", "Ö": "o", "Ş": "s", "Ü": "u"})
+    import unicodedata
+    s = (name or "").strip().lower().translate(tr)
+    s = unicodedata.normalize("NFKD", s)
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    s = re.sub(r"[^a-z0-9]+", "-", s).strip("-")
+    return s or "belge"
 
 
 def count_lines(path: Path) -> int:
@@ -424,6 +461,46 @@ def inbox_files(inbox: Path) -> list:
         return []
 
 
+def inbox_repo_dirs(inbox: Path) -> list:
+    """inbox ust duzey repo adaylari: adi '_' ile baslamayan dizinler (alt klasorler dahil)."""
+    if not inbox.is_dir():
+        return []
+    try:
+        return sorted((p for p in inbox.iterdir() if p.is_dir() and not p.name.startswith("_")),
+                      key=lambda p: p.name.lower())
+    except OSError:
+        return []
+
+
+def inbox_pending_items(inbox: Path) -> list:
+    """status sayimi: bekleyen dosyalar + repo klasorleri (underscore klasorler sayilmaz)."""
+    return list(inbox_files(inbox)) + list(inbox_repo_dirs(inbox))
+
+
+def _repo_hedef_slug(space: Path, ad: str) -> str:
+    """inbox repo klasoru -> sources/repos/<slug> (repo_donustur slug kurali; cakismada -2, -3...)."""
+    kd = _load_helper("kod_donustur")
+    md = _load_helper("metin_donustur")
+    base = ""
+    try:
+        if kd is not None and hasattr(kd, "slugify"):
+            base = kd.slugify(ad)
+        elif md is not None and hasattr(md, "slugify"):
+            base = md.slugify(ad)
+    except Exception:
+        base = ""
+    if not base:
+        base = _slugify_fallback(ad)
+    repos_dir = space / "sources" / "repos"
+    cleaned = space / "cleaned"
+    i = 1
+    while True:
+        cand = base if i == 1 else f"{base}-{i}"
+        if not (repos_dir / cand).exists() and not (cleaned / cand).exists():
+            return cand
+        i += 1
+
+
 def compute_counts(space: Path) -> dict:
     raw = space / "sources" / "raw"
     raw_pdf = 0
@@ -499,7 +576,7 @@ def build_status(ctx: "Ctx", cycle: int, results: dict, current_stage, recent_er
         "cycle": cycle,
         "mode": ctx.mode,
         "stages": results,
-        "inbox_pending": len(inbox_files(ctx.inbox)),
+        "inbox_pending": len(inbox_pending_items(ctx.inbox)),
         "counts": compute_counts(ctx.space),
         "recent_errors": list(recent_errors)[-5:],
         "current_stage": current_stage,
@@ -555,7 +632,7 @@ def _docx_imzasi_gecerli(path: Path) -> tuple:
 
 
 def stage_intake(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
-    """inbox ust duzey dosyalari: .pdf/.txt/.md/.docx -> on kontrol -> sha256 dedupe -> sources/raw."""
+    """inbox ust duzey ogeleri: on kontroller -> sha256 dedupe -> sources/raw; repo klasorleri -> sources/repos."""
     inbox = ctx.inbox
     tag = f"[tur {cycle_no}]"
     log = ctx.log
@@ -563,28 +640,69 @@ def stage_intake(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
         log.write(f"intake: inbox yok, bos gecildi: {inbox}", tag)
         return {"ok": True, "rc": 0, "note": "inbox yok, bos", "error": False}
     files = inbox_files(inbox)
-    if not files:
+    repo_dirs = inbox_repo_dirs(inbox)
+    if not files and not repo_dirs:
         log.write("intake: inbox bos", tag)
         return {"ok": True, "rc": 0, "note": "bos", "error": False}
 
-    raw = ctx.space / "sources" / "raw"
+    space = ctx.space
+    raw = space / "sources" / "raw"
     onkontrol = raw / "rejected" / "on_kontrol"
+    gizli_dir = raw / "rejected" / "gizli"
+    repos_dir = space / "sources" / "repos"
     kopyalar = inbox / "_kopyalar"
     desteklenmeyen = inbox / "_desteklenmeyen"
     raw.mkdir(parents=True, exist_ok=True)
 
-    n = {"alinan": 0, "kopya": 0, "red": 0, "desteklenmeyen": 0, "hata": 0}
-    known_hashes = None  # {sha256: raw_dosya_adi} - ilk desteklenen dosyada tembel kurulur
-    log.write(f"intake: {len(files)} dosya bulundu", tag)
+    # lazy yardimcilar (modul yoksa eski minimal kontroller devrede kalir)
+    giz = _load_helper("gizlilik_tara")
+    mt = _load_helper("metin_donustur")
+    of = _load_helper("ofis_donustur")
+    kd = _load_helper("kod_donustur")
 
-    def reddet(src: Path, neden: str) -> None:
-        dst = unique_dest(onkontrol, src.name)
+    n = {"alinan": 0, "kopya": 0, "red": 0, "desteklenmeyen": 0, "repo": 0, "hata": 0}
+    known_hashes = None  # {sha256: raw_dosya_adi} - ilk desteklenen dosyada tembel kurulur
+    if repo_dirs:
+        log.write(f"intake: {len(files)} dosya + {len(repo_dirs)} repo klasoru bulundu", tag)
+    else:
+        log.write(f"intake: {len(files)} dosya bulundu", tag)
+
+    def reddet(src: Path, neden: str, gizli: bool = False) -> None:
+        hedef = gizli_dir if gizli else onkontrol
+        dst = unique_dest(hedef, src.name)
         move_file(src, dst)
         n["red"] += 1
-        log.write(f"intake: RED {neden}: {src.name} -> rejected/on_kontrol/{dst.name}", tag)
+        if gizli:
+            log.write(f"intake: RED gizli: {src.name} ({neden}) -> rejected/gizli/{dst.name}", tag)
+        else:
+            log.write(f"intake: RED {neden}: {src.name} -> rejected/on_kontrol/{dst.name}", tag)
 
+    # 1) repo klasorleri: inbox/<klasor> -> sources/repos/<slug>/ (alt klasorler dahil tasinir)
+    for kaynak in repo_dirs:
+        try:
+            slug = _repo_hedef_slug(space, kaynak.name)
+            repos_dir.mkdir(parents=True, exist_ok=True)
+            dst = repos_dir / slug
+            shutil.move(str(kaynak), str(dst))
+            n["repo"] += 1
+            log.write(f"intake: repo alindi: {kaynak.name} -> sources/repos/{slug}/", tag)
+        except Exception as e:
+            n["hata"] += 1
+            log.write(f"intake: HATA repo {kaynak.name}: {type(e).__name__}: {e}", tag)
+
+    # 2) dosyalar
     for src in files:
         try:
+            # 2.0 gizli dosya adlari (.env, id_rsa, *.pem ...): icerik okunmadan red
+            if giz is not None and hasattr(giz, "dosya_adi_reddi"):
+                try:
+                    gizli_mi, gizli_neden = giz.dosya_adi_reddi(src)
+                except Exception:
+                    gizli_mi, gizli_neden = False, ""
+                if gizli_mi:
+                    reddet(src, gizli_neden or "gizli dosya adi", gizli=True)
+                    continue
+
             ext = src.suffix.lower()
             if ext not in SUPPORTED_EXTS:
                 dst = unique_dest(desteklenmeyen, src.name)
@@ -602,25 +720,71 @@ def stage_intake(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
                 reddet(src, "bos dosya (0 byte)")
                 continue
 
+            uyarilar = []
+            red_neden = None
             if ext == ".pdf":
                 with open(src, "rb") as f:
                     head = f.read(1024)
                 if b"%PDF-" not in head:
-                    reddet(src, "PDF imzasi yok")
-                    continue
+                    red_neden = "PDF imzasi yok"
             elif ext == ".docx":
-                ok_docx, neden = _docx_imzasi_gecerli(src)
-                if not ok_docx:
-                    reddet(src, f"DOCX gecersiz ({neden})")
-                    continue
-            else:  # .txt / .md: yalniz bosluktan olusan icerik bos sayilir
+                if mt is not None and hasattr(mt, "intake_dogrula"):
+                    kabul, neden = mt.intake_dogrula(src)
+                    if not kabul:
+                        red_neden = f"DOCX gecersiz ({neden})"
+                else:
+                    ok_docx, neden = _docx_imzasi_gecerli(src)
+                    if not ok_docx:
+                        red_neden = f"DOCX gecersiz ({neden})"
+            elif ext in (".txt", ".md"):
+                if mt is not None and hasattr(mt, "intake_dogrula"):
+                    kabul, neden = mt.intake_dogrula(src)
+                    if not kabul:
+                        red_neden = neden
+                else:  # yalniz bosluktan olusan icerik bos sayilir
+                    try:
+                        data = src.read_bytes()
+                    except OSError as e:
+                        raise RuntimeError(f"okunamadi: {e}") from e
+                    if not data.strip():
+                        red_neden = "bos dosya (yalniz bosluk)"
+            elif ext in OFIS_EXTS:
+                if of is not None and hasattr(of, "intake_dogrula"):
+                    kabul, neden = of.intake_dogrula(src)
+                    if not kabul:
+                        red_neden = f"ofis gecersiz ({neden})"
+                if red_neden is None and giz is not None and hasattr(giz, "dosya_denetle"):
+                    try:
+                        denetim = giz.dosya_denetle(src)
+                    except Exception:
+                        denetim = {}
+                    if isinstance(denetim, dict):
+                        if denetim.get("karar") == "red":
+                            red_neden = f"on kontrol: {denetim.get('neden') or 'red'}"
+                        elif denetim.get("uyarilar"):
+                            uyarilar = [str(x) for x in denetim.get("uyarilar") or []]
+            elif ext == ".py":
+                text = ""
                 try:
-                    data = src.read_bytes()
-                except OSError as e:
-                    raise RuntimeError(f"okunamadi: {e}") from e
-                if not data.strip():
-                    reddet(src, "bos dosya (yalniz bosluk)")
-                    continue
+                    if kd is not None and hasattr(kd, "kaynak_oku"):
+                        text, _enc = kd.kaynak_oku(src)
+                    else:
+                        text = src.read_text(encoding="utf-8")
+                except (ValueError, UnicodeDecodeError) as e:
+                    red_neden = f"gecersiz Python ({e})"
+                if red_neden is None:
+                    if not text.strip():
+                        red_neden = "bos dosya (yalniz bosluk)"
+                    else:
+                        try:
+                            ast.parse(text)
+                        except SyntaxError as e:
+                            red_neden = f"gecersiz Python (SyntaxError: satir {e.lineno})"
+            if red_neden:
+                reddet(src, red_neden)
+                continue
+            for u in uyarilar:
+                log.write(f"intake: UYARI {src.name}: {u}", tag)
 
             digest = sha256_file(src)
             if known_hashes is None:
@@ -654,6 +818,8 @@ def stage_intake(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
 
     note = (f"alinan={n['alinan']} kopya={n['kopya']} red={n['red']} "
             f"desteklenmeyen={n['desteklenmeyen']}")
+    if n["repo"]:
+        note += f" repo={n['repo']}"
     if n["hata"]:
         note += f" hata={n['hata']}"
         return {"ok": False, "rc": 1, "note": note, "error": True}
@@ -667,35 +833,59 @@ def _script_stage(script_name: str):
 
 
 stage_verify = _script_stage("korpus_zemin.py")
-stage_norm = _script_stage("graf_norm.py")
 
 
-def stage_convert(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
-    """PDF -> MD (marker_runner.py) ardindan .txt/.md/.docx -> MD (metin_donustur.py <space>).
-
-    Iki alt adim da denenir; biri hata verse bile digeri kosar. Sonuc tek 'convert'
-    kaydinda birlesir: ikisi de basariliysa note='tamam', degilse hatali alt adimlar
-    'pdf: ... | metin: ...' biciminde raporlanir.
-    """
-    tag = f"[tur {cycle_no}]"
-    r_pdf = run_script(ctx.scripts_dir / "marker_runner.py", [], ctx.env, ctx.timeout, ctx.log, tag)
-    r_txt = run_script(ctx.scripts_dir / "metin_donustur.py", [str(ctx.space)], ctx.env,
-                       ctx.timeout, ctx.log, tag)
-    ok = bool(r_pdf.get("ok")) and bool(r_txt.get("ok"))
-    if ok:
+def _alt_adimlari_birlestir(parcalar: list) -> dict:
+    """[(etiket, sonuc)] -> tek asama sonucu: hepsi ok ise 'tamam', degilse 'etiket: not | ...'."""
+    if all(r.get("ok") for _e, r in parcalar):
         return {"ok": True, "rc": 0, "note": "tamam", "error": False}
-    parts = []
-    if not r_pdf.get("ok"):
-        parts.append(f"pdf: {r_pdf.get('note', '')}")
-    if not r_txt.get("ok"):
-        parts.append(f"metin: {r_txt.get('note', '')}")
+    parts = [f"{et}: {r.get('note', '')}" for et, r in parcalar if not r.get("ok")]
     rc = None
-    for r in (r_pdf, r_txt):
+    for _et, r in parcalar:
         if not r.get("ok") and r.get("rc") not in (None, 0):
             rc = r.get("rc")
             break
-    error = bool(r_pdf.get("error")) or bool(r_txt.get("error"))
+    error = any(bool(r.get("error")) for _et, r in parcalar if not r.get("ok"))
     return {"ok": False, "rc": rc, "note": " | ".join(parts) or "hata", "error": error}
+
+
+def stage_norm(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
+    """graf_norm.py ardindan kanit_sayfa.py <space> (varsa). Sonuc tek 'norm' kaydinda birlesir."""
+    tag = f"[tur {cycle_no}]"
+    r_norm = run_script(ctx.scripts_dir / "graf_norm.py", [], ctx.env, ctx.timeout, ctx.log, tag)
+    if not r_norm.get("ok"):
+        return r_norm
+    kanit = ctx.scripts_dir / "kanit_sayfa.py"
+    if not kanit.is_file():
+        return r_norm
+    r_kanit = run_script(kanit, [str(ctx.space)], ctx.env, ctx.timeout, ctx.log, tag)
+    if r_kanit.get("ok"):
+        return {"ok": True, "rc": 0, "note": "tamam", "error": False}
+    return {"ok": False, "rc": r_kanit.get("rc"),
+            "note": f"norm: {r_norm.get('note', 'tamam')} | kanit: {r_kanit.get('note', '')}",
+            "error": bool(r_kanit.get("error"))}
+
+
+def stage_convert(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
+    """PDF (marker_runner) + metin/ofis/docx (metin_donustur) + .py (kod_donustur) + repo (repo_donustur).
+
+    Alt adimlar sirayla denenir; biri hata verse digerleri kosar. kod_donustur.py /
+    repo_donustur.py scripti yoksa atlanir (hata sayilmaz). Sonuc tek 'convert' kaydinda
+    birlesir: hepsi basariliysa note='tamam', degilse hatali alt adimlar
+    'pdf: ... | metin: ... | kod: ... | repo: ...' biciminde raporlanir.
+    """
+    tag = f"[tur {cycle_no}]"
+    parcalar = []
+    r_pdf = run_script(ctx.scripts_dir / "marker_runner.py", [], ctx.env, ctx.timeout, ctx.log, tag)
+    parcalar.append(("pdf", r_pdf))
+    r_txt = run_script(ctx.scripts_dir / "metin_donustur.py", [str(ctx.space)], ctx.env,
+                       ctx.timeout, ctx.log, tag)
+    parcalar.append(("metin", r_txt))
+    for etiket, ad in (("kod", "kod_donustur.py"), ("repo", "repo_donustur.py")):
+        script = ctx.scripts_dir / ad
+        if script.is_file():
+            parcalar.append((etiket, run_script(script, [str(ctx.space)], ctx.env, ctx.timeout, ctx.log, tag)))
+    return _alt_adimlari_birlestir(parcalar)
 
 
 def stage_vector(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
@@ -715,8 +905,25 @@ def stage_graph(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
     return run_script(ctx.scripts_dir / "batch_extract.py", cmd_args, ctx.env, ctx.timeout, ctx.log, f"[tur {cycle_no}]")
 
 
+def cleaned_md_hashes(space: Path) -> dict:
+    """{slug: sha1(cleaned/<slug>/<slug>.md)} — kart tazelik karsilastirmasi icin."""
+    out = {}
+    for slug in cleaned_books(space):
+        p = space / "cleaned" / slug / f"{slug}.md"
+        try:
+            out[slug] = hashlib.sha1(p.read_bytes()).hexdigest()
+        except OSError:
+            pass
+    return out
+
+
 def stage_cards(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
-    """Kartlar TAM yeniden uretilir (~11 dk): yalniz (a) yeni kitap veya (b) cards.npy yoksa."""
+    """Kartlar TAM yeniden uretilir (~11 dk): (a) yeni eser, (b) cleaned md sha1 degisti, (c) cards.npy yok.
+
+    Basari: build_fact_cards.py ardindan kart_sayfa.py <space> (varsa); state["cards"] =
+    {books, hashes, built_at}. Eski state'te `hashes` yoksa geriye uyum: yeni eser yoksa
+    "gerek yok"; ilk kez temel alirken hashes de yazilir.
+    """
     if ctx.args.skip_cards:
         return _skip("--skip-cards")
     space = ctx.space
@@ -726,7 +933,11 @@ def stage_cards(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
     baseline = cards_state.get("books") if isinstance(cards_state, dict) else None
     if not isinstance(baseline, list):
         baseline = None
+    old_hashes = cards_state.get("hashes") if isinstance(cards_state, dict) else None
+    if not isinstance(old_hashes, dict):
+        old_hashes = None
     current = cleaned_books(space)
+    cur_hashes = cleaned_md_hashes(space)
 
     reason = ""
     if not npy.is_file() or npy.stat().st_size == 0:
@@ -748,24 +959,37 @@ def stage_cards(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
         if newest_md > npy.stat().st_mtime + 1.0:
             reason = "kartlar bayat (cleaned md cards.npy'den yeni)"
         else:
-            # mevcut kartlar korunur; bu kitap listesi temel alinir (ilk kosuda 11 dk beklememek icin)
-            state["cards"] = {"books": current, "built_at": iso_now()}
+            # mevcut kartlar korunur; bu kitap listesi + md ozetleri temel alinir
+            state["cards"] = {"books": current, "hashes": cur_hashes, "built_at": iso_now()}
             save_state(space, state)
             return {"ok": True, "rc": None, "note": f"gerek yok (temel alindi: {len(current)} kitap)", "error": False}
     else:
         new_books = sorted(set(current) - set(baseline))
         if new_books:
             reason = "yeni kitap: " + ", ".join(new_books[:3]) + (" ..." if len(new_books) > 3 else "")
+        elif old_hashes is not None:
+            changed = sorted(s for s in current if old_hashes.get(s) != cur_hashes.get(s))
+            if changed:
+                reason = "md degisti: " + ", ".join(changed[:3]) + (" ..." if len(changed) > 3 else "")
 
     if not reason:
-        return {"ok": True, "rc": None, "note": "gerek yok (yeni kitap yok)", "error": False}
+        return {"ok": True, "rc": None, "note": "gerek yok (yeni kitap/md degisikligi yok)", "error": False}
 
-    ctx.log.write(f"cards: calisiyor ({reason})", f"[tur {cycle_no}]")
-    res = run_script(ctx.scripts_dir / "build_fact_cards.py", [], ctx.env, ctx.timeout, ctx.log, f"[tur {cycle_no}]")
-    if res.get("ok"):
-        state["cards"] = {"books": cleaned_books(space), "built_at": iso_now()}
-        save_state(space, state)
-        res["note"] = f"yeniden uretildi ({reason})"
+    tag = f"[tur {cycle_no}]"
+    ctx.log.write(f"cards: calisiyor ({reason})", tag)
+    res = run_script(ctx.scripts_dir / "build_fact_cards.py", [], ctx.env, ctx.timeout, ctx.log, tag)
+    if not res.get("ok"):
+        return res
+    kart = ctx.scripts_dir / "kart_sayfa.py"
+    if kart.is_file():
+        r_kart = run_script(kart, [str(space)], ctx.env, ctx.timeout, ctx.log, tag)
+        if not r_kart.get("ok"):
+            return {"ok": False, "rc": r_kart.get("rc"),
+                    "note": f"kart: {res.get('note', 'tamam')} | kart_sayfa: {r_kart.get('note', '')}",
+                    "error": bool(r_kart.get("error"))}
+    state["cards"] = {"books": cleaned_books(space), "hashes": cleaned_md_hashes(space), "built_at": iso_now()}
+    save_state(space, state)
+    res["note"] = f"yeniden uretildi ({reason})"
     return res
 
 
@@ -925,13 +1149,13 @@ def cmd_status(space: Path, inbox: Path) -> int:
         lines.append("  canli sayimlar: " + " ".join(f"{k}={c.get(k, 0)}" for k in
                                                     ("raw_pdf", "raw_docs", "cleaned_md", "chunks", "entities", "cards")))
 
-    pend = inbox_files(inbox)
+    pend = inbox_pending_items(inbox)
     if inbox.is_dir():
-        lines.append(f"  inbox: {inbox} | bekleyen: {len(pend)}")
+        lines.append(f"  inbox: {inbox} | bekleyen: {len(pend)} (dosya + repo klasoru)")
         for p in pend[:20]:
-            lines.append(f"    - {p.name}")
+            lines.append(f"    - {p.name}{'/' if p.is_dir() else ''}")
         if len(pend) > 20:
-            lines.append(f"    ... (+{len(pend) - 20} dosya)")
+            lines.append(f"    ... (+{len(pend) - 20} oge)")
     else:
         lines.append(f"  inbox: {inbox} | yok (bekleyen: 0)")
 

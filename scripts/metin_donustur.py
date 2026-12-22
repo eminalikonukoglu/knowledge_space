@@ -33,6 +33,7 @@ Kullanim:
 from __future__ import annotations
 
 import argparse
+import codecs
 import csv
 import json
 import re
@@ -45,13 +46,180 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kovan_paths as kp
-import ofis_donustur
+
+try:  # ofis_donustur ayni dizinde; izole kopyada (yalniz metin_donustur.py) yoksa None kalir
+    import ofis_donustur
+except Exception:  # pragma: no cover - izole kopya
+    ofis_donustur = None
 
 DESTEKLENEN = (".txt", ".md", ".docx", ".xlsx", ".xlsm", ".pptx", ".csv", ".tsv",
                ".html", ".htm", ".epub", ".ipynb")
+OFIS_UZANTILARI = (".xlsx", ".xlsm", ".pptx", ".csv", ".tsv", ".html", ".htm", ".epub", ".ipynb")
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _TR_MAP = str.maketrans({"ç": "c", "ğ": "g", "ı": "i", "ö": "o", "ş": "s", "ü": "u",
                          "â": "a", "î": "i", "û": "u"})
+_OLE_IMZA = b"\xd0\xcf\x11\xe0"
+
+
+def _ofis():
+    """ofis_donustur modulunu dondur (yoksa None; txt/md/docx yolu modulsuz da calisir)."""
+    global ofis_donustur
+    if ofis_donustur is None:
+        try:
+            import ofis_donustur as _o
+            ofis_donustur = _o
+        except Exception:
+            return None
+    return ofis_donustur
+
+
+def _metin_coz_yerel(data: bytes):
+    """ofis_donustur.metin_coz yoksa esdeger kodlama cozucu -> (metin, kodlama).
+
+    UTF-8 BOM -> UTF-16 BOM -> NUL reddi -> UTF-8 -> cp1254 -> charset-normalizer -> replace.
+    """
+    if data.startswith(codecs.BOM_UTF8):
+        try:
+            return data.decode("utf-8-sig"), "utf-8"
+        except UnicodeDecodeError as e:
+            raise ValueError(f"gecersiz utf-8 (BOM): {e}") from e
+    if data.startswith(codecs.BOM_UTF16_LE) or data.startswith(codecs.BOM_UTF16_BE):
+        try:
+            return data.decode("utf-16"), "utf-16"
+        except UnicodeDecodeError as e:
+            raise ValueError(f"gecersiz utf-16: {e}") from e
+    if b"\x00" in data:
+        raise ValueError("ikili icerik (NUL bayti)")
+    try:
+        return data.decode("utf-8"), "utf-8"
+    except UnicodeDecodeError:
+        pass
+    try:
+        cp = data.decode("cp1254")
+    except UnicodeDecodeError:
+        cp = None
+    tr_bayt = any(b in data for b in (0xD0, 0xDD, 0xDE, 0xF0, 0xFD, 0xFE))
+    best = None
+    try:
+        from charset_normalizer import from_bytes
+        best = from_bytes(data).best()
+    except Exception:
+        best = None
+    if cp is not None:
+        if tr_bayt or best is None:
+            return cp, "cp1254"
+        enc = (best.encoding or "").lower().replace("_", "-")
+        m = re.match(r"^cp(\d+)$", enc)
+        tek_bayt = enc.startswith(("iso8859", "latin", "windows-", "mac-", "koi8", "ibm")) or (
+            bool(m) and int(m.group(1)) not in (932, 936, 949, 950, 1361))
+        if tek_bayt:
+            return cp, "cp1254"
+        try:
+            cozum = str(best)
+            if cozum:
+                return cozum, enc or "bilinmiyor"
+        except Exception:
+            pass
+        return cp, "cp1254"
+    if best is not None:
+        try:
+            cozum = str(best)
+            if cozum:
+                return cozum, (best.encoding or "bilinmiyor").lower().replace("_", "-")
+        except Exception:
+            pass
+    return data.decode("utf-8", errors="replace"), "utf-8-replace"
+
+
+def _metin_coz(data: bytes):
+    """ofis_donustur.metin_coz varsa onu, yoksa yerel esdegeri kullanir."""
+    mod = _ofis()
+    if mod is not None and hasattr(mod, "metin_coz"):
+        return mod.metin_coz(data)
+    return _metin_coz_yerel(data)
+
+
+def _redakte_uygula(metin: str):
+    """gizlilik_tara.redakte (varsa) -> (metin, bulgu_sayisi); ofis modulu olmadan da calisir."""
+    mod = _ofis()
+    if mod is not None and hasattr(mod, "redakte_uygula"):
+        return mod.redakte_uygula(metin)
+    try:
+        import gizlilik_tara
+        fn = getattr(gizlilik_tara, "redakte", None)
+        if callable(fn):
+            r = fn(metin)
+            if isinstance(r, dict):
+                yeni = r.get("metin")
+                if not isinstance(yeni, str):
+                    yeni = metin
+                try:
+                    return yeni, int(r.get("toplam") or 0)
+                except (TypeError, ValueError):
+                    return yeni, 0
+    except Exception:
+        pass
+    return metin, 0
+
+
+def _gizlilik_denetle_yerel(path: Path):
+    """ofis_donustur yoksa gizlilik_tara.dosya_denetle red kararini oku."""
+    try:
+        import gizlilik_tara
+        fn = getattr(gizlilik_tara, "dosya_denetle", None)
+        if callable(fn):
+            r = fn(Path(path))
+            if isinstance(r, dict) and r.get("karar") == "red":
+                return str(r.get("neden") or "gizlilik_tara red")
+    except Exception:
+        pass
+    return None
+
+
+def _zip_denetle_yerel(path: Path, beklenen: str):
+    """ofis_donustur yoksa docx icin temel zip on kontrolu -> (kabul, neden)."""
+    try:
+        with open(path, "rb") as f:
+            bas = f.read(8)
+    except OSError as e:
+        return False, f"okunamadi: {e}"
+    if bas.startswith(_OLE_IMZA):
+        return False, "sifreli/eski OLE (desteklenmiyor)"
+    if not bas.startswith(b"PK"):
+        return False, "gecersiz zip imzasi (PK yok)"
+    try:
+        z = zipfile.ZipFile(path)
+    except zipfile.BadZipFile as e:
+        return False, f"bozuk zip: {e}"
+    except OSError as e:
+        return False, f"okunamadi: {e}"
+    try:
+        uyeler = z.infolist()
+        if len(uyeler) > 20000:
+            return False, f"zip bomb: cok fazla uye ({len(uyeler)} > 20000)"
+        acik = sum(max(0, u.file_size) for u in uyeler)
+        sikis = sum(max(0, u.compress_size) for u in uyeler)
+        if acik > 200 * 1024 * 1024:
+            return False, "zip bomb: acilmis boyut > 200 MB"
+        if sikis > 0 and acik / sikis > 100:
+            return False, f"zip bomb: sikistirma orani {acik / sikis:.0f}x > 100x"
+        adlar = {u.filename for u in uyeler}
+        if any(a.lower().endswith("vbaproject.bin") for a in adlar):
+            return False, "makro (vbaProject.bin) iceriyor"
+        if beklenen not in adlar:
+            return False, f"beklenen ic dosya yok: {beklenen}"
+        try:
+            xml = z.read(beklenen)
+            try:
+                from defusedxml.ElementTree import fromstring as _fs
+            except ImportError:
+                _fs = ET.fromstring
+            _fs(xml)
+        except Exception as e:
+            return False, f"bozuk XML ({beklenen}): {type(e).__name__}"
+        return True, "ok"
+    finally:
+        z.close()
 
 
 # --------------------------------------------------------------------------- #
@@ -71,7 +239,7 @@ def oku_metin(path: Path) -> str:
 
     NUL iceren ikili icerik ve bos/yalniz bosluk icerik ValueError yukseltir.
     """
-    metin, _kodlama = ofis_donustur.metin_coz(Path(path).read_bytes())
+    metin, _kodlama = _metin_coz(Path(path).read_bytes())
     if not metin.strip():
         raise ValueError("bos/yalniz bosluk metin")
     return metin
@@ -81,12 +249,16 @@ def intake_dogrula(path: Path) -> tuple:
     """Tur imzasi / bozukluk on kontrolu (txt, md, docx; ofis uzantilari devredilir).
 
     Doner: (kabul: bool, neden: str). Ikili (NUL), bos/bosluk, bozuk zip/XML,
-    sifreli OLE, makro ve zip-bomb reddedilir.
+    sifreli OLE, makro ve zip-bomb reddedilir. ofis_donustur yoksa ofis uzantilari
+    (False, "ofis_donustur modülü yok") doner; txt/md/docx yolu calismaya devam eder.
     """
     path = Path(path)
     ext = path.suffix.lower()
-    if ext in ofis_donustur.DESTEKLENEN:
-        return ofis_donustur.intake_dogrula(path)
+    mod = _ofis()
+    if ext in OFIS_UZANTILARI:
+        if mod is None:
+            return False, "ofis_donustur modülü yok"
+        return mod.intake_dogrula(path)
     try:
         if not path.is_file():
             return False, "dosya yok"
@@ -96,17 +268,22 @@ def intake_dogrula(path: Path) -> tuple:
     if boyut == 0:
         return False, "bos dosya (0 byte)"
     if ext == ".docx":
-        kabul, neden = ofis_donustur.zip_denetle(path, "word/document.xml")
+        if mod is not None and hasattr(mod, "zip_denetle"):
+            kabul, neden = mod.zip_denetle(path, "word/document.xml")
+        else:
+            kabul, neden = _zip_denetle_yerel(path, "word/document.xml")
         if not kabul:
             return False, neden
-        gizli = ofis_donustur._gizlilik_denetle(path)
+        gizli = (mod._gizlilik_denetle(path)
+                 if (mod is not None and hasattr(mod, "_gizlilik_denetle"))
+                 else _gizlilik_denetle_yerel(path))
         if gizli:
             return False, gizli
         return True, "ok"
     if ext not in (".txt", ".md"):
         return False, f"desteklenmeyen uzanti: {ext or '(yok)'}"
     try:
-        metin, _kodlama = ofis_donustur.metin_coz(path.read_bytes())
+        metin, _kodlama = _metin_coz(path.read_bytes())
     except ValueError as e:
         return False, str(e)
     if not metin.strip():
@@ -315,19 +492,22 @@ def isle(space: Path, redo: bool = False, sessiz: bool = False) -> dict:
                     kaydet(src.name, slug, "atlandi")
                     say(f"[{idx}/{len(kaynaklar)}] ATLA (guncel): {src.name}")
                     continue
-                if ext in ofis_donustur.DESTEKLENEN:
+                mod = _ofis()
+                if ext in OFIS_UZANTILARI:
                     # ofis uzantilari: donustur_eser + md/_meta.json + tables/slides indeksi
-                    res = ofis_donustur.eser_yaz(space, src, slug)
+                    if mod is None:
+                        raise ValueError("ofis_donustur modülü yok")
+                    res = mod.eser_yaz(space, src, slug)
                     n["islenen"] += 1
-                    ofis_donustur.log_kaydet(space, src.name, slug, res["kind"], "ok",
-                                             f"{res['sayfa']} sayfa")
+                    mod.log_kaydet(space, src.name, slug, res["kind"], "ok",
+                                   f"{res['sayfa']} sayfa")
                     kaydet(src.name, slug, "ok", f"{res['kind']}, {res['sayfa']} sayfa")
                     say(f"[{idx}/{len(kaynaklar)}] OK: {src.name} -> cleaned/{slug}/{slug}.md "
                         f"({res['kind']}, {res['sayfa']} sayfa)")
                     continue
                 if ext == ".docx":
-                    if ofis_donustur.zengin_var():
-                        metin = ofis_donustur.docx_zengin(src)
+                    if mod is not None and mod.zengin_var():
+                        metin = mod.docx_zengin(src)
                     else:
                         metin = docx_metin(src)
                     kind = "docx"
@@ -336,7 +516,7 @@ def isle(space: Path, redo: bool = False, sessiz: bool = False) -> dict:
                     kind = "book"
                 sayfalar = sayfala(metin)
                 icerik = md_kur(slug, sayfalar)
-                icerik, redakte = ofis_donustur.redakte_uygula(icerik)
+                icerik, redakte = _redakte_uygula(icerik)
                 md.parent.mkdir(parents=True, exist_ok=True)
                 md.write_text(icerik, encoding="utf-8", newline="\n")
                 meta = {"kind": kind, "redacted": int(redakte), "ext": ext}
@@ -349,11 +529,12 @@ def isle(space: Path, redo: bool = False, sessiz: bool = False) -> dict:
                     f"({len(sayfalar)} sayfa)")
             except Exception as e:  # bozuk dosya kosuyu oldurmez
                 n["hatali"] += 1
-                if ext in ofis_donustur.DESTEKLENEN:
+                if ext in OFIS_UZANTILARI:
                     try:
-                        ofis_donustur.log_kaydet(space, src.name, slug,
-                                                 ofis_donustur.kind_algila(src), "hata",
-                                                 f"{type(e).__name__}: {e}")
+                        mod = _ofis()
+                        if mod is not None:
+                            mod.log_kaydet(space, src.name, slug, mod.kind_algila(src), "hata",
+                                           f"{type(e).__name__}: {e}")
                     except Exception:
                         pass
                 kaydet(src.name, slug, "hata", f"{type(e).__name__}: {e}")

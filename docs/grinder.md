@@ -89,14 +89,14 @@ python scripts/kovan_grind.py --space <space> --watch --poll 1 --max-cycles 2
 
 | # | Aşama | Ne koşar | Atlama |
 |---|---|---|---|
-| 1 | `intake` | Öğütücünün kendisi (süreç içi): inbox üst düzey dosyaları | inbox yoksa/boşsa "boş" |
+| 1 | `intake` | Öğütücünün kendisi (süreç içi): inbox üst düzey dosyaları + repo klasörleri → on kontroller + sha256 dedupe | inbox yoksa/boşsa "boş" |
 | 2 | `verify` | `python scripts/korpus_zemin.py` (açılabilirlik → `rejected/drm/`) | — |
-| 3 | `convert` | `python scripts/marker_runner.py` (PDF→MD, resume'lı) + `python scripts/metin_donustur.py <space>` (`.txt/.md/.docx`→MD, resume'lı; kaynak yoksa hızlı no-op) | — |
-| 4 | `vector` | `python scripts/build_vector_index.py` (kitap-başına resume) | `--skip-vector`; vector hata verirse `graph` atlanır |
-| 5 | `graph` | `python scripts/batch_extract.py --batch-size 5 --workers <workers>` | `--skip-graph`; vector denenip başarısız olduysa `atlandi: vector basarisiz` |
-| 6 | `norm` | `python scripts/graf_norm.py` | her zaman koşar |
-| 7 | `cards` | `python scripts/build_fact_cards.py` (TAM üretim ~11 dk) | `--skip-cards`; kapı: yalnız yeni kitap varsa veya `cards.npy` yoksa |
-| 8 | `pack` | `python scripts/space_pack.py <space>` | script yoksa sessizce atlanır (`space_pack.py yok, atlandi`) |
+| 3 | `convert` | `marker_runner.py` (PDF→MD) → `metin_donustur.py <space>` (txt/md/docx/ofis→MD) → `kod_donustur.py <space>` (`.py`→MD; script yoksa atlanır) → `repo_donustur.py <space>` (`sources/repos/*`→MD; script yoksa atlanır); biri hata verse diğerleri koşar | — |
+| 4 | `vector` | `python scripts/build_vector_index.py` (kitap-başına resume, tam metin meta v2 + tazelik damgası) | `--skip-vector`; vector hata verirse `graph` atlanır |
+| 5 | `graph` | `python scripts/batch_extract.py --batch-size 5 --workers <workers>` (LLM grafı yalnız `kind=="book"` chunk'larına) | `--skip-graph`; vector denenip başarısız olduysa `atlandi: vector basarisiz` |
+| 6 | `norm` | `python scripts/graf_norm.py` → `python scripts/kanit_sayfa.py <space>` (varsa; edge_pages.tsv) | her zaman koşar |
+| 7 | `cards` | `python scripts/build_fact_cards.py` → `python scripts/kart_sayfa.py <space>` (varsa; TAM üretim ~11 dk) | `--skip-cards`; kapı: yeni eser **veya** cleaned md sha1 değişti **veya** `cards.npy` yok |
+| 8 | `pack` | `python scripts/space_pack.py <space>` (manifest v2) | script yoksa sessizce atlanır (`space_pack.py yok, atlandi`) |
 | 9 | `status` | `grind_status.json` atomik yazımı (tmp + `os.replace`) | — |
 
 Her aşama kendi sürecinde koşar; alt sürecin stdout+stderr'i **satır satır** `grind.log`'a
@@ -106,18 +106,25 @@ Her aşama kendi sürecinde koşar; alt sürecin stdout+stderr'i **satır satır
 
 ### 3.1 Intake kuralları
 
-Desteklenen formatlar: **`.pdf`, `.txt`, `.md`, `.docx`** (küçük/büyük harf fark etmez).
-Yalnız **üst düzey dosyalar** taranır (alt klasörlere girilmez; `_kopyalar`,
-`_desteklenmeyen` gibi klasörler bu yüzden kendi kendini taramaz). Dosya adına göre sıralı işlenir:
+Desteklenen formatlar (U5b, 6. tur): **`.pdf`, `.txt`, `.md`, `.docx`, `.xlsx`, `.xlsm`, `.pptx`,
+`.csv`, `.tsv`, `.html`, `.htm`, `.epub`, `.ipynb`, `.py`** (küçük/büyük harf fark etmez; bkz.
+`SUPPORTED_EXTS`). Yalnız **üst düzey dosyalar** taranır (alt klasörlere girilmez; `_kopyalar`,
+`_desteklenmeyen` gibi `_` ile başlayan klasörler kendi kendini taramaz). **Adı `_` ile başlamayan
+üst düzey klasörler repo adayıdır** (`inbox/<klasör>` → `sources/repos/<slug>/`; slug
+`kod_donustur.slugify` kuralıyla, `sources/repos` veya `cleaned` altında çakışma varsa `-2`, `-3`…).
+Dosya adına göre sıralı işlenir; ön kontrol sırası: gizli ad → uzantı → 0 byte → tür kontrolü.
 
 | Girdi | Sonuç |
 |---|---|
-| `.pdf` / `.txt` / `.md` / `.docx` ve geçerli | sha256 hesaplanır; `sources/raw/` kökündeki **tüm dosyalarla** (yalnız PDF değil) aynı hash varsa **kopya**: `inbox/_kopyalar/<ad>`'a taşınır, loglanır, atlanır. Aynı ada sahip **farklı** içerik varsa ad `ad_2.<uzantı>`, `ad_3.<uzantı>` ... yapılır. Yeni dosya `sources/raw/`'a **taşınır** (`shutil.move`). Aynı turda gelen iki özdeş dosyadan ilki alınır, ikincisi kopya sayılır. |
-| Herhangi bir desteklenen dosya, 0 byte | `sources/raw/rejected/on_kontrol/<ad>`'a taşınır + log ("RED bos dosya (0 byte)"). |
-| `.txt` / `.md` ama içerik yalnız boşluk (satır sonu, sekme, boşluk) | `sources/raw/rejected/on_kontrol/<ad>`'a taşınır + log ("RED bos dosya (yalniz bosluk)"). |
-| `.pdf` ama ilk 1024 byte içinde `%PDF-` yok | `sources/raw/rejected/on_kontrol/<ad>`'a taşınır + log ("RED PDF imzasi yok"). |
-| `.docx` ama zip imzası (`PK`) yok, zip bozuk ya da içinde `word/document.xml` yok | `sources/raw/rejected/on_kontrol/<ad>`'a taşınır + log ("RED DOCX gecersiz (..."). |
-| Diğer her uzantı (ör. `.png`, `.xyz`, `.part`, `.crdownload`) | `inbox/_desteklenmeyen/<ad>`'a taşınır + log ("desteklenmeyen format"). |
+| Gizli adlı dosya (`.env`, `.env.*`, `id_rsa`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.kdbx`, `credentials*.json`, `service_account*.json`) | İçerik **okunmadan** `sources/raw/rejected/gizli/<ad>`'a taşınır; log `intake: RED gizli: <ad> (<neden>)`; `red` sayacına eklenir (`gizlilik_tara.dosya_adi_reddi`). |
+| Desteklenen geçerli dosya | Ön kontrollerden geçerse sha256 hesaplanır; `sources/raw/` kökündeki **tüm dosyalarla** aynı hash varsa **kopya**: `inbox/_kopyalar/<ad>`'a taşınır. Aynı ada sahip **farklı** içerik `ad_2.<uzantı>`… olur. Yeni dosya `sources/raw/`'a **taşınır**. |
+| Herhangi bir desteklenen dosya, 0 byte | `sources/raw/rejected/on_kontrol/<ad>` + log ("RED bos dosya (0 byte)"). |
+| `.pdf` ama ilk 1024 byte içinde `%PDF-` yok | `on_kontrol/<ad>` + log ("RED PDF imzasi yok"). |
+| `.txt` / `.md` / `.docx` (metin_donustur.intake_dogrula) | İkili (NUL), boş/boşluk-only, çözülemeyen kodlama, bozuk zip/XML, `word/document.xml` eksik, şifreli OLE, makro, zip-bomb → `on_kontrol/` + log ("RED …"; docx'te "DOCX gecersiz (...)"). |
+| Ofis/format (`.xlsx .xlsm .pptx .csv .tsv .html .htm .epub .ipynb`) | Önce `ofis_donustur.intake_dogrula` (tür imzası/bozuk/şifreli OLE/makro/zip-bomb), sonra `gizlilik_tara.dosya_denetle`: `karar=="red"` → `on_kontrol/` + neden; `uyarilar` (`harici-formül:…`, `html-script`) → log'a `intake: UYARI …` yazılır, dosya **kabul edilir**. |
+| `.py` | `kod_donustur.kaynak_oku` (NUL/çözülemeyen kodlama → red) + `ast.parse` (SyntaxError → `on_kontrol/`, log "gecersiz Python (SyntaxError: satir N)"); boş/boşluk-only → red. |
+| Repo klasörü (`inbox/<klasör>`, `_` ile başlamaz) | `sources/repos/<slug>/`'e `shutil.move`; log "repo alindi: <ad> -> sources/repos/<slug>/"; `note`'a yalnız repo varsa ` repo=N` eklenir. İçindeki `.env`/gizli dosyalar `repo_donustur` tarafından atlanır. |
+| Diğer her uzantı (ör. `.png`, `.xyz`, `.part`, `.crdownload`) | `inbox/_desteklenmeyen/<ad>` + log ("desteklenmeyen format"). |
 
 Notlar:
 - Mevcut `sources/raw/` hash haritası yalnız inbox'ta işlenecek desteklenen dosya varken (tembel) kurulur;
@@ -154,20 +161,31 @@ Kurallar:
   yazılır; diğer dosyalar işlenmeye devam eder, script 0 ile çıkar.
 - **Rapor:** `METIN DONUSTUR: islenen=N atlanan=N hatali=N` özet satırı; ayrıntılar `outputs/logs/metin_donustur.csv`
   (`file,slug,status,note,at`).
-- `convert` aşaması iki alt adımı da dener; biri hata verse bile diğeri koşar. Sonuç tek `convert` kaydında birleşir:
-  ikisi de başarılıysa `note="tamam"`, değilse `note="pdf: ... | metin: ..."` ve `rc` başarısız ilk alt adımın rc'si.
+- `convert` aşaması dört alt adımı da sırayla dener (`marker_runner`, `metin_donustur.py <space>`,
+  `kod_donustur.py <space>`, `repo_donustur.py <space>`); biri hata verse bile diğerleri koşar.
+  `kod_donustur.py`/`repo_donustur.py` scripti yoksa atlanır (hata sayılmaz). Sonuç tek `convert` kaydında
+  birleşir: hepsi başarılıysa `note="tamam"`, değilse `note="pdf: ... | metin: ... | kod: ... | repo: ..."`
+  ve `rc` başarısız ilk alt adımın rc'si. `metin_donustur.py` artık ofis uzantılarını da işler
+  (`ofis_donustur`), `.py` `kod_donustur.py`'de, repo klasörleri `repo_donustur.py`'de dönüşür.
+- `norm` aşaması: `graf_norm.py` başarılıysa ve `kanit_sayfa.py` varsa `python kanit_sayfa.py <space>`
+  koşar; ikisi de başarılıysa `note="tamam"`, `kanit_sayfa` hata verirse `note="norm: … | kanit: …"`.
+- **LLM graf tür kısıtı:** `batch_extract.py` LLM graf çıkarımını yalnız `kind=="book"` chunk'larına uygular;
+  ofis/kod/repo chunk'ları vektör ve arama katmanında kalır, graf/kart üretmez.
 
 ### 3.3 Kart (cards) kapısı
 
-`build_fact_cards.py` tüm kartları ve `cards.npy`'yi baştan ürettiği için (~11 dk) her turda koşmaz:
+`build_fact_cards.py` tüm kartları ve `cards.npy`'yi baştan ürettiği için (~11 dk) her turda koşmaz.
+Başarı: `build_fact_cards.py` ardından `kart_sayfa.py <space>` (varsa) koşar; `state["cards"]` artık
+`{"books": [...], "hashes": {slug: sha1(cleaned md)}, "built_at": ISO}` olarak yazılır.
 
 1. `index/fact_cards/cards.npy` yok (veya 0 byte) ya da `cards.jsonl` yok → **koşar** (`cards.npy yok`).
 2. `grind_state.json` içinde kart temeli (`cards.books`) yok ama `cards.npy` var → **koşmaz**;
-   mevcut kartlar korunur ve o anki `cleaned/` kitap listesi temel alınır (`temel alindi: N kitap`).
-   (Mevcut bir space ilk kez öğütücüye verildiğinde boşuna 11 dk harcanmaz.)
-3. Temel var: `cleaned/` altındaki güncel kitap kümesi (`cleaned/<ad>/<ad>.md`) temelde olmayan
-   yeni kitap içeriyorsa → **koşar** (`yeni kitap: ...`); yoksa **koşmaz** (`gerek yok (yeni kitap yok)`).
-4. Başarılı üretimden sonra temel güncellenir. Üretim başarısızsa temel korunur → sonraki turda yeniden denenir.
+   cleaned md'ler `cards.npy`'den yeniyse (mtime > +1 sn) bayat sayıp koşar, değilse mevcut kartlar
+   korunur ve o anki kitap listesi + md sha1'leri temel alınır (`temel alindi: N kitap`).
+3. Temel var: yeni eser varsa → **koşar** (`yeni kitap: ...`). Yeni eser yoksa ve `hashes` alanı varsa
+   cleaned md sha1'i değişen eser varsa → **koşar** (`md degisti: ...`; yeniden dönüştürülen kitap).
+   `hashes` yoksa (eski state) mevcut davranış: yeni eser yoksa **koşmaz** (`gerek yok`).
+4. Başarılı üretimden sonra temel + hashes güncellenir. Üretim veya `kart_sayfa` başarısızsa temel korunur.
 5. `--skip-cards` verilirse temel güncellenmez; bir sonraki (skip'siz) koşuda yeni kitaplar yine yakalanır.
 
 ---
@@ -306,18 +324,23 @@ python -m unittest tests.test_grinder tests.test_metin -v
 
 ## 8. Bilinen sınırlar / notlar
 
-- **Çoklu format kapsamı:** `.pdf` + `.txt` + `.md` + `.docx`. Eski `.doc`, `.odt`, `.epub`,
-  `.xlsx` gibi biçimler desteklenmez → `inbox/_desteklenmeyen/`.
-- **DOCX sınırları:** yalnız `word/document.xml` gövdesi okunur (paragraflar + tablolar + Heading
-  stilleri). Üstbilgi/altbilgi, dipnot, resim/OCR, yorum ve izlenen değişiklikler çıkarılmaz;
-  Word'ün sayfa sonu işaretlerinden sayfa bölünmesi yapılmaz → docx tek sayfa (`<!-- s.1 -->`)
-  olarak işaretlenir. Txt/md'de sayfa yalnız `\f` (form-feed) ile bölünür; sayfa işareti olmayan
-  uzun metinler vektör indeksinde tek sayfa (s.1) olarak chunk'lanır.
-- **`space_pack.py` (değiştirilmedi):** paket/gezgin `has_raw_pdf` alanını yalnız
-  `sources/raw/<slug>.pdf` varlığına bakarak doldurur; bu yüzden yalnız `.txt/.md/.docx`
-  kaynağı olan kitaplarda `has_raw_pdf=false` görünür (kitap yine cleaned/vektör/graf/kart
-  katmanlarında yer alır). Raporlama/istatistik amaçlı bu alan P4 kapsamında `space_pack.py`'de
-  düzeltilebilir.
+- **Çoklu format kapsamı (6. tur):** `.pdf`, `.txt`, `.md`, `.docx`, `.xlsx`, `.xlsm`, `.pptx`,
+  `.csv`, `.tsv`, `.html`, `.htm`, `.epub`, `.ipynb`, `.py` + `inbox/<klasör>` repo adayı desteklenir.
+  Eski `.doc`, `.odt` gibi biçimler desteklenmez → `inbox/_desteklenmeyen/`. (`.py` dışındaki kod
+  dilleri repoda düz metin sayfasıdır; sembol çıkarma yalnız Python `ast` iledir.)
+- **DOCX/format sınırları:** `metin_donustur` docx için `mammoth`/`python-docx` varsa zengin metin,
+  yoksa `word/document.xml`; ofis biçimleri `ofis_donustur` (A yolu stdlib, B yolu openpyxl/python-pptx).
+  Sayfa/blok işaretleri tekil artan `<!-- s.N -->`'dir (xlsx sayfa/parça, pptx slayt, py/repo sembol);
+  `space_pack` türü `cleaned/<slug>/_meta.json`'dan okur.
+- **`space_pack.py` v2:** `has_raw` `sources/raw/<slug>.*` veya `sources/repos/<slug>/` varlığına bakar;
+  `has_raw_pdf` yalnız `sources/raw/<slug>.pdf` (normalize ad eşleşmesi dahil). Yalnız `.txt/.md/.docx`
+  kaynağı olan kitaplarda `has_raw_pdf=false`, `has_raw=true` görünür.
+- **Kart/graf dışlaması:** LLM grafı ve fact-card yalnız `kind=="book"` eserlerden üretilir; ofis/kod/repo
+  dönüşümlerinden sonra kart kapısı yeni eser/md sha1 değişimiyle tetiklenir ama bu eserler graf/kart
+  katmanına girmez (mevcut kartlar korunur).
+- **Intake gizli adlar:** `.env` benzeri dosyalar `sources/raw/rejected/gizli/`'ye taşınır; repo klasörü
+  içindeki `.env`/gizli dosyalar `repo_donustur` kopyasında atlanır (kaynak `sources/repos`'ta zaten
+  yerindeyse dosya diskte kalabilir, indeks/cleaned'a girmez).
 - `korpus_zemin.py` (verify) ve `marker_runner.py` yalnız `sources/raw/*.pdf` dosyalarını işler;
   `.txt/.md/.docx` dosyalarına dokunmaz (onların doğrulaması intake'te, dönüşümü
   `metin_donustur.py`'dedir).

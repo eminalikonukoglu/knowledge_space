@@ -72,8 +72,14 @@ python space_pack.py D:\kovan\spaces\aero-control --max-entities 5000
 - UTF-8 yazar; `generated_at` dışında **deterministiktir** ve tekrar koşulabilir (idempotent): 2 ardışık koşuda 6 dosyanın
   hash'leri (zaman damgası normalize edilince) birebir aynı çıktı.
 - Eksik dosyalara toleranslıdır: meta yoksa kitaplar cleaned'dan, graf yoksa ilgili bölümler boş sayılır; `index/` yoksa oluşturur.
+- **Manifest v2 (6. tur, U5a):** `format_version="kovan-space/2"`; v1 alanları korunur + `counts.{symbols,tables,slides,repos,code_files,code_lines}`,
+  `kinds` (kitap/ofis/kod/repo dağılımı), `layers` (`metin, vector, graph, cards` + `symbols/tables/slides/repo_map` `{path,exists,size,count}` + `package`; v1 `cleaned/sources/pack` de durur),
+  `books[].{kind, has_raw, has_raw_pdf, symbols, sheets, slides}`. Tür `cleaned/<slug>/_meta.json`'dan; yok/bozuksa `book` sayılır + notta uyarı.
+  Ham ama henüz dönüştürülmemiş PDF'ler kitap sayılmaz; `sources/raw` notunda "convert bekliyor" listelenir.
+  `index/space_map.json`: `kinds`, `komutlar`/`komut_kullanim`, 9 katman (her birinde `command`), `top_symbol_files`, `notes`, v2 `books[]`.
 - `notes` alanına şunlar yazılır: TOC özeti (bölüm başlıklı/başlıksız kitaplar), `p0=0` chunk sayısı ve kitapları,
-  `sources/raw` PDF sayısı ve ham PDF'i olmayan kitaplar, kartlarda sayfa referansı olmaması, entity_index yöntemi, gezinme komutu.
+  `sources/raw` PDF sayısı/eşleşen/bekleyen ve ham PDF'i olmayan kitaplar, kartlarda sayfa referansı olmaması, entity_index yöntemi,
+  gezinme komutu + v2 notları (paket v2, tam chunk/read, tür dağılımı, yeni katman sayıları, bozuk `_meta.json` uyarısı).
 
 ---
 
@@ -81,16 +87,27 @@ python space_pack.py D:\kovan\spaces\aero-control --max-entities 5000
 
 ```text
 kullanım: python space_explore.py <space_kökü> <komut> [seçenekler]
-  overview                              space özeti (manifest.json yoksa anlık hesaplar)
-  books                                 kitap listesi (chunk, sayfa, md KB, PDF, varlık)
+  overview                              space özeti (manifest v2: kinds + 9 katman + yeni komutlar; yoksa anlık hesap)
+  books                                 eser listesi: slug, tür (kind), chunk, sayfa/blok (72 eser 1200 tok'a sığar)
   toc <kitap> [--page N]                kitabın başlıkları (index/toc.jsonl)
-  search "<sorgu>" [--k N]              lexical BM25 araması (_all.meta.jsonl; GPU'suz)
+  search "<sorgu>" [--k N] [--kind K]   lexical BM25 araması (_all.meta.jsonl; GPU'suz; K=code→py+repo)
   card "<ad>"                           fact-card arama (cards.jsonl; en fazla 3)
   entity "<ad>"                         graf varlığı + ilişkileri (en fazla 10 ilişki)
-  read <kitap> <sayfa>                  sayfanın chunk metni (p0 <= sayfa <= p1)
-  stats                                 dosya bazlı sayımlar
+  read <kitap> <sayfa>                  cleaned md'deki sayfa/blok'un TAM metni (yoksa eski meta yolu)
+  table <kitap> <sayfa|sheet> [--range A1:D10] [--formula]   tablo/sheet kesiti (space_ofis)
+  slide <deck> <no>                     slayt: başlık, maddeler, notlar (space_ofis)
+  symbol "<ad>" | def "<ad>" [--limit N]  sembol yeri/tanımı (space_kod; index/symbols.tsv)
+  repo <ad> [--tree] [--hot] [--file <yol>] [--symbols <ad>]  repo haritası / dilim (space_kod)
+  stats                                 dosya bazlı sayımlar (yeni katman dosyaları dahil; yoksa YOK)
   --max-tokens N                        çıktı bütçesi (varsayılan 1200; ~4 kar = 1 token)
 ```
+
+- **Yeni komutlar (6. tur):** `table`/`slide` `space_ofis`'e, `symbol`/`def`/`repo` `space_kod`'a lazy import ile
+  devredilir (space_explore stdlib-only kalır, bu modüllerden bağımsız küçük yardımcılarla çalışır); dönen metin
+  `hata:` ile başlarsa stderr'e yazılır + **rc 1**, değilse `finish()` token bütçesiyle basılır.
+- **`read` artık cleaned md'den:** `cleaned/<slug>/<slug>.md` içindeki `<!-- s.N -->` blokları regex ile bölünür;
+  `no == sayfa` olan tüm bloklar sırayla `[book s.N] cleaned/<book>/<book>.md` başlığıyla tam metin olarak verilir
+  (≤ ~2400 kar/blok; `--max-tokens` keser). md yoksa veya sayfa işareti yoksa eski meta yolu birebir çalışır.
 
 - **Token bütçesi:** her komut sonunda `[~N token]` (`len(metin)//4`) basılır. `--max-tokens N` kesin uygulanır: metin
   `N*4` karakteri geçemez, son satırdan kesilir ve `... [kırpıldı — --max-tokens N ...]` notu düşülür (ör. `toc introduction-to-uav-systems --max-tokens 80` → 78 token).
@@ -104,7 +121,11 @@ kullanım: python space_explore.py <space_kökü> <komut> [seçenekler]
 ### 3.1 `search` — lexical BM25
 
 - Veri: `index/vector/_all.meta.jsonl` (yoksa `index/vector/*.meta.jsonl`). Satır satır akış; `text` fold edilir,
-  `[^\W_]+` ile tokenize edilir; sorgu terimleri için tf sayılır, df ve toplam uzunluk birikimlidir.
+  `[^\W_]+` + camelCase sınırları ile tokenize edilir (`chunk_book`→chunk, book; `getHTTPResponse`→get, http, response,
+  özgün birleşik token da kalır; düz İngilizce/Türkçe sözcüklerde davranış değişmez); sorgu terimleri için tf sayılır,
+  df ve toplam uzunluk birikimlidir. `--kind K` süzgeci (satırdaki `kind`, yoksa `book`) N/df/skorlamada tutarlıdır:
+  `code` → `py` + `repo`, aksi halde tam eşleşme. Çıktıda `book` dışı sonuçlara `[kind=py]` gibi etiket ve varsa `loc`
+  (`Formuller!C2`, `L199-L293`, `slayt 4`) eklenir; `--kind K` verilince başlıkta `[kind=K]` görünür.
 - Skor: BM25 `k1=1.5, b=0.75`, `idf = ln(1 + (N - df + 0.5)/(df + 0.5))`; yalnız en az bir terimi geçen chunk'lar saklanır,
   skor sonunda hesaplanır (tek geçiş). Sıralama: skor azalan, eşitlikte satır sırası.
 - Çıktı: terim başına df, toplam eşleşme, süre; her sonuçta sıra, skor, `kitap s.X` (p0=p1→`s.X`, aralık→`s.X-Y`, p0=0→`s.0 (sayfa yok)`)
@@ -123,14 +144,22 @@ kullanım: python space_explore.py <space_kökü> <komut> [seçenekler]
 - `entity "<ad>"`: `graph_entities_clean`'de fold'lu substring (tam eşleşme varsa ilişkiler yalnız **tam ad** uçlu kenarlardan alınır;
   yoksa substring). En fazla 6 varlık (`ad [tip] · kitap — desc≤160 kar`) + en fazla 10 ilişki (`from —[tip]→ to · kitap · "kanıt"≤110 kar`),
   toplam sayılar ve süre. Örnek: `"Phugoid"` → 88 varlık, 20 ilişki (1,7 sn); `"ucak"` → 767 varlık, 356 ilişki, ilk sırada `Uçak`.
-- `read <kitap> <sayfa>`: meta'da `book==kitap` ve `p0<=sayfa<=p1` olan chunk(lar)ın tam metni + `[kitap s.X]` başlığı + atıf satırı.
-  Sayfa kitapta yoksa "bulunamadı (sayfa aralığı 1–N)"; kitapta hiç sayfa işareti yoksa (`p0=0`) "sayfa bilgisi yok … `[K: kitap]` kullanın".
-- `books`: manifest'ten (yoksa anlık hesap) tablo; chunk'a göre azalan; sayfa = p1 maksimumu.
+- `read <kitap> <sayfa>`: **önce cleaned md** — `cleaned/<slug>/<slug>.md`'deki `<!-- s.N -->` bloğu(ları) tam metin olarak
+  `[kitap s.N] cleaned/<kitap>/<kitap>.md` başlığı + `(s.N → k blok; … sn · atıf: [K: kitap, s.N])` satırıyla döner
+  (birden çok parça varsa hepsi). md yoksa eski meta yolu (p0<=sayfa<=p1 chunk metni). Sayfa yoksa meta'daki aralıkla
+  "bulunamadı … (sayfa/blok aralığı 1–N)"; kitapta hiç sayfa işareti yoksa (`p0=0`) "sayfa bilgisi yok … `[K: kitap]` kullanın".
+- `books`: manifest v2'den (yoksa anlık hesap; `_meta.json`'dan kind/symbols/sheets/slides) kompakt tablo; **tür (kind)** sütunu;
+  chunk'a göre azalan; sayfa = p1 maksimumu. Sütun genişliği bütçeye göre seçilir → 72 eser varsayılan `--max-tokens 1200`'de
+  kırpılmadan sığar (başlıkta türler özeti, sonda TOPLAM satırı).
 - `toc <kitap> [--page N]`: sayfa sıralı başlıklar; `s.0 # ## ### title`; tek satırlık (yalnız belge başlığı) kitaplarda `search/read` notu;
   `--page N` sonuç vermezse toc.jsonl'daki mevcut sayfaları listeler.
-- `stats`: 12 dosya + cleaned md + raw PDF + klasör toplamları (satır sayıları akışla sayılır).
-- `overview`: manifest'ten sayılar/boyutlar/katmanlar/notlar/komutlar; manifest yoksa (`manifest.json` silinmiş light kopyada test edildi)
+- `stats`: 12 mevcut dosya + `index/symbols.tsv`, `index/tables/tables.jsonl`, `index/slides.jsonl`, `index/repo_map.md`
+  (varsa satır; yoksa `YOK`) + cleaned md + raw PDF + klasör toplamları.
+- `overview`: manifest v2'den tür dağılımı, yeni katmanlar (`sembol/tablo/slayt/repo`: var/yok + sayı), yeni sayımlar ve
+  yeni komutlar; notlar özet (ilk 4, 130 kar; tam liste manifest.json'da) → varsayılan 1200 token bütçesinde kırpılmaz.
+  v1 manifest'le de çalışır (eksik `kinds`/yeni `layers`/`counts` alanları diskten tamamlanır); manifest yoksa
   meta + graf + cleaned'dan anlık hesaplar ve "manifest.json yok — paket için `space_pack.py`" uyarısı verir.
+- `collect_books` (manifest yokken): cleaned `<slug>/_meta.json`'dan `kind`, `symbols`, `sheets`, `slides` okur; `has_raw`/`has_raw_pdf` hesaplar.
 
 ### 3.3 Doğrulama çıktıları (gerçek space — ilk satırlar)
 
@@ -316,6 +345,11 @@ Ayrıntı, öncesi/sonrası, smoke kanıtları, geri alma: `runtime/docs/kart_ve
 
 ## 7. Bilinen sınırlar / notlar
 
+- **U5b (6. tur) özeti:** `space_pack` v2 (`kovan-space/2`) + `templates/SPACE_GUIDE.template.md` yeni komut/atıf satırları
+  (sembol/tablo/slayt/repo, `[K: kitap, s.Formuller!C2]`, `[K: sunum, slayt 4]`, `[K: repo/scripts/x.py, L199-L293]`);
+  `space_explore` yeni komutlar (`table/slide/symbol/def/repo`), `read` cleaned md'den tam sayfa, `search --kind` +
+  camelCase/snake_case tokenizer, `books` tür sütunu ve 72 eserin 1200 tok'a sığması, `overview` v2, `stats` yeni dosyalar.
+  Sayısal raporlar (gerçek space ölçümleri) Dalga C'de güncellenir.
 - **TOC zayıf:** 41/46 kitapta bölüm başlığı yok (kaynak md'ler pypdf ile düz metin olarak üretilmiş, yalnız `# <slug>` var);
   5 kitapta başlıklar var ama sayfa işareti olmadığı için `page=0`. `kalman-filter-for-beginners` TOC'unda 1 gerçek H3 (`compute mean via UKF`, s.329) vardır;
   pypdf kitaplarındaki `#` artıkları (kod yorumları) ayıklanmıştır. Kalıcı çözüm: marker çıktısına sayfa işareti eklemek (P4).

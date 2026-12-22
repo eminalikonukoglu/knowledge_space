@@ -1167,5 +1167,108 @@ class PipelineTests(GrinderTestBase):
         self.assertIn("tur 4 basladi", log)
 
 
+class YeniAkisTests(GrinderTestBase):
+    """U5b: convert (kod/repo) + norm (kanit_sayfa) + cards (kart_sayfa, md sha1 tazeligi) akışı."""
+
+    YENI_SCRIPTS = {
+        "kod_donustur.py": "print('fake kod ok')\n",
+        "repo_donustur.py": "print('fake repo ok')\n",
+        "kanit_sayfa.py": "print('fake kanit ok')\n",
+        "kart_sayfa.py": "print('fake kart ok')\n",
+    }
+
+    def run_pipe(self, space: Path, *args):
+        self.use_fake_runner(self.trace_file())
+        return self.run_inproc(space, *args)
+
+    def test_tam_pipeline_yeni_alt_adimlar_ve_md_sha_tazeligi(self):
+        space = self.new_space()
+        fake = make_fake_scripts(self.tmp / "fake_scripts_yeni", overrides=self.YENI_SCRIPTS)
+        make_good_pdf(space / "inbox" / "a.pdf", variant=2)
+        rc, out = self.run_pipe(space, "--once", "--scripts-dir", fake)
+        self.assertEqual(rc, 0, out)
+        tr = read_trace(self.trace_file())
+        names = [t["script"] for t in tr]
+        self.assertEqual(names, [
+            "korpus_zemin.py", "marker_runner.py", "metin_donustur.py",
+            "kod_donustur.py", "repo_donustur.py",
+            "build_vector_index.py", "batch_extract.py",
+            "graf_norm.py", "kanit_sayfa.py",
+            "build_fact_cards.py", "kart_sayfa.py", "space_pack.py"])
+        by = {t["script"]: t for t in tr}
+        self.assertEqual(by["kod_donustur.py"]["argv"], [str(space.resolve())])
+        self.assertEqual(by["repo_donustur.py"]["argv"], [str(space.resolve())])
+        self.assertEqual(by["kanit_sayfa.py"]["argv"], [str(space.resolve())])
+        self.assertEqual(by["kart_sayfa.py"]["argv"], [str(space.resolve())])
+        st = read_status(space)
+        self.assertEqual(st["stages"]["convert"]["note"], "tamam")
+        self.assertEqual(st["stages"]["norm"]["note"], "tamam")
+        self.assertEqual(st["stages"]["cards"]["note"], "yeniden uretildi (cards.npy yok)")
+        state = read_state(space)
+        self.assertEqual(state["cards"]["books"], ["a"])
+        self.assertEqual(sorted(state["cards"]["hashes"]), ["a"])
+        old_hash = state["cards"]["hashes"]["a"]
+
+        # cleaned md değişince kartlar tetiklenir (yeni kitap olmasa da)
+        md = space / "cleaned" / "a" / "a.md"
+        md.write_text(md.read_text(encoding="utf-8") + "\n<!-- s.2 -->\nyeni içerik\n", encoding="utf-8")
+        self.trace_file().unlink()
+        rc, out = self.run_pipe(space, "--once", "--scripts-dir", fake)
+        self.assertEqual(rc, 0, out)
+        tr2 = [t["script"] for t in read_trace(self.trace_file())]
+        self.assertIn("build_fact_cards.py", tr2)
+        self.assertIn("kart_sayfa.py", tr2)
+        st2 = read_status(space)
+        self.assertIn("md degisti: a", st2["stages"]["cards"]["note"])
+        new_state = read_state(space)
+        self.assertNotEqual(new_state["cards"]["hashes"]["a"], old_hash)
+
+        # md değişmedi → kartlar "gerek yok", kart scriptleri çağrılmaz
+        self.trace_file().unlink()
+        rc, out = self.run_pipe(space, "--once", "--scripts-dir", fake)
+        self.assertEqual(rc, 0, out)
+        tr3 = [t["script"] for t in read_trace(self.trace_file())]
+        self.assertNotIn("build_fact_cards.py", tr3)
+        self.assertNotIn("kart_sayfa.py", tr3)
+        self.assertIn("gerek yok", read_status(space)["stages"]["cards"]["note"])
+
+
+class IntakeRepoFolderTests(GrinderTestBase):
+    """U5b: inbox/<klasor> repo adayı → sources/repos/<slug>/; .env → rejected/gizli."""
+
+    def test_repo_klasoru_ve_gizli_dosya_intake(self):
+        space = self.new_space()
+        inbox = space / "inbox"
+        (inbox / "Benim Repom").mkdir()
+        (inbox / "Benim Repom" / "app.py").write_text("def main():\n    return 1\n", encoding="utf-8")
+        (inbox / "Benim Repom" / "README.md").write_text("# repo\n", encoding="utf-8")
+        (inbox / ".env").write_text("ANAHTAR=deneme\n", encoding="utf-8")
+        (inbox / "iyi.py").write_text("def ok():\n    return True\n", encoding="utf-8")
+        (inbox / "bozuk.py").write_text("def bozuk(:\n", encoding="utf-8")
+        rc, out = self.run_inproc(space, "--once", "--stages", "intake,status")
+        self.assertEqual(rc, 0, out)
+        # repo klasörü taşındı; içeriği korunur; .env klasör içinden temizlenmez ama intake'e girmez
+        repo_dst = space / "sources" / "repos" / "benim-repom"
+        self.assertTrue((repo_dst / "app.py").is_file())
+        self.assertFalse((inbox / "Benim Repom").exists())
+        # .env içerik okunmadan rejected/gizli'ye
+        self.assertTrue((space / "sources" / "raw" / "rejected" / "gizli" / ".env").is_file())
+        self.assertFalse((space / "sources" / "raw" / ".env").exists())
+        # geçerli .py alındı, bozuk .py on_kontrol'e
+        self.assertTrue((space / "sources" / "raw" / "iyi.py").is_file())
+        self.assertTrue((space / "sources" / "raw" / "rejected" / "on_kontrol" / "bozuk.py").is_file())
+        st = read_status(space)
+        note = st["stages"]["intake"]["note"]
+        self.assertIn("alinan=1", note)
+        self.assertIn("red=2", note)
+        self.assertIn("repo=1", note)
+        self.assertIn("kopya=0", note)
+        self.assertEqual(st["inbox_pending"], 0)
+        log = read_log(space)
+        self.assertIn("RED gizli: .env", log)
+        self.assertIn("repo alindi: Benim Repom -> sources/repos/benim-repom/", log)
+        self.assertIn("gecersiz Python", log)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

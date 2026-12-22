@@ -52,10 +52,50 @@ def chunk_file(path, size=4000, overlap=200):
     return [{"file": path.parent.name, "idx": i, "text": text[i:i + size]}
             for i in range(0, max(len(text), 1), step)]
 
-def load_chunks(book=None):
+#: LLM grafına girecek cleaned md türleri (plan §3.6: yalnız "book"; ofis/kod/repo
+#: chunk'ları graf dışı). `_meta.json` yoksa eski kitaplar gibi "book" kabul edilir.
+GRAF_KINDS = ("book",)
+
+
+def _chunk_kind(md_path: Path) -> str:
+    """Cleaned md'nin türü: klasördeki `_meta.json` -> kind (yoksa/bozuksa "book")."""
+    meta_yolu = md_path.parent / "_meta.json"
+    if not meta_yolu.exists():
+        return "book"
+    try:
+        veri = json.loads(meta_yolu.read_text(encoding="utf-8"))
+    except Exception:
+        return "book"
+    if not isinstance(veri, dict):
+        return "book"
+    kind = veri.get("kind", "book")
+    if not isinstance(kind, str) or not kind.strip():
+        return "book"
+    return kind.strip()
+
+
+def _load_chunks_raw(book=None):
+    """Tür filtresi olmadan tüm cleaned md chunk'ları (kitap temizliği için)."""
     out = []
     for f in sorted((PETEK_ROOT / "cleaned").rglob("*.md")):
         if book and f.parent.name != book:
+            continue
+        out.extend(chunk_file(f))
+    return out
+
+
+def load_chunks(book=None):
+    """Yalnız `GRAF_KINDS` (varsayılan: "book") türündeki cleaned md'lerin chunk'ları.
+
+    `_meta.json` yoksa/okunamıyorsa tür "book" sayılır (eski kitaplar, naval).
+    `_meta.json` kind'ı xlsx/pptx/csv/html/epub/ipynb/py/repo/docx olan dosyalar
+    LLM grafına girmez; state budama da aynı kümeyi geçerli sayar.
+    """
+    out = []
+    for f in sorted((PETEK_ROOT / "cleaned").rglob("*.md")):
+        if book and f.parent.name != book:
+            continue
+        if _chunk_kind(f) not in GRAF_KINDS:
             continue
         out.extend(chunk_file(f))
     return out
@@ -186,7 +226,9 @@ def kitap_temizle(slug, space=None):
     logs = PETEK_ROOT / "outputs" / "logs"
     logs.mkdir(parents=True, exist_ok=True)
 
-    kitap_hashleri = chunk_hashleri(load_chunks(slug))
+    # --temizle, kitap artık graf dışı bir türde (_meta.json kind != book) olsa bile
+    # eski graf satırlarını ve state hash'lerini temizlemeye devam eder (tür filtresi yok).
+    kitap_hashleri = chunk_hashleri(_load_chunks_raw(slug))
     st = state_load()
     if kitap_hashleri:
         yeni_st = {k: v for k, v in st.items() if k not in kitap_hashleri}

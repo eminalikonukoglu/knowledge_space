@@ -456,6 +456,36 @@ class KodlamaIntakeMetaTestleri(MetinTestBase):
             else:
                 sys.modules.pop("gizlilik_tara", None)
 
+    def test_izole_kopyada_ofis_modulu_olmadan_txt_md_docx_calisir(self):
+        """metin_donustur.py tek basina (ofis_donustur.py yok): txt/md/docx calisir, ofis hata loglanir."""
+        import subprocess
+        fake = self.tmp / "fake"
+        fake.mkdir()
+        shutil.copyfile(METIN, fake / "metin_donustur.py")
+        shutil.copyfile(RUNTIME / "scripts" / "kovan_paths.py", fake / "kovan_paths.py")
+        (self.raw / "not.txt").write_text("Birinci\fİkinci", encoding="utf-8")
+        make_docx(self.raw / "belge.docx", paragraphs=[("Giriş", "Heading1"), ("Gövde", None)])
+        (self.raw / "tablo.xlsx").write_bytes(b"PK\x03\x04 sahte")
+        env = {k: v for k, v in os.environ.items() if k.upper() != "PYTHONPATH"}
+        proc = subprocess.run([sys.executable, str(fake / "metin_donustur.py"), str(self.space)],
+                              capture_output=True, text=True, encoding="utf-8", cwd=str(fake), env=env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("METIN DONUSTUR: islenen=2 atlanan=0 hatali=1", proc.stdout)
+        self.assertIn("ofis_donustur modülü yok", proc.stdout)
+        self.assertTrue((self.cleaned / "not" / "not.md").is_file())
+        self.assertIn("# Giriş", (self.cleaned / "belge" / "belge.md").read_text(encoding="utf-8"))
+        self.assertFalse((self.cleaned / "tablo" / "tablo.md").exists())
+        self.assertEqual(json.loads((self.cleaned / "belge" / "_meta.json").read_text(encoding="utf-8")),
+                         {"kind": "docx", "redacted": 0, "ext": ".docx"})
+        kod = ("import sys; sys.path.insert(0, r'%s'); import metin_donustur as m; "
+               "print(m.ofis_donustur); print(m.intake_dogrula(__import__('pathlib').Path(r'%s')))"
+               % (fake, self.raw / "tablo.xlsx"))
+        p2 = subprocess.run([sys.executable, "-c", kod], capture_output=True, text=True,
+                            encoding="utf-8", cwd=str(fake), env=env)
+        self.assertEqual(p2.returncode, 0, p2.stderr)
+        self.assertIn("None", p2.stdout)
+        self.assertIn("ofis_donustur modülü yok", p2.stdout)
+
     def test_docx_zengin_ve_kutuphanesiz_eski_davranis(self):
         try:
             from test_ofis import make_zengin_docx, bloklu

@@ -3,13 +3,17 @@
 
 Bir KOVAN space klasörünün içinde context'i doldurmadan gezilmek için komut satırı aracı:
 
-  overview                                space özeti (manifest.json yoksa anlık hesaplar)
-  books                                   kitap listesi: slug, chunk, sayfa, md KB, PDF
+  overview                                space özeti (manifest v2: kinds + 9 katman; yoksa anlık hesaplar)
+  books                                   eser listesi: slug, tür (kind), chunk, sayfa/blok (72 eser 1200 tok'a sığar)
   toc <kitap> [--page N]                  kitabın başlıkları (index/toc.jsonl)
-  search "<sorgu>" [--k 5]                lexical BM25 araması (_all.meta.jsonl; Türkçe-duyarlı)
-  card "<ad>"                             fact-card arama (cards.jsonl; en fazla 3 kart; cards.pages.tsv varsa sayfa önerisi)
-  entity "<ad>"                           graf varlığı + ilişkileri (en fazla 10 ilişki; index/edge_pages.tsv varsa kanıt sayfası da)
-  read <kitap> <sayfa>                    sayfanın chunk metni (p0 <= sayfa <= p1)
+  search "<sorgu>" [--k 5] [--kind K]     lexical BM25 (_all.meta.jsonl; Türkçe-duyarlı; camelCase/snake_case)
+  card "<ad>"                             fact-card arama (cards.jsonl; en fazla 3; cards.pages.tsv sayfa önerisi)
+  entity "<ad>"                           graf varlığı + ilişkileri (en fazla 10; edge_pages.tsv kanıt sayfası)
+  read <kitap> <sayfa>                    cleaned md'deki sayfa/blok'un TAM metni (yoksa eski meta yolu)
+  table <kitap> <sayfa|sheet> [--range A1:D10] [--formula]   tablo/sheet kesiti (space_ofis)
+  slide <deck> <no>                       slayt: başlık, maddeler, notlar (space_ofis)
+  symbol "<ad>" | def "<ad>" [--limit 10] sembol yeri/tanımı (space_kod; index/symbols.tsv)
+  repo <ad> [--tree|--hot|--file <yol>|--symbols <ad>]        repo haritası / dilim (space_kod)
   stats                                   dosya bazlı sayımlar
 
 Kullanım:
@@ -20,6 +24,7 @@ Her komut sonunda `[~N token]` tahmini basar (len(text)//4). `--max-tokens N`
 Hatalı argüman → anlaşılır kullanım mesajı + çıkış kodu 2.
 """
 import argparse
+import importlib
 import json
 import math
 import re
@@ -39,17 +44,22 @@ MAX_EVIDENCE_CHARS = 110       # ilişki kanıtı üst sınırı
 USAGE = """python space_explore.py <space_kökü> <komut> [seçenekler]
 
 komutlar:
-  overview                              space özeti (manifest.json yoksa hesaplar)
-  books                                 kitap listesi (chunk, sayfa, md KB, PDF)
+  overview                              space özeti (manifest v2: kinds + katmanlar; yoksa hesaplar)
+  books                                 eser listesi: slug, tür (kind), chunk, sayfa/blok
   toc <kitap> [--page N]                kitabın başlıkları (index/toc.jsonl)
-  search "<sorgu>" [--k N]              lexical BM25 araması (_all.meta.jsonl; GPU'suz)
+  search "<sorgu>" [--k N] [--kind K]   lexical BM25 araması (_all.meta.jsonl; GPU'suz)
   card "<ad>"                           fact-card arama (cards.jsonl; en fazla 3; sayfa önerisi)
   entity "<ad>"                         graf varlığı + ilişkileri (en fazla 10)
-  read <kitap> <sayfa>                  sayfanın chunk metni (p0<=sayfa<=p1)
+  read <kitap> <sayfa>                  cleaned md sayfa/blok TAM metni (md yoksa meta yolu)
+  table <kitap> <sayfa|sheet> [--range A1:D10] [--formula]   tablo/sheet kesiti
+  slide <deck> <no>                     slayt: başlık, maddeler, notlar
+  symbol "<ad>" | def "<ad>" [--limit N]  sembol yeri/tanımı (index/symbols.tsv)
+  repo <ad> [--tree] [--hot] [--file <yol>] [--symbols <ad>]  repo haritası / dilim
   stats                                 dosya bazlı sayımlar
 
 seçenekler:
   --max-tokens N   çıktı bütçesi (varsayılan 1200; kaba tahmin 4 kar = 1 token)
+  --kind K         search tür süzgeci: book (varsayılan kitaplar), code (=py+repo), py, repo, xlsx, ...
   -h, --help       yardım
 """
 
@@ -77,6 +87,43 @@ def fold(s):
     return (s or "").casefold().translate(FOLD_TABLE)
 
 
+def _camel_parts(w):
+    """CamelCase sınırlarından böl: getHTTPResponse → get, HTTP, Response; iOS → i, OS."""
+    parts, start, n = [], 0, len(w)
+    for i in range(1, n):
+        a, b = w[i - 1], w[i]
+        if b.isupper():
+            if a.islower() or a.isdigit():
+                parts.append(w[start:i])
+                start = i
+            elif a.isupper() and i + 1 < n and w[i + 1].islower():
+                parts.append(w[start:i])
+                start = i
+    parts.append(w[start:])
+    return [p for p in parts if p]
+
+
+def _word_tokens(w):
+    """Tek ham sözcük → [fold(parça)…, fold(bütün)] (camel bölünmesi yoksa yalnız bütün)."""
+    fw = fold(w)
+    parts = [fold(p) for p in _camel_parts(w)]
+    if len(parts) > 1:
+        return parts + [fw]
+    return [fw] if fw else []
+
+
+def tokens(s):
+    """Metni fold'la, `_` (TOKEN_RE) ve camelCase sınırlarından böl; özgün birleşik token da kalır.
+
+    chunk_book → chunk, book · getHTTPResponse → get, http, response, gethttpresponse.
+    Düz İngilizce/Türkçe sözcüklerde eski davranışla aynı tek token döner.
+    """
+    out = []
+    for w in TOKEN_RE.findall(s or ""):
+        out.extend(_word_tokens(w))
+    return out
+
+
 def clean_text(s):
     return re.sub(r"\s+", " ", (s or "").replace("\t", " ")).strip()
 
@@ -90,6 +137,55 @@ def cut(s, n):
 
 def fmt_n(n):
     return f"{n:,}".replace(",", ".")
+
+
+# --------------------------------------------------------------------------- #
+# Tür (`_meta.json`) + tür meta yardımcıları (stdlib; space_pack'ten bağımsız)
+# --------------------------------------------------------------------------- #
+def read_kind_meta(space, slug):
+    """cleaned/<slug>/_meta.json → dict; yok/bozuk/nesne değilse {}."""
+    p = space / "cleaned" / slug / "_meta.json"
+    if not p.is_file():
+        return {}
+    try:
+        d = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+    except Exception:
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def _meta_kind(meta):
+    k = meta.get("kind") if isinstance(meta, dict) else None
+    return k.strip().lower() if isinstance(k, str) and k.strip() else "book"
+
+
+def book_kind(space, slug, entry=None):
+    """Tür: manifest books[].kind → cleaned/<slug>/_meta.json.kind → 'book'."""
+    if isinstance(entry, dict):
+        k = entry.get("kind")
+        if isinstance(k, str) and k.strip():
+            return k.strip().lower()
+    return _meta_kind(read_kind_meta(space, slug))
+
+
+def _meta_sayi(meta, key):
+    v = meta.get(key) if isinstance(meta, dict) else None
+    if isinstance(v, list):
+        return len(v)
+    if isinstance(v, int) and not isinstance(v, bool):
+        return v
+    return 0
+
+
+def _kind_eslesir(row_kind, kind_filter):
+    """--kind süzgeci: 'code' → py + repo; aksi halde tam eşleşme (eksik kind → book)."""
+    if not kind_filter:
+        return True
+    kf = str(kind_filter).strip().lower()
+    rk = (str(row_kind).strip().lower() if row_kind else "") or "book"
+    if kf == "code":
+        return rk in ("py", "repo")
+    return rk == kf
 
 
 # --------------------------------------------------------------------------- #
@@ -212,7 +308,7 @@ def resolve_book(name, slugs):
 
 
 def collect_books(space):
-    """manifest yoksa: meta + cleaned + raw'tan kitap tablosunu hesapla."""
+    """manifest yoksa: meta + cleaned + graf + raw'tan eser tablosu (kind/symbols/sheets/slides dahil)."""
     info = {}
     for mf in meta_files(space):
         with open(mf, encoding="utf-8", errors="replace") as f:
@@ -252,12 +348,25 @@ def collect_books(space):
                 if fb:
                     ent_by_book[fb] = ent_by_book.get(fb, 0) + 1
                     info.setdefault(fb, {"slug": fb, "chunks": 0, "pages": 0})
+    raw_stems = set()
+    if raw.is_dir():
+        try:
+            raw_stems = {p.stem for p in raw.iterdir() if p.is_file()}
+        except OSError:
+            raw_stems = set()
+    repos_dir = space / "sources" / "repos"
     books = []
     for slug in sorted(info):
         md = cleaned / slug / f"{slug}.md"
         b = info[slug]
+        meta = read_kind_meta(space, slug)
+        b["kind"] = _meta_kind(meta)
+        b["symbols"] = _meta_sayi(meta, "symbols")
+        b["sheets"] = _meta_sayi(meta, "sheets")
+        b["slides"] = _meta_sayi(meta, "slides")
         b["md_bytes"] = md.stat().st_size if md.exists() else 0
-        b["has_raw_pdf"] = (raw / f"{slug}.pdf").exists()
+        b["has_raw_pdf"] = (raw / f"{slug}.pdf").is_file()
+        b["has_raw"] = (slug in raw_stems) or (repos_dir / slug).is_dir()
         b["entities"] = ent_by_book.get(slug, 0)
         books.append(b)
     return books
@@ -272,13 +381,51 @@ def page_tag(r):
     return f"s.{p0}-{p1}"
 
 
+def _katman_durumlari(space, man=None):
+    """Yeni katmanların {exists, count} durumu: manifest v2 layers → yoksa diskten (v1 uyumlu)."""
+    idx = space / "index"
+    counts = (man or {}).get("counts") if isinstance((man or {}).get("counts"), dict) else {}
+    L = (man or {}).get("layers") if isinstance((man or {}).get("layers"), dict) else {}
+
+    def _l(ad, disk_exists, disk_count, count_key):
+        v = L.get(ad) if isinstance(L, dict) else None
+        if isinstance(v, dict) and "exists" in v:
+            c = v.get("count")
+            if not isinstance(c, int) or isinstance(c, bool):
+                c = counts.get(count_key, 0) or 0
+            return {"exists": bool(v.get("exists")), "count": int(c)}
+        return {"exists": bool(disk_exists), "count": int(disk_count or 0)}
+
+    sym_p = idx / "symbols.tsv"
+    tab_p = idx / "tables" / "tables.jsonl"
+    sl_p = idx / "slides.jsonl"
+    rm_p = idx / "repo_map.md"
+    repos_dir = idx / "repos"
+    try:
+        repos_n = sum(1 for p in repos_dir.glob("*.json") if p.is_file()) if repos_dir.is_dir() else 0
+    except OSError:
+        repos_n = 0
+    return {
+        "symbols": _l("symbols", sym_p.is_file(), max(0, count_lines(sym_p) - 1) if sym_p.is_file() else 0, "symbols"),
+        "tables": _l("tables", tab_p.is_file(), count_lines(tab_p) if tab_p.is_file() else 0, "tables"),
+        "slides": _l("slides", sl_p.is_file(), count_lines(sl_p) if sl_p.is_file() else 0, "slides"),
+        "repo_map": _l("repo_map", rm_p.is_file() or repos_dir.is_dir(), repos_n, "repos"),
+    }
+
+
+def _katman_ozet(d, birim):
+    if not d.get("exists"):
+        return f"yok (0 {birim})"
+    return f"var · {fmt_n(int(d.get('count') or 0))} {birim}"
+
+
 # --------------------------------------------------------------------------- #
-# Komut: overview
+# Komut: overview (manifest v2: kinds + 9 katman; v1/eksik alanlar tolere edilir)
 # --------------------------------------------------------------------------- #
 def cmd_overview(space, budget):
     man = load_manifest(space)
     if man and man.get("counts"):
-        counts = man["counts"]
+        counts = dict(man["counts"])
         sizes = man.get("sizes_mb") or {}
         title = man.get("title") or ""
         slug = man.get("slug") or space.name
@@ -289,20 +436,35 @@ def cmd_overview(space, budget):
     else:
         missing = True
         title, slug, gen, genby, notes = "", space.name, "?", "(manifest yok)", []
-        rows = collect_books(space)
+        books = collect_books(space)
+        lc0 = _katman_durumlari(space, None)
         counts = {
-            "books": len(rows),
+            "books": len(books),
             "chunks": sum(count_lines(m) for m in meta_files(space)),
             "entities": count_lines(space / "outputs" / "logs" / "graph_entities_clean.jsonl"),
             "relations": count_lines(space / "outputs" / "logs" / "graph_edges_clean.jsonl"),
             "cards": count_lines(space / "index" / "fact_cards" / "cards.jsonl"),
+            "symbols": lc0["symbols"]["count"],
+            "tables": lc0["tables"]["count"],
+            "slides": lc0["slides"]["count"],
+            "repos": lc0["repo_map"]["count"],
         }
         sizes = {k: mb(dir_size(space / k)) for k in ("sources", "cleaned", "index", "outputs")}
-        books = rows
+    lc = _katman_durumlari(space, man)
+    kinds = man.get("kinds") if isinstance(man, dict) and isinstance(man.get("kinds"), dict) else None
+    if not kinds:
+        kc = {}
+        for b in books:
+            if not isinstance(b, dict):
+                continue
+            k = book_kind(space, b.get("slug") or "", b)
+            kc[k] = kc.get(k, 0) + 1
+        kinds = kc
+    kinds_s = " · ".join(f"{k} {v}" for k, v in sorted(kinds.items(), key=lambda kv: (-kv[1], kv[0]))) if kinds else ""
     raw_dir = space / "sources" / "raw"
     n_pdf = len(list(raw_dir.glob("*.pdf"))) if raw_dir.exists() else 0
     n_books = counts.get("books", 0)
-    with_pages = sum(1 for b in books if (b.get("pages") or 0) > 0)
+    with_pages = sum(1 for b in books if isinstance(b, dict) and (b.get("pages") or 0) > 0)
     toc_file = space / "index" / "toc.jsonl"
     toc_note = ""
     if toc_file.exists():
@@ -310,39 +472,57 @@ def cmd_overview(space, budget):
         toc_note = f"{fmt_n(toc_rows)} satır"
     cards_pages_var = (space / "index" / "fact_cards" / "cards.pages.tsv").exists()
     cards_layer_note = "sayfa önerileri cards.pages.tsv" if cards_pages_var else "sayfa referansı yok, kitap adı var"
+    sayi_parcalari = [
+        f"{fmt_n(n_books)} eser · {fmt_n(counts.get('chunks', 0))} chunk · "
+        f"{fmt_n(counts.get('entities', 0))} varlık · {fmt_n(counts.get('relations', 0))} ilişki · "
+        f"{fmt_n(counts.get('cards', 0))} kart"
+    ]
+    for key, etiket in (("symbols", "sembol"), ("tables", "tablo"), ("slides", "slayt"), ("repos", "repo")):
+        if key in counts:
+            sayi_parcalari.append(f"{fmt_n(counts.get(key, 0))} {etiket}")
+    if "code_files" in counts or "code_lines" in counts:
+        sayi_parcalari.append(f"kod {fmt_n(counts.get('code_files', 0))} dosya/{fmt_n(counts.get('code_lines', 0))} satır")
     lines = [
         f"KOVAN space: {slug}" + (f" — {title}" if title else ""),
         f"format {man.get('format_version', 'kovan-space/1') if man else 'kovan-space/1'} · üretim {gen} · {genby}"
         + ("  (manifest.json yok — sayılar anlık hesaplandı; paket için: python space_pack.py <space>)" if missing else ""),
-        f"sayılar: {fmt_n(n_books)} kitap · {fmt_n(counts.get('chunks', 0))} chunk · "
-        f"{fmt_n(counts.get('entities', 0))} varlık · {fmt_n(counts.get('relations', 0))} ilişki · "
-        f"{fmt_n(counts.get('cards', 0))} kart",
+        ("türler: " + kinds_s) if kinds_s else "türler: yok",
+        "sayılar: " + " · ".join(sayi_parcalari),
         f"boyut MB: sources {sizes.get('sources', '?')} · cleaned {sizes.get('cleaned', '?')} · "
         f"index {sizes.get('index', '?')} · outputs {sizes.get('outputs', '?')}",
         "katmanlar:",
-        f"  metin   cleaned/<kitap>/<kitap>.md          ({with_pages}/{n_books} kitapta sayfa işareti <!-- s.N -->)",
-        f"  vector  index/vector/_all.*                ({fmt_n(counts.get('chunks', 0))} chunk {{book,p0,p1,text}}; .npy = GPU'lu arama)",
+        f"  metin   cleaned/<eser>/<eser>.md (+_meta)   ({with_pages}/{n_books} eserde <!-- s.N --> bloğu)",
+        f"  vector  index/vector/_all.*                ({fmt_n(counts.get('chunks', 0))} chunk {{book,p0,p1,text,kind,loc}}; .npy = GPU'lu arama)",
         f"  graph   outputs/logs/graph_*_clean.jsonl   ({fmt_n(counts.get('entities', 0))} varlık, {fmt_n(counts.get('relations', 0))} ilişki; kanıt metinli)",
         f"  cards   index/fact_cards/cards.*           ({fmt_n(counts.get('cards', 0))} kart; {cards_layer_note})",
-        f"  ham     sources/raw/*.pdf                  ({n_pdf} PDF)",
+        f"  sembol  index/symbols.tsv                  ({_katman_ozet(lc['symbols'], 'sembol')})",
+        f"  tablo   index/tables/tables.jsonl          ({_katman_ozet(lc['tables'], 'tablo')})",
+        f"  slayt   index/slides.jsonl                 ({_katman_ozet(lc['slides'], 'slayt')})",
+        f"  repo    index/repo_map.md + repos/         ({_katman_ozet(lc['repo_map'], 'repo')})",
+        f"  ham     sources/raw/*                      ({n_pdf} PDF)",
         "paket: manifest.json · SPACE_GUIDE.md · index/space_map.json · index/toc.jsonl · index/entity_index.tsv"
         + (f" · toc: {toc_note}" if toc_note else ""),
     ]
     if notes:
-        lines.append("notlar:")
-        for n in notes:
-            lines.append(f"  - {n}")
+        shown = notes[:4]
+        lines.append("notlar (özet; tam liste manifest.json → notes):")
+        for n in shown:
+            lines.append(f"  - {cut(n, 130)}")
+        if len(notes) > len(shown):
+            lines.append(f"  … +{len(notes) - len(shown)} not daha")
     lines += [
-        "komutlar (her biri --max-tokens N, varsayılan 1200; sonunda [~N token]):",
-        "  books · toc <kitap> [--page N] · search \"sorgu\" [--k 5] · card \"ad\" · entity \"ad\" · read <kitap> <sayfa> · stats",
-        "akış: önce overview → sonra search → sonra card/entity/read. Büyük jsonl'leri doğrudan okuma.",
+        "komutlar (--max-tokens N, varsayılan 1200; sonunda [~N token]):",
+        "  books · toc <eser> [--page N] · search \"sorgu\" [--k 5] [--kind K] · read <eser> <sayfa>",
+        "  table <eser> <sayfa|sheet> [--range A1:D10] [--formula] · slide <deck> <no> · symbol|def \"<ad>\" · repo <ad> [--tree|--hot|--file <yol>|--symbols <ad>]",
+        "  card \"ad\" · entity \"ad\" · stats",
+        "akış: overview → books → (search | symbol | table | slide | repo) → read → card/entity. Büyük jsonl'leri doğrudan okuma.",
     ]
     finish("\n".join(lines), budget)
     return 0
 
 
 # --------------------------------------------------------------------------- #
-# Komut: books
+# Komut: books (kompakt: slug, tür, chunk, sayfa; 72 eser 1200 token'a sığar)
 # --------------------------------------------------------------------------- #
 def cmd_books(space, budget):
     man = load_manifest(space)
@@ -353,18 +533,42 @@ def cmd_books(space, budget):
         books = collect_books(space)
         src = "anlık hesap (manifest.json yok)"
     books.sort(key=lambda b: (-(b.get("chunks") or 0), b.get("slug") or ""))
-    lines = [f"{len(books)} kitap ({src}; chunk'a göre azalan):",
-             f"  {'kitap':<46} {'chunk':>6} {'sayfa':>5} {'md_KB':>6} {'PDF':>3} {'varlık':>7}"]
-    tot_c = tot_e = 0
+    rows = []
+    kinds = {}
+    tot_c = 0
     for b in books:
         slug = b.get("slug") or "?"
-        c, e = b.get("chunks") or 0, b.get("entities") or 0
+        kind = book_kind(space, slug, b)
+        kinds[kind] = kinds.get(kind, 0) + 1
+        c = int(b.get("chunks") or 0)
+        p = int(b.get("pages") or 0)
         tot_c += c
-        tot_e += e
-        lines.append(f"  {slug[:46]:<46} {c:>6} {b.get('pages') or 0:>5} "
-                     f"{(b.get('md_bytes') or 0) // 1024:>6} {'var' if b.get('has_raw_pdf') else '-':>3} {e:>7}")
-    lines.append(f"  {'TOPLAM':<46} {tot_c:>6} {'':>5} {'':>6} {'':>3} {tot_e:>7}")
-    lines.append("sayfa = chunk p1 maksimumu (0 → sayfa işareti yok).")
+        rows.append((slug, kind, c, p))
+    kinds_s = ", ".join(f"{k} {v}" for k, v in sorted(kinds.items(), key=lambda kv: (-kv[1], kv[0]))) or "yok"
+    head1 = f"{len(books)} eser ({src}; chunk'a göre azalan; türler: {kinds_s}):"
+    footer = (f"TOPLAM {fmt_n(len(books))} eser · {fmt_n(tot_c)} chunk · türler: {kinds_s} · "
+              f"sayfa = chunk p1 maksimumu (0 → sayfa/blok işareti yok).")
+    limit = max(1, int(budget)) * 4
+
+    def _satir(slug, kind, c, p, w):
+        s = slug if len(slug) < w else slug[:w - 1] + "…"
+        k = kind if len(kind) <= 5 else kind[:5]
+        return f"  {s:<{w}} {k:<5} {c:>5} {p:>5}"
+
+    chosen_w = 20
+    for w in (46, 44, 42, 40, 38, 36, 34, 32, 30, 28, 26, 24, 22, 20):
+        hdr = f"  {'kitap':<{w}} {'tür':<5} {'chunk':>5} {'sayfa':>5}"
+        total = len(head1) + len(hdr) + len(footer) + 60 + len(rows)  # + token satırı payı
+        for slug, kind, c, p in rows:
+            total += len(_satir(slug, kind, c, p, w))
+        if total <= limit:
+            chosen_w = w
+            break
+    w = chosen_w
+    lines = [head1, f"  {'kitap':<{w}} {'tür':<5} {'chunk':>5} {'sayfa':>5}"]
+    for slug, kind, c, p in rows:
+        lines.append(_satir(slug, kind, c, p, w))
+    lines.append(footer)
     finish("\n".join(lines), budget)
     return 0
 
@@ -434,12 +638,14 @@ def cmd_toc(space, book_arg, page_filter, budget):
 # Komut: search (lexical BM25; _all.meta.jsonl)
 # --------------------------------------------------------------------------- #
 def make_context(orig, qset, width=CONTEXT_CHARS):
-    """Sorgu terimlerinden birinin geçtiği yerden ~width kar pencere (orijinal metinden)."""
-    folded = fold(orig)
+    """Sorgu terimlerinden birinin geçtiği yerden ~width kar pencere (orijinal metinden).
+
+    Terim eşleşmesi search ile aynı tokenizer'ı kullanır (camelCase/snake_case bölünmesi).
+    """
     pos = 0
-    for m in TOKEN_RE.finditer(folded):
-        if m.group(0) in qset:
-            pos = int(m.start() * len(orig) / max(1, len(folded)))
+    for m in TOKEN_RE.finditer(orig or ""):
+        if any(t in qset for t in _word_tokens(m.group(0))):
+            pos = m.start()
             break
     start = max(0, pos - 70)
     end = min(len(orig), start + width)
@@ -449,7 +655,7 @@ def make_context(orig, qset, width=CONTEXT_CHARS):
     return ("…" if start > 0 else "") + piece + ("…" if end < len(orig) else "")
 
 
-def cmd_search(space, query, k, budget):
+def cmd_search(space, query, k, budget, kind_filter=None):
     t0 = time.time()
     mfs = meta_files(space)
     if not mfs:
@@ -458,12 +664,13 @@ def cmd_search(space, query, k, budget):
     if k < 1:
         sys.stderr.write("hata: --k en az 1 olmalı.\n")
         return 2
+    all_qt = tokens(query)
     qterms = []
-    for t in TOKEN_RE.findall(fold(query)):
-        if t not in qterms and (len(t) >= 2 or len(TOKEN_RE.findall(fold(query))) == 1):
+    for t in all_qt:
+        if t not in qterms and (len(t) >= 2 or len(all_qt) == 1):
             qterms.append(t)
     if not qterms:
-        sys.stderr.write("hata: sorguda aranabilir terim yok. kullanım: python space_explore.py <space> search \"sorgu\" [--k 5]\n")
+        sys.stderr.write("hata: sorguda aranabilir terim yok. kullanım: python space_explore.py <space> search \"sorgu\" [--k 5] [--kind K]\n")
         return 2
     qset = set(qterms)
     N = 0
@@ -479,8 +686,12 @@ def cmd_search(space, query, k, budget):
                     r = json.loads(line)
                 except Exception:
                     continue
+                if not isinstance(r, dict):
+                    continue
+                if not _kind_eslesir(r.get("kind"), kind_filter):
+                    continue
                 N += 1
-                toks = TOKEN_RE.findall(fold(r.get("text") or ""))
+                toks = tokens(r.get("text") or "")
                 dl = len(toks)
                 total_len += dl
                 hits = {}
@@ -504,7 +715,8 @@ def cmd_search(space, query, k, budget):
     scored.sort(key=lambda x: (-x[0], x[1]))
     elapsed = time.time() - t0
     term_str = ", ".join(f"{t} (df {fmt_n(df[t])})" for t in qterms)
-    head = (f"sorgu: \"{clean_text(query)}\" · {fmt_n(N)} chunk · terimler: {term_str} · "
+    kind_head = f" · [kind={str(kind_filter).strip().lower()}]" if kind_filter else ""
+    head = (f"sorgu: \"{clean_text(query)}\" · {fmt_n(N)} chunk{kind_head} · terimler: {term_str} · "
             f"{fmt_n(len(matched))} eşleşme · {elapsed:.2f} sn")
     top = scored[:k]
     lines = [head]
@@ -514,7 +726,7 @@ def cmd_search(space, query, k, budget):
             "Öneriler:",
             "  - chunk metinleri ağırlıklı İngilizcedir; özgün/İngilizce terimi deneyin (ör. \"flight control\", \"phugoid\").",
             "  - Türkçe kavram adları için: card \"<ad>\" veya entity \"<ad>\" (kart/graf katmanı Türkçe özet içerir).",
-            "  - daha kısa bir kök/tek kelime deneyin; --k 10 ile daha çok sonuç isteyin.",
+            "  - daha kısa bir kök/tek kelime deneyin; --k 10 ile daha çok sonuç isteyin; --kind K tür süzgecini kaldırın.",
         ]
         finish("\n".join(lines), budget)
         return 0
@@ -523,11 +735,15 @@ def cmd_search(space, query, k, budget):
         lines.append(f"not: eşleşmeyen terim(ler): {', '.join(missing)} (df 0)")
     for rank, (sc, _idx, r) in enumerate(top, 1):
         book = r.get("book") or "?"
-        lines.append(f"{rank}. [{sc:.2f}] {book} {page_tag(r)}")
+        rk = (str(r.get("kind")).strip().lower() if r.get("kind") else "") or "book"
+        kind_s = f" [kind={rk}]" if rk != "book" else ""
+        loc = clean_text(r.get("loc") or "")
+        loc_s = f" · {loc}" if loc else ""
+        lines.append(f"{rank}. [{sc:.2f}] {book} {page_tag(r)}{kind_s}{loc_s}")
         lines.append(f"   {make_context(r.get('text') or '', qset)}")
     if len(matched) > len(top):
         lines.append(f"(ilk {len(top)} / {fmt_n(len(matched))} eşleşme; --k N ile artırın)")
-    lines.append("atıf: [K: kitap, s.X] — sayfa yoksa [K: kitap]; tam metin için: read <kitap> <sayfa>")
+    lines.append("atıf: [K: kitap, s.X] · Excel: [K: kitap, s.Sayfa!C2] · kod: [K: repo/yol, Lx-Ly] — tam metin için: read <kitap> <sayfa>")
     finish("\n".join(lines), budget)
     return 0
 
@@ -771,25 +987,57 @@ def cmd_entity(space, name, budget):
 # --------------------------------------------------------------------------- #
 # Komut: read <kitap> <sayfa>
 # --------------------------------------------------------------------------- #
-def cmd_read(space, book_arg, page_arg, budget):
-    t0 = time.time()
+def _cleaned_md_blocks(md_path):
+    """cleaned md → {blok_no: [metin, ...]} (`<!-- s.N -->` işaretleri); işaret yoksa None."""
     try:
-        page = int(str(page_arg).strip())
-    except (TypeError, ValueError):
-        sys.stderr.write(f"hata: sayfa bir tam sayı olmalı: '{page_arg}'. "
-                         "kullanım: python space_explore.py <space> read <kitap> <sayfa>\n")
-        return 2
-    if page < 1:
-        sys.stderr.write("hata: sayfa pozitif bir tam sayı olmalı (ör. 174).\n")
-        return 2
+        text = md_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    parts = re.split(r"<!--\s*s\.(\d+)\s*-->", text)
+    if len(parts) < 3:
+        return None
+    blocks = {}
+    for i in range(1, len(parts), 2):
+        try:
+            no = int(parts[i])
+        except ValueError:
+            continue
+        body = parts[i + 1] if i + 1 < len(parts) else ""
+        blocks.setdefault(no, []).append(body.strip("\n"))
+    return blocks
+
+
+def _meta_book_info(space, slug):
+    """Tek eser için meta satırlarından {chunks, maxp}; meta yoksa/kitap yoksa None."""
+    mfs = meta_files(space)
+    if not mfs:
+        return None
+    chunks = maxp = 0
+    for mf in mfs:
+        with open(mf, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if not line.strip() or slug not in line:
+                    continue
+                try:
+                    r = json.loads(line)
+                except Exception:
+                    continue
+                if (r.get("book") or "").strip() != slug:
+                    continue
+                chunks += 1
+                p1 = r.get("p1") or 0
+                if isinstance(p1, int) and p1 > maxp:
+                    maxp = p1
+    return {"chunks": chunks, "maxp": maxp} if chunks else None
+
+
+def _cmd_read_meta(space, book_arg, page, budget, t0):
+    """Eski meta yolu (cleaned md yoksa veya `<!-- s.N -->` yoksa): çıktı eski davranışla aynı."""
     mfs = meta_files(space)
     if not mfs:
         sys.stderr.write("hata: vektör meta dosyası yok (index/vector/_all.meta.jsonl) — read yapılamaz.\n")
         return 1
     needle = fold(clean_text(book_arg))
-    if not needle:
-        sys.stderr.write("hata: kitap adı boş olamaz. kullanım: python space_explore.py <space> read <kitap> <sayfa>\n")
-        return 2
     slugs, cand_rows = {}, []
     for mf in mfs:
         with open(mf, encoding="utf-8", errors="replace") as f:
@@ -840,6 +1088,88 @@ def cmd_read(space, book_arg, page_arg, budget):
     return 0
 
 
+def cmd_read(space, book_arg, page_arg, budget):
+    """Sayfa/blok oku: önce cleaned/<slug>/<slug>.md içindeki `<!-- s.N -->` bloğu (tam metin);
+    md yoksa veya sayfa işareti yoksa eski meta yolu (_cmd_read_meta)."""
+    t0 = time.time()
+    try:
+        page = int(str(page_arg).strip())
+    except (TypeError, ValueError):
+        sys.stderr.write(f"hata: sayfa bir tam sayı olmalı: '{page_arg}'. "
+                         "kullanım: python space_explore.py <space> read <kitap> <sayfa>\n")
+        return 2
+    if page < 1:
+        sys.stderr.write("hata: sayfa pozitif bir tam sayı olmalı (ör. 174).\n")
+        return 2
+    needle = fold(clean_text(book_arg))
+    if not needle:
+        sys.stderr.write("hata: kitap adı boş olamaz. kullanım: python space_explore.py <space> read <kitap> <sayfa>\n")
+        return 2
+
+    cleaned = space / "cleaned"
+    clean_slugs = []
+    if cleaned.is_dir():
+        try:
+            clean_slugs = sorted(d.name for d in cleaned.iterdir()
+                                 if d.is_dir() and (d / f"{d.name}.md").is_file())
+        except OSError:
+            clean_slugs = []
+    book = None
+    if clean_slugs:
+        b2, _sug = resolve_book(book_arg, clean_slugs)
+        if b2:
+            book = b2
+    if book:
+        blocks = _cleaned_md_blocks(cleaned / book / f"{book}.md")
+        if blocks is not None:
+            hit_blocks = blocks.get(page)
+            if hit_blocks:
+                lines = []
+                for i, body in enumerate(hit_blocks, 1):
+                    etiket = f"cleaned/{book}/{book}.md"
+                    if len(hit_blocks) > 1:
+                        etiket += f" ({i}/{len(hit_blocks)})"
+                    lines.append(f"[{book} s.{page}] {etiket}")
+                    lines.append(body.strip())
+                    lines.append("")
+                lines.append(f"(s.{page} → {len(hit_blocks)} blok; {time.time() - t0:.2f} sn · "
+                             f"atıf: [K: {book}, s.{page}])")
+                finish("\n".join(lines), budget)
+                return 0
+            info = _meta_book_info(space, book)
+            if info is None:
+                info = {"chunks": 0, "maxp": (max(blocks) if blocks else 0)}
+            if info["maxp"] == 0 and info["chunks"] > 0:
+                txt = (f"sayfa bilgisi yok: '{book}' eserinde sayfa işareti yok (p0=0); sayfa atfı yapılamaz.\n"
+                       f"bunun yerine: [K: {book}] diye atıf yapın; search \"sorgu\" · entity \"ad\" · card \"ad\" kullanın.")
+            elif info["maxp"]:
+                ek = f"; toplam {fmt_n(info['chunks'])} chunk" if info["chunks"] else ""
+                txt = (f"bulunamadı: '{book}' s.{page} için blok yok "
+                       f"(sayfa/blok aralığı 1–{info['maxp']}{ek}).")
+            else:
+                txt = f"bulunamadı: '{book}' s.{page} için blok yok (cleaned md'de sayfa işareti yok)."
+            finish(txt, budget)
+            return 0
+        # cleaned md var ama <!-- s.N --> yok: meta varsa eski yol; yoksa sayfa bilgisi yok mesajı
+        if not meta_files(space):
+            txt = (f"sayfa bilgisi yok: '{book}' cleaned md'sinde <!-- s.N --> işareti yok ve vektör meta yok.\n"
+                   f"bunun yerine: [K: {book}] diye atıf yapın; search \"sorgu\" · entity \"ad\" · card \"ad\" kullanın.")
+            finish(txt, budget)
+            return 0
+        return _cmd_read_meta(space, book_arg, page, budget, t0)
+    if not meta_files(space):
+        if clean_slugs:
+            msg = f"hata: kitap bulunamadı: '{book_arg}'."
+            near = sorted(clean_slugs, key=lambda s: (-len(set(needle.split("-")) & set(fold(s).split("-"))), s))[:10]
+            msg += "\nbenzer/örnek kitaplar: " + ", ".join(near)
+            msg += "\nkullanım: python space_explore.py <space> read <kitap> <sayfa>  (eser listesi: books)"
+            sys.stderr.write(msg + "\n")
+            return 2
+        sys.stderr.write("hata: vektör meta dosyası yok (index/vector/_all.meta.jsonl) — read yapılamaz.\n")
+        return 1
+    return _cmd_read_meta(space, book_arg, page, budget, t0)
+
+
 # --------------------------------------------------------------------------- #
 # Komut: stats
 # --------------------------------------------------------------------------- #
@@ -856,6 +1186,10 @@ def cmd_stats(space, budget):
         ("outputs/logs/graph_edges_clean.jsonl", logs / "graph_edges_clean.jsonl", "lines"),
         ("index/toc.jsonl", idx / "toc.jsonl", "lines"),
         ("index/entity_index.tsv", idx / "entity_index.tsv", "lines_minus_header"),
+        ("index/symbols.tsv", idx / "symbols.tsv", "lines_minus_header"),
+        ("index/tables/tables.jsonl", idx / "tables" / "tables.jsonl", "lines"),
+        ("index/slides.jsonl", idx / "slides.jsonl", "lines"),
+        ("index/repo_map.md", idx / "repo_map.md", "size"),
         ("index/space_map.json", idx / "space_map.json", "size"),
         ("manifest.json", space / "manifest.json", "size"),
         ("SPACE_GUIDE.md", space / "SPACE_GUIDE.md", "size"),
@@ -886,6 +1220,52 @@ def cmd_stats(space, budget):
 
 
 # --------------------------------------------------------------------------- #
+# Yeni komutlar: table / slide (space_ofis) · symbol / def / repo (space_kod)
+# --------------------------------------------------------------------------- #
+def _modul_cagir(modname, funcname, *args, **kwargs):
+    """space_ofis/space_kod'u lazy import edip komutu çağırır; her durumda str döner."""
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    try:
+        mod = importlib.import_module(modname)
+    except Exception as e:
+        return f"hata: {modname} modülü bulunamadı ({type(e).__name__}: {e})"
+    fn = getattr(mod, funcname, None)
+    if not callable(fn):
+        return f"hata: {modname}.{funcname} bulunamadı"
+    try:
+        out = fn(*args, **kwargs)
+    except Exception as e:
+        return f"hata: {modname}.{funcname}: {type(e).__name__}: {e}"
+    return out if isinstance(out, str) else str(out or "")
+
+
+def cmd_harici(space, args):
+    """table/slide/symbol/def/repo → space_ofis/space_kod (lazy). hata: → stderr + rc 1."""
+    c = args.cmd
+    if c == "table":
+        out = _modul_cagir("space_ofis", "cmd_table", space, args.book, args.sheet,
+                           range_=getattr(args, "range_", None), formula=bool(getattr(args, "formula", False)))
+    elif c == "slide":
+        out = _modul_cagir("space_ofis", "cmd_slide", space, args.book, args.no)
+    elif c in ("symbol", "def"):
+        out = _modul_cagir("space_kod", "cmd_symbol", space, args.name, limit=args.limit)
+    elif c == "repo":
+        out = _modul_cagir("space_kod", "cmd_repo", space, args.name, tree=args.tree,
+                           symbols=args.symbols, hot=args.hot, file=args.file)
+    else:
+        sys.stderr.write(f"hata: bilinmeyen komut: {c}\n{USAGE}")
+        return 2
+    out = str(out or "")
+    if out.startswith("hata:"):
+        sys.stderr.write(out.rstrip("\n") + "\n")
+        return 1
+    finish(out, args.max_tokens)
+    return 0
+
+
+# --------------------------------------------------------------------------- #
 # Argüman ayrıştırma + dağıtım
 # --------------------------------------------------------------------------- #
 def build_parser():
@@ -900,20 +1280,40 @@ def build_parser():
                     help="çıktı token bütçesi (varsayılan 1200)")
     sub = ap.add_subparsers(dest="cmd", metavar="<komut>")
     sub.add_parser("overview", parents=[common], help="space özeti")
-    sub.add_parser("books", parents=[common], help="kitap listesi")
+    sub.add_parser("books", parents=[common], help="eser listesi (tür, chunk, sayfa)")
     p = sub.add_parser("toc", parents=[common], help="kitabın başlıkları")
     p.add_argument("book", help="kitap slug'ı")
     p.add_argument("--page", type=int, default=None, help="yalnız bu sayfadaki başlıklar")
     p = sub.add_parser("search", parents=[common], help="lexical BM25 araması")
     p.add_argument("query", help="sorgu metni")
     p.add_argument("--k", type=int, default=5, help="sonuç sayısı (varsayılan 5)")
+    p.add_argument("--kind", default=None,
+                   help="tür süzgeci: code (py+repo), py, repo, xlsx, book (varsayılan: tümü)")
     p = sub.add_parser("card", parents=[common], help="fact-card arama")
     p.add_argument("name", help="kart/varlık adı (parça)")
     p = sub.add_parser("entity", parents=[common], help="graf varlığı + ilişkileri")
     p.add_argument("name", help="varlık adı (parça)")
-    p = sub.add_parser("read", parents=[common], help="sayfanın chunk metni")
-    p.add_argument("book", help="kitap slug'ı")
-    p.add_argument("page", help="sayfa numarası")
+    p = sub.add_parser("read", parents=[common], help="sayfa/blok tam metni (cleaned md → meta)")
+    p.add_argument("book", help="eser slug'ı")
+    p.add_argument("page", help="sayfa/blok numarası")
+    p = sub.add_parser("table", parents=[common], help="tablo/sheet kesiti (space_ofis)")
+    p.add_argument("book", help="eser slug'ı")
+    p.add_argument("sheet", help="sayfa no veya sheet adı")
+    p.add_argument("--range", dest="range_", default=None, metavar="A1:D10", help="hücre aralığı")
+    p.add_argument("--formula", action="store_true", help="yalnız formül satırları")
+    p = sub.add_parser("slide", parents=[common], help="slayt içeriği (space_ofis)")
+    p.add_argument("book", help="sunum slug'ı")
+    p.add_argument("no", help="slayt numarası (1-tabanlı)")
+    for ad in ("symbol", "def"):
+        p = sub.add_parser(ad, parents=[common], help="sembol yeri/tanımı (index/symbols.tsv)")
+        p.add_argument("name", help="sembol adı (parça)")
+        p.add_argument("--limit", type=int, default=10, help="en fazla sonuç (varsayılan 10)")
+    p = sub.add_parser("repo", parents=[common], help="repo haritası / dilim (index/repos)")
+    p.add_argument("name", help="repo slug'ı (parça)")
+    p.add_argument("--tree", action="store_true", help="dosya ağacı")
+    p.add_argument("--hot", action="store_true", help="git'te sıcak dosyalar")
+    p.add_argument("--file", default=None, metavar="YOL", help="tek dosya özeti")
+    p.add_argument("--symbols", default=None, metavar="AD", help="repoda sembol arama")
     sub.add_parser("stats", parents=[common], help="dosya bazlı sayımlar")
     return ap
 
@@ -945,13 +1345,15 @@ def main(argv=None):
     if cmd == "toc":
         return cmd_toc(space, args.book, args.page, args.max_tokens)
     if cmd == "search":
-        return cmd_search(space, args.query, args.k, args.max_tokens)
+        return cmd_search(space, args.query, args.k, args.max_tokens, kind_filter=getattr(args, "kind", None))
     if cmd == "card":
         return cmd_card(space, args.name, args.max_tokens)
     if cmd == "entity":
         return cmd_entity(space, args.name, args.max_tokens)
     if cmd == "read":
         return cmd_read(space, args.book, args.page, args.max_tokens)
+    if cmd in ("table", "slide", "symbol", "def", "repo"):
+        return cmd_harici(space, args)
     if cmd == "stats":
         return cmd_stats(space, args.max_tokens)
     sys.stderr.write(f"hata: bilinmeyen komut: {cmd}\n{USAGE}")

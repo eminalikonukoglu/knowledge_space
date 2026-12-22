@@ -563,5 +563,92 @@ class KitapTemizleTests(BatchExtractTestBase):
         self.assertFalse((self.tmp / "x").exists())
 
 
+class GrafKindFiltresiTests(BatchExtractTestBase):
+    """LLM grafı yalnız kind == "book" chunk'larına uygulanır (plan §3.6)."""
+
+    def setUp(self):
+        super().setUp()
+        # beta: py, gama: xlsx -> graf dışı; delta: bozuk _meta.json -> book;
+        # epsilon: _meta.json kind'sız ({}) -> book; alfa: _meta.json yok -> book
+        (self.space / "cleaned" / "beta" / "_meta.json").write_text(
+            '{"kind": "py"}', encoding="utf-8")
+        (self.space / "cleaned" / "gama" / "_meta.json").write_text(
+            '{"kind": "xlsx"}', encoding="utf-8")
+        (self.space / "cleaned" / "delta" / "_meta.json").write_text(
+            "{bu bozuk json", encoding="utf-8")
+        d = self.space / "cleaned" / "epsilon"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "epsilon.md").write_text(chunk_text("epsilon"), encoding="utf-8")
+        (d / "_meta.json").write_text("{}", encoding="utf-8")
+        self.book_hashes = {chunk_hash(b) for b in ("alfa", "delta", "epsilon")}
+
+    def test_load_chunks_yalniz_book_kind_dondurur(self):
+        be = self.load()
+        be.PETEK_ROOT = self.space
+        chunks = be.load_chunks()
+        self.assertEqual({c["file"] for c in chunks}, {"alfa", "delta", "epsilon"})
+        self.assertEqual(be.chunk_hashleri(chunks), self.book_hashes)
+        # --kitap filtresi de aynı kurala tabidir
+        self.assertEqual(be.load_chunks("beta"), [])
+        self.assertEqual(be.load_chunks("gama"), [])
+        self.assertEqual({c["file"] for c in be.load_chunks("delta")}, {"delta"})
+        self.assertEqual({c["file"] for c in be.load_chunks("epsilon")}, {"epsilon"})
+        self.assertEqual(be._chunk_kind(self.space / "cleaned" / "beta" / "beta.md"), "py")
+        self.assertEqual(be._chunk_kind(self.space / "cleaned" / "delta" / "delta.md"), "book")
+
+    def test_main_state_budama_graf_disi_hashleri_budar(self):
+        be = self.load()
+        logs = self._loglar() if hasattr(self, "_loglar") else self.space / "outputs" / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        anahtarlar = [chunk_hash(b) for b in ("alfa", "beta", "gama", "delta", "epsilon")]
+        anahtarlar.append("bayat0000000")
+        (logs / "extract_state.json").write_text(
+            json.dumps({h: "ok" for h in anahtarlar}), encoding="utf-8")
+        llm = FakeLLM(lambda n, p: ok_response(p))
+        rc, out = self.run_main(be, llm, "--batch-size", "5")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("budanan=3", out)                # beta + gama + bayat budandı
+        self.assertIn("chunk=3 todo=0 batch=0", out)   # yalnız book chunk'ları; hepsi state'te
+        self.assertEqual(len(llm.calls), 0)            # graf dışı türler için LLM çağrılmadı
+        self.assertEqual(set(self.state()), self.book_hashes)
+
+    def test_main_bos_state_yalniz_book_chunklarini_ceker(self):
+        be = self.load()
+        llm = FakeLLM(lambda n, p: ok_response(p))
+        rc, out = self.run_main(be, llm, "--batch-size", "5")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("chunk=3 todo=3 batch=1", out)
+        self.assertEqual(set(self.state()), self.book_hashes)
+        self.assertEqual({e["file"] for e in self.jsonl("graph_entities.jsonl")},
+                         {"alfa", "delta", "epsilon"})
+        self.assertEqual({e["file"] for e in self.jsonl("graph_edges.jsonl")},
+                         {"alfa", "delta", "epsilon"})
+        self.assertTrue(all("MARKER_BETA" not in p and "MARKER_GAMA" not in p for p in llm.calls))
+
+    def test_temizle_graf_disi_kindte_de_eski_kayitlari_temizler(self):
+        be = self.load()
+        logs = self.space / "outputs" / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        ents = [
+            {"h": "h1", "file": "beta", "name": "B1", "type": "KAVRAM"},
+            {"h": "h2", "file": "alfa", "name": "A1", "type": "KAVRAM"},
+        ]
+        edges = [{"h": "h1", "file": "beta", "from": "B1", "to": "B2", "type": "ILISKI"}]
+        (logs / "graph_entities.jsonl").write_text(
+            "".join(json.dumps(x) + "\n" for x in ents), encoding="utf-8")
+        (logs / "graph_edges.jsonl").write_text(
+            "".join(json.dumps(x) + "\n" for x in edges), encoding="utf-8")
+        (logs / "extract_state.json").write_text(
+            json.dumps({chunk_hash("beta"): "ok", chunk_hash("alfa"): "ok"}), encoding="utf-8")
+        rc, out = self.run_main(be, None, "--kitap", "beta", "--temizle")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("kitap=beta silinen_varlik=1 silinen_iliski=1 state_silinen=1", out)
+        self.assertEqual(self.jsonl("graph_entities.jsonl"),
+                         [ents[1]])              # beta satırı gitti, alfa kaldı
+        self.assertEqual(self.jsonl("graph_edges.jsonl"), [])
+        self.assertEqual(set(self.state()), {chunk_hash("alfa")})
+        self.assertEqual(len(list(logs.glob("_graf_bak_*"))), 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

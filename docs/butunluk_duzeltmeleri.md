@@ -191,6 +191,10 @@ python scripts/batch_extract.py --petek D:\kovan\spaces\aero-control --batch-siz
 
 Varsayılan davranış (`--temizle` yok) değişmedi.
 
+### 2.3 LLM grafı yalnız `kind == "book"` (plan §3.6)
+
+`GRAF_KINDS = ("book",)`; `load_chunks` (ve `--kitap` filtresi) cleaned md'nin klasöründeki `_meta.json` içindeki `kind`'a bakar; `_meta.json` yoksa, bozuksa veya `kind` yoksa `"book"` sayılır. `xlsx/pptx/csv/html/epub/ipynb/py/repo/docx` gibi türler graf dışıdır; state budama (`chunk_hashleri`) yalnız book chunk'larını geçerli sayar ve graf dışı türlerin hash'leri state'ten budanır. `--kitap <slug> --temizle`, kitap artık graf dışı türde olsa bile eski graf satırlarını/state hash'lerini temizlemeye devam eder (`_load_chunks_raw`; tür filtresi yok).
+
 ---
 
 ## 3. Testler ve komutlar
