@@ -300,3 +300,26 @@ Red muhasebesi düzeltmesi: README'deki "26" hatalıydı → **42 reddedilen (17
 
 **Final (72 kitaplık korpus, etkin eşik 0,12): 30/30 kabul — 29 KOVAN-native + 1 LightRAG-fallback (ac002 rr=0,06) · 0 RED · 0 hata.** Toplam 785 sn (~13,1 dk) · medyan 21,7 sn/soru · native 29/29 `[K#]`+`[G#]` · 20/30 dürüstlük notu. `docs/faz1_kabul_30.md` güncel.
 **Test:** `python -m unittest discover -s tests` → **189 test OK**. **Düzeltmeler:** `grind_state` kart temeli 72 kitaba güncellendi (gereksiz kart yeniden üretimi önlendi); README "10 altın soru" → 30.
+
+---
+
+# 20. 2026-12-22 (6. tur) — Kapasite uygulaması (5 ajan) + tam metin + 5. tur veri kapanışı (72 → 90 eser)
+
+**5 ajan (Dalga A/B; commit'ler `894fb08` + `19238fd`; plan D26 `docs/kapasite_uygulama_plani_5ajan.md`):**
+- **U1 ofis/format:** `ofis_donustur.py` (xlsx/xlsm/pptx/csv/tsv/html/epub/ipynb; stdlib A + openpyxl/python-pptx/calamine B), `space_ofis.py` (`table`/`slide`), `metin_donustur.py` (12 uzantı, UTF-16/ikili ret, docx zengin, `intake_dogrula`).
+- **U2 temsil/tazelik:** `build_vector_index.py` (`t[:500]` kaldırıldı → tam metin; meta v2 `kind/loc/symbol`; `md_sha1` stamp; atomik), `meta_onar.py` (yeniden gömmeden onarım), `ask_kovan.py` (chunk başına ≤1800 kar; 4000/8000 token bütçe). **Reranker pencere düzeltmesi (Dalga C):** tam metin + 512 token skorları çökertti (xtra17 0.8461→0.0213); `pencere_bol` 500/250 + `rerank_puanla` (pencere max'ı) eski ayrımı geri getirdi (`docs/temsil_derinligi_uygulama.md` §10).
+- **U3 kod/repo:** `kod_donustur.py` (Python AST sembol sayfaları, `symbols.jsonl`), `repo_donustur.py` (git ls-files/.gitignore, repo_map, files.tsv), `sembol_indeksi.py` (`index/symbols.tsv`), `space_kod.py` (`symbol`/`def`/`repo`). Runtime smoke: 49 py → 759 sembol.
+- **U4 güvenlik/bütünlük:** `gizlilik_tara.py` (9 desen + PII opsiyonu, dosya adı reddi, OLE/makro/zip-bomb/harici formül), `marker_runner.py` (`done` tazelik, `_log_ok` düzeltme, `native_kalite` kapısı: 67/67 temiz–5/5 bozuk, `marker_dilimli` bağlama, rc=2), `batch_extract.py` (state budama, `--kitap --temizle`, `GRAF_KINDS=("book",)`).
+- **U5 entegrasyon/paket:** `space_pack.py` v2 (`kovan-space/2`: kind/layers/symbols/tables/slides/repo_map/has_raw), `kovan_grind.py` (14 uzantı, repo klasörü intake, gizlilik/makro kontrolleri, convert 4 alt adım, norm=graf_norm+kanit_sayfa, cards=kart_sayfa+md-sha tetiği), `space_explore.py` (`read` cleaned md'den tam sayfa, `table/slide/symbol/def/repo`, `search --kind`, camelCase tokenizer, `books` 90 eser 1200 token'a tam sığar, `overview` v2), `SPACE_GUIDE` şablonu.
+- **Kütüphaneler (Dalga 0):** 7 paket → 9 kurulum: openpyxl 3.1.5, python-calamine 0.11.0, python-pptx 1.0.2, python-docx 1.2.0, mammoth 1.13.1, tree-sitter 0.27.0, tree-sitter-language-pack 2.2.0 (MIT/BSD). Red: markitdown (onnxruntime import çöküşü), docling (torch/ağır), kreuzberg (opsiyonel yedek), ebooklib/detect-secrets/oletools/trafilatura (AGPL/gereksiz bağımlılık).
+- **Ek (kullanıcı isteği):** `scripts/kovan_panel.py` + `docs/panel.md` — hafif stdlib arayüz (`http://127.0.0.1:8090/`): kuyruk + ilerleme %, aşamalar, kaynaklar (CPU/RAM/GPU/disk/süreçler), çıktılar (manifest v2: eser/chunk/varlık/ilişki/kart…, oranlar, boyutlar, katmanlar, eser listesi), her tür dosya/klasör yükleme + metin yapıştırma; 16 test.
+
+**Dalga C — veri hattı (gerçek space; `docs/korpus_ogutme_3_2026-12-22.md`):**
+- `meta_onar`: 71 kitap tam metne onarıldı (npy'a dokunulmadı), naval `yeniden_gomme_gerekli`; `_all` 23.616 → **23.625**, 53,3 MB, medyan 2.046 kar, 500'de kesik %0,1 (yedek `_meta_bak_20261222_160558`).
+- `marker_runner`: 19/19 native — 18 yeni PDF (12 NASA + 6 arXiv, 277 s.) + bayat `helicopter-flight-dynamics` (md birebir aynı çıktı) → cleaned **72 → 90 eser**.
+- `build_vector_index` (20 sn): naval 21 → **362** chunk + 18 kitap **250** chunk; `_all` **24.216 × 1024** (24.219 − 3 kopya), 54,9 MB; 90 stamp (`_bak_naval_20261222_160753`).
+- Graf: naval eski 289 varlık/125 ilişki silindi (`_graf_bak_20261222_160908`); `batch_extract` 442 pencere: 89 batch (75 ok, 70 chunk hata) → retry 35 batch (68 ok) → retry 2 batch (2 ok) = **442/442**; state 14.066 (budanan 1.313). `graf_norm`: **120.330 varlık / 91.314 ilişki**. `kanit_sayfa`: **81.534 (%89,3)**.
+- Kartlar: **117.631** (float16 229,7 MB; 785 sn; eski `_bak_20261222_170149`); `kart_sayfa`: 91.381 satır (**%77,7**); `space_pack` v2: manifest 28,9 KB, toc 1.727, entity_index 117.126, space_map 42,4 KB.
+- **Eşik:** ilk kalibrasyon (pencere öncesi) örtüşme → `onerilen_esik=null`; pencere düzeltmesi sonrası: in-domain 29 min **0,2600** (medyan 0,9004) · OOD max **0,1376** → güvenli **[0,1376, 0,2600]**, önerilen **0,19** (önceki 0,12; ikinci petek 0,03; `docs/esik_kalibrasyon.md` §6).
+- **30 soru eval (0,19):** **30/30 — 29 native + 1 LightRAG-fallback (ac002 rr=0,06) · 0 RED · 0 hata**; toplam 1.574 sn (~26,2 dk), medyan 43,4 sn; native 29/29 `[K#]`+`[G#]`; 15/30 dürüstlük notu. `docs/faz1_kabul_30.md` güncel.
+- **Test:** `python -m unittest discover -s tests` → **459 test OK** (227 taban → +232; 5 ajan + reranker penceresi 12 + panel 16).

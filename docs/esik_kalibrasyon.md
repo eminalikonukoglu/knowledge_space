@@ -210,3 +210,23 @@ KOVAN_RR_ESIK=0.5 -> etkin_esik: 0.5 | kaynak: env | etkin_esik(): 0.5
 max, fallback_min, fallback_max, kaynak, sorular[]}`, `ood{n, min, medyan, p95, max, sorgular[]}`,
 `mevcut_esik_analizi`, `onerilen_esik_analizi`, `yonlendirme_degisir_mi`.
 `hybrid_ask.etkin_esik()` bu dosyadan yalnızca `onerilen_esik` alanını okur.
+
+---
+
+## 6. tur (2026-12-22) — tam metin + reranker pencere düzeltmesi sonrası yeniden kalibrasyon
+
+P0-1 ile chunk meta tam metne dönünce (`t[:500]` kalktı) reranker'a giden metin 500 karakterden 2400+ karaktere çıktı; `CrossEncoder(max_length=512)` uzun pasajlarda skorları çökertti (ör. xtra17 native-beklenen: **0.8461 → 0.0213**; xtra11 0.2551 → 0.1678; OOD "Gökdelenlerde rüzgar yükü…" 0.1186) ve ilk kalibrasyon **örtüşme** verdi (`max_ood=0.1186 ≥ min_native=0.0213` → `onerilen_esik=null` uyarısı). O hatalı çıktı `outputs/logs/_esik_bak_20261222_171542/` altında saklıdır (eski 72-kitaplık 0.12 kalibrasyonu da aynı yedekte).
+
+**Çözüm:** `ask_kovan.rerank_puanla` — aday chunk 500 kar / 250 adım pencerelere bölünür, tüm (soru, pencere) çiftleri tek partide skorlanır, adayın skoru **pencerelerinin maksimumu**dur (`docs/temsil_derinligi_uygulama.md` §10). Pencere skorları eski ayrımı geri getirdi (xtra17 0.8461, xtra11 0.4096, ac001 0.4207, xtra2 0.9097; OOD gökdelen 0.0248, rüzgar türbini 0.0559). Sorgu başına ~157–243 çift ≈ 1,5–2,2 sn (GPU).
+
+**Yeni kalibrasyon (90 eser, 24.216 tekil chunk, 55 sorgu, 161,3 sn; `--mevcut-esik 0.12`):**
+
+| Küme | n | Özet |
+|---|---|---|
+| In-domain native-beklenen | 29 | min **0,2600** · p5 0,4898 · medyan 0,9004 · max 0,9964 |
+| In-domain fallback-beklenen (ac002) | 1 | rr 0,0633 |
+| OOD | 25 | min 0,0001 · medyan 0,0034 · p95 0,0943 · max **0,1376** |
+
+- **Güvenli aralık [0,1376, 0,2600] · önerilen eşik 0,19** (geometrik orta; `outputs/logs/esik_kalibrasyon.json`; rapor kopyası `outputs/testler/esik_kalibrasyon.md`).
+- Mevcut 0,12 ile: in-domain 29/30 native, fallback 1/30; OOD 24/25 fallback (1 OOD native — `max_ood=0.1376 > 0.12`). Yeni 0,19 ile: native-beklenen **29/29 native**, OOD **25/25 fallback** → yönlendirme değişir; eşik dosyası bu yüzden 0,19'a güncellendi.
+- 30 soruluk eval ve `faz1_kabul_30.md` bu eşikle (0,19) üretildi; ayrıntılar `docs/korpus_ogutme_3_2026-12-22.md` ve `docs/kapasite_uygulama_kaydi.md` §5.

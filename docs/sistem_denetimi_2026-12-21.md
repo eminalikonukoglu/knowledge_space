@@ -158,3 +158,25 @@ Veri katmanı (vektör + graf + 82.947 kart) ve hibrit cevap hattı **vizyonun �
 | İnsan onayı · `ingest_bak` · D17-D20 | ⏳ | insan onayı sütunu boş · kullanıcı kararı · ertelenmiş kararlar |
 
 **Güncel (72 kitap):** 23.616 chunk · 116.171 varlık · 87.283 ilişki · 113.588 kart · 69 PDF / 25.688 s. + 3 md · **30/30 kabul (29 native + 1 fallback; eşik 0,12)** · 189 test.
+
+---
+
+## 8. 6. tur (2026-12-22) — kapasite uygulaması (5 ajan, K1–K5 P0'ları) + veri kapanışı
+
+| Açık madde (K1–K5) | Durum | Kanıt |
+|---|---|---|
+| B1 `t[:500]` kırpması / tam metin meta | ✅ | `build_vector_index` (`text=t`, meta v2, `md_sha1` stamp, atomik); `meta_onar.py`: 71 kitap yeniden gömülmeden onarıldı; `_all` 23.616→23.625; 54,9 MB; medyan 2.046 kar; `test_vektor_meta` 32 + `test_meta_onar` 11 |
+| B2 revizyon körlüğü / bayat katmanlar | ✅ | `stamp` sha1 tazelik; `stage_cards` md-sha tetiği; `batch_extract` state budama (1.313) + `--kitap --temizle`; `marker_runner.done()` mtime; naval yeniden gömüldü (21→362), helikopter bayat md yeniden dönüştü (aynı sha) |
+| B3 `read` tam metin | ✅ | `space_explore read` doğrudan `cleaned/<slug>/<slug>.md`'den `<!-- s.N -->` blokları (eski meta yolu fallback); `read flight-dynamics-principles 185` tam sayfa |
+| B4 çoklu format: ofis + kod + repo | ✅ | `ofis_donustur` (xlsx/xlsm/pptx/csv/tsv/html/epub/ipynb; A stdlib + B kütüphane), `metin_donustur` 12 uzantı, `kod_donustur` (Python AST), `repo_donustur` (git ls-files/.gitignore, repo_map, files.tsv), `space_ofis`/`space_kod`; `space_explore table/slide/symbol/def/repo`, `search --kind`, camelCase tokenizer; `test_ofis` 21 · `test_kod` 24 · `test_repo` 10 · `test_entegrasyon` 21 |
+| B5 gizlilik / güvenlik | ✅ | `gizlilik_tara.py`: 9 desen + PII opsiyonu + dosya adı reddi + OLE/makro/zip-bomb/harici formül + HTML uyarısı; dönüştürücülerde `redakte` hook'u; intake'te `rejected/gizli`; `test_gizlilik` 30 |
+| B6 native OCR kapısı + dilimli OCR | ✅ | `marker_runner.native_kalite`: 72 cleaned kitapta 67/67 temiz kabul, 5/5 bozuk red (aircraft-flight-dynamics-and-control, adaptive-control, nonlinear-systems, optimal-state-estimation, aeroelasticity); `marker_dilimli` bağlandı (RAM yetersiz veya ≥100 sayfa); `--kuru-kosu`; `test_marker_dilimli` 58 |
+| B7 grinder `kanit_sayfa`/`kart_sayfa` | ✅ | `stage_norm` = graf_norm + kanit_sayfa; `stage_cards` = build_fact_cards + kart_sayfa; `stage_convert` = marker + metin + kod + repo; `test_grinder` 31 |
+| B8/B9 paket v2 + manifest tutarlılığı | ✅ | `space_pack` `kovan-space/2`: counts (eser/chunk/varlık/ilişki/kart/sembol/tablo/slayt/repo/kod), kinds, layers (9), books[].kind/has_raw/has_raw_pdf/symbols; 72 kitapta ham PDF 87→69 eşleşen + 18 bekleyen + 3 ham'sız doğru not; `books` 90 eser 1200 token'a sığar; `test_pack_v2` 13 |
+| B10 18 PDF + naval veri kapanışı | ✅ | cleaned 72→**90 eser**; `_all` **24.216**; graf **120.330 / 91.314** (%89,3 sayfa); kart **117.631** (%77,7); toc 1.727; `docs/korpus_ogutme_3_2026-12-22.md` |
+| Reranker skor kayması (tam metin) | ✅ düzeltildi | `ask_kovan.rerank_puanla` 500/250 pencere max'ı; ilk kalibrasyon örtüşme (`null`) → yeni kalibrasyon **0,19** ([0,1376, 0,2600]); `test_rerank_pencere` 12 |
+| Hafif arayüz (kullanıcı isteği) | ✅ | `scripts/kovan_panel.py` (stdlib HTTP, port 8090): kuyruk/ilerleme %, aşamalar, CPU/RAM/GPU/disk/süreçler, çıktı sayaçları, katmanlar, eserler, her tür dosya/klasör yükleme; `docs/panel.md`; `test_panel` 16 |
+
+**Kalan (7. tur / P1):** 5 bozuk OCR kitabın yeniden OCR'ı (ayrı GPU gece işi) · tree-sitter çok dil (kurulu, P1-1'de bağlanacak) · çağrı grafiği (`calls.tsv`), PDF tablo indeksi, toc onarımı, kart kanıtı 110-kar kesimi · `.xls/.ods/.ppt/.doc/.odt` · korpus 100 (90/100) · insan onayı · `ingest_bak` kararı · D17-D20.
+
+**Güncel (90 eser, 2026-12-22 akşam):** 24.216 chunk · 120.330 varlık · 91.314 ilişki · 117.631 kart · 87 PDF / 25.965 s. + 3 md · **30/30 kabul (29 native + 1 fallback; eşik 0,19)** · **459 test OK** · panel `http://127.0.0.1:8090/` · ayrıntı `docs/kapasite_uygulama_kaydi.md`.

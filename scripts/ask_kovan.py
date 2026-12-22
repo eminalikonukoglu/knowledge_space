@@ -1,7 +1,7 @@
 """KOVAN — uçtan uca cevap hattı (Faz 1 demo).
 
-soru -> bge-m3 vektor arama (top 24) -> bge-reranker (top 5)
-     -> LLM'e alintili pasajlar -> cevap + kaynak listesi
+soru -> bge-m3 vektor arama (top 24) -> bge-reranker (500/250 kar pencere max, top 5)
+     -> LLM'e alintili pasajlar (baglam butcesi ~4000/8000 token) -> cevap + kaynak listesi
 
 Kullanim:
   py ask_kovan.py "soru"            (tek soru)
@@ -35,6 +35,65 @@ BAGLAM_HEDEF_TOKEN = 4000 # hedef baglam butcesi (tahmini token = kar/4; kartlar
 BAGLAM_SERT_TOKEN = 8000  # sert tavan: asla asilmaz
 KAR_PER_TOKEN = 4
 
+# Reranker pencere duzeltmesi (Dalga C): tam metin meta sonrasi CrossEncoder(max_length=512) uzun
+# chunk'ta skorlari cokertiyordu (xtra17: 0.8461 -> 0.0213). Her aday W=500 kar / adim=250 kar
+# pencerelere bolunur, tum (soru, pencere) ciftleri tek predict'te skorlanir; aday skoru = max.
+RERANK_PENCERE_KAR = 500
+RERANK_ADIM_KAR = 250
+
+def pencere_bol(text, W=RERANK_PENCERE_KAR, stride=RERANK_ADIM_KAR):
+    """Metni W karakterlik, stride adimli kayan pencerelere boler (reranker icin).
+
+    - len(text) <= W ise [text] (bos metin -> [""]).
+    - Degilse start = 0, stride, 2*stride, ...; her pencere text[start:start+W]; son pencere
+      metnin sonunu icerir (start + W >= len(text) olunca durur; sonsuz dongu yok).
+    - Orn. 1200 kar, W=500, stride=250 -> 4 pencere: 0-500, 250-750, 500-1000, 750-1200.
+    """
+    W, stride = int(W), int(stride)
+    if W <= 0 or stride <= 0:
+        raise ValueError(f"W ve stride pozitif olmali: W={W}, stride={stride}")
+    text = text or ""
+    n = len(text)
+    if n <= W:
+        return [text]
+    out = []
+    start = 0
+    while start < n:
+        out.append(text[start:start + W])
+        if start + W >= n:
+            return out
+        start += stride
+    # buraya yalnizca stride >= W ise (atlamali) gelinir: son pencere metnin sonunu kapsasin
+    if out:
+        son = text[max(0, n - W):n]
+        if son != out[-1]:
+            out.append(son)
+    return out
+
+def rerank_puanla(rr, q, metinler):
+    """Reranker'i pencere bazli calistirir (saf yardimci; rr.predict disinda yan etki yok).
+
+    Her metin pencere_bol ile W=500/adim=250 pencerelere bolunur; tum (q, pencere) ciftleri TEK
+    rr.predict(pairs, show_progress_bar=False) cagrisinda skorlanir. Donen skor her metin icin
+    pencerelerinin MAKSIMUMUDUR (uzun chunk'in kuyrugundaki kanit 512 token sinirina takilmaz).
+    Donen: float listesi, uzunluk = len(metinler).
+    """
+    metinler = list(metinler)
+    if not metinler:
+        return []
+    pairs, araliklar = [], []
+    for metin in metinler:
+        parcalar = pencere_bol(metin)
+        bas = len(pairs)
+        pairs.extend((q, p) for p in parcalar)
+        araliklar.append((bas, len(pairs)))
+    ham = rr.predict(pairs, show_progress_bar=False)
+    ham = np.asarray(ham, dtype=np.float32).reshape(-1)
+    out = []
+    for bas, son in araliklar:
+        out.append(float(ham[bas:son].max()) if son > bas else 0.0)
+    return out
+
 def rerank_model():
     global MODEL_RR
     if MODEL_RR is None:
@@ -66,9 +125,9 @@ def retrieve(q, top_k=5, cand=24):
     qv = m.encode([q], normalize_embeddings=True).astype(np.float32)[0]
     sims = E @ qv
     top = np.argsort(-sims)[:cand]
-    pairs = [(q, meta[i]["text"]) for i in top]
     rr = rerank_model()
-    scores = rr.predict(pairs, show_progress_bar=False)
+    texts = [meta[i]["text"] for i in top]
+    scores = rerank_puanla(rr, q, texts)
     order = np.argsort(-np.asarray(scores))[:top_k]
     return [(meta[top[i]], float(scores[i])) for i in order]
 
@@ -113,7 +172,8 @@ def retrieve_cards(q, top_k=3, cand=12, esik=0.05):
     sims = _card_sims(E, qv)
     top = np.argsort(-sims)[:cand]
     rr = rerank_model()
-    scores = rr.predict([(q, meta[i]["text"]) for i in top], show_progress_bar=False)
+    texts = [meta[i]["text"] for i in top]
+    scores = rerank_puanla(rr, q, texts)
     order = np.argsort(-np.asarray(scores))[:top_k]
     return [(meta[top[i]], float(scores[i])) for i in order if float(scores[i]) >= esik]
 

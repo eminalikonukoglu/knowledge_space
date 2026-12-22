@@ -238,8 +238,9 @@ class TestAskHibritRED(unittest.TestCase):
         lr_mock.assert_not_called()
 
     def test_esik_esitligi_native(self):
-        # best_rr == RR_ESIK (0.15) -> native taraf (rr >= esik)
-        hits = [({"book": "flight-dynamics-principles", "p0": 169, "p1": 169}, ha.RR_ESIK)]
+        # best_rr == etkin esik (kalibrasyon dosyasi varsa o, yoksa RR_ESIK) -> native taraf (rr >= esik)
+        esik = ha.etkin_esik()
+        hits = [({"book": "flight-dynamics-principles", "p0": 169, "p1": 169}, esik)]
         r, _, lr_mock = self._calistir(hits)
         self.assertEqual(r["motor"], "KOVAN-native")
         lr_mock.assert_not_called()

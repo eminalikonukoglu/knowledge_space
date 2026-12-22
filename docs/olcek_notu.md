@@ -83,3 +83,17 @@ Yorum: 22k satırda IVF-PQ tek başına (refine'sız) PQ sıkıştırma hatası 
 - **Kartlar:** `cards.npy` koşu anında **float16** idi (A1 dönüşümü sonrası; 86.171 × 1024). Kart sayısı `manifest.json`'daki 82.947'den farklı olabilir (kartlar başka bir ajan tarafından yeniden üretilmiş olabilir); script dosyayı olduğu gibi okur. Kartların chunk'larla doğru orantılı büyüdüğü varsayımı projeksiyonda ayrıca belirtilmiştir.
 - **Projeksiyon:** 500k değerleri saf lineer ekstrapolasyondur (dosya, RAM, sorgu süresi, disk). Gerçek 500k'da BLAS ölçeklenmesi, disk I/O, indeks kurulum süresi ve ANN recall'ı farklı olabilir; ANN 500k'da ölçülmedi.
 - **Yazma güvenliği:** Script space içine yazmaz; LanceDB dizini geçici dizin altındadır (`%TEMP%\ivmex\olcek_lance`) ve her koşuda yeniden yaratılır.
+
+## 5. 6. tur güncellemesi (2026-12-22) — tam metin meta sonrası güncel boyutlar
+
+P0-1 (`t[:500]` kaldırıldı) ve 5. tur verisi (18 PDF + naval OCR) sonrası gerçek boyutlar (`aero-control`, 90 eser):
+
+| Dosya | Önce (72 kitap) | Şimdi (90 eser) |
+|---|---|---|
+| `index/vector/_all.npy` (float32 1024d) | 87,1 MB (22.298) → 92,3 MB (23.616) | **94,6 MB** (24.216 satır) |
+| `index/vector/_all.meta.jsonl` | 13,5 MB (metin 500 kar) | **54,9 MB** (tam metin; medyan 2.046 kar) |
+| `index/fact_cards/cards.npy` (float16) | 221,9 MB (113.588 kart) | **229,7 MB** (117.631 kart) |
+| `index/fact_cards/cards.jsonl` | 55,1 MB | **57,4 MB** |
+| `cleaned/` | 52,0 MB | **56,6 MB** (90 eser) |
+
+Tam metin meta dosya boyutunu ~4× büyüttü (13,5 → 54,9 MB); vektör arama bellek kullanımı değişmedi (`_all.npy` float32). 150–200k satır eşiğine kadar numpy brute-force hâlâ yeterlidir; eşik aşıldığında yukarıdaki mmap/LanceDB önerileri geçerlidir. `search` (BM25, `space_explore`) maliyeti tam metinle arttı: 24.216 chunk / 54,9 MB üzerinde 72 kitaplık kopyada ~2,7 sn (evaluasyon ve üretim yükü altında 10 sn'ye kadar çıkabilir; kabul sınırı < 5 sn, yüksüz koşuda doğrulanır).

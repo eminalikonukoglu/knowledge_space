@@ -38,8 +38,10 @@ tam metnidir; 500 karakterlik kırpma kaldırılmıştır. Vektörler zaten tam 
 `chunk_book(md)` ile yeniden üretip meta'yı değiştirir, `npy`'ye dokunmaz.
 
 Bunun tüketicilere etkisi:
-- `ask_kovan.retrieve`: reranker artık chunk'ın 500'ü değil tam metnini alır (CrossEncoder yine
-  `max_length=512` ile baştan keser; skor dağılımı değişebilir → Dalga C'de eşik yeniden kalibre).
+- `ask_kovan.retrieve`: reranker artık chunk'ın 500'ü değil tam metnini alır; CrossEncoder'ın
+  `max_length=512` sınırı uzun metinde skorları çökerttiği için **pencere bazlı puanlama** (500 kar
+  pencere / 250 kar adım, aday skoru = pencerelerin max'ı) eklendi — bkz. §10 "Reranker pencere
+  düzeltmesi (Dalga C)". Eşik bu düzeltmeden sonra Dalga C'de yeniden kalibre edilecek.
 - `ask_kovan.answer`: LLM'e giden bağlam `_prompt_kur` bütçesiyle sınırlanır (§4).
 - `space_explore search` (BM25) artık 52 M kar üzerinde çalışır (~4× yavaşlama beklenir; U5'in
   `docs/olcek_notu.md` notu ve Dalga C ölçümü).
@@ -223,13 +225,14 @@ Sabitler: `CHUNK_MAX_KAR=1800`, `CHUNK_BAS_KAR=1200`, `CHUNK_SON_KAR=500`,
 - **`answer(q, hits, cards=None)`**: aynı imza/dönüş `(text, seconds)`; `cards is None` ise
   `retrieve_cards(q)` (hata → `[]`); `prompt = _prompt_kur(q, hits, cards, _persona())`;
   `KovanLLM().ask(prompt)`.
-- **`retrieve`**: davranış aynı; ek olarak `_all.meta.jsonl` ile `_all.npy` satır sayısı uyuşmazsa
-  `ValueError` verir (sessiz kayma yok). `retrieve_cards` değişmedi.
+- **`retrieve`**: imza/dönüş biçimi aynı (`[(meta, float skor), ...]`, top_k); reranker artık
+  `rerank_puanla(rr, q, texts)` ile pencere bazlı çalışır (§10). Ek olarak `_all.meta.jsonl` ile
+  `_all.npy` satır sayısı uyuşmazsa `ValueError` verir (sessiz kayma yok). `retrieve_cards` da aynı
+  `rerank_puanla` yardımcısını kullanır; kart metni kısaysa tek pencere → davranış eskiyle aynı.
 
 Tipik durum (top-5 × ≤1800 + 3 kart) ≈ 2.000–2.600 token < 4000 → hiçbir şey düşmez; önceki 500-kar
-kırpığına göre LLM her chunk'ın başını + sonunu görür. Reranker hâlâ tam metin alır (512 token'da
-baştan kesilir) — parçalı rerank/paralel puanlama bu işin kapsamı dışıdır (K2 önerisi; Dalga C'de
-skor kayması ve eşik yeniden kalibrasyonu raporda).
+kırpığına göre LLM her chunk'ın başını + sonunu görür. Reranker'ın 512 token sınırı pencere bazlı
+puanlamayla aşıldı (§10); kalan iş: Dalga C'de eşik kalibrasyonu + 30 soru eval'in yeniden koşulması.
 
 ---
 
@@ -324,9 +327,11 @@ Get-ChildItem $v -Filter "*.stamp.json" | Remove-Item -Force   # meta_onar'in ya
    `sheets[].pages` içinde p0 arar (p0==p1), pptx'te `slides[].pages`, kodda `symbols.jsonl` `no==p0`
    (p0==p1). Bloklar tekil `<!-- s.N -->` ve ≤2400 kar olmalıdır (plan §3.2); aksi halde `chunk_book`
    sayfa gruplaması eski davranışla devam eder (tek uzun sayfa bölünmez).
-5. **`ask_kovan.retrieve` / `esik_kalibrasyon` / `hybrid_ask`**: reranker'a giden metin tam chunk
-   olduğundan RR skorları değişebilir; Dalga C'de `esik_kalibrasyon.py` yeniden koşulup eşik dosyası
-   güncellenmeli (plan risk tablosu). `hybrid_ask.kovan_cevap` aynı `answer(q, hits)` imzasını kullanır
+5. **`ask_kovan.retrieve` / `esik_kalibrasyon` / `hybrid_ask`**: reranker artık pencere bazlı
+   (500/250, max) çalışır (§10); `retrieve`/`retrieve_cards` imzası ve `(meta, skor)` dönüşü aynıdır,
+   `hybrid_ask.kovan_cevap` değişmez. Tam metin + pencere max sonrası RR skor dağılımı değiştiğinden
+   Dalga C'de `esik_kalibrasyon.py` yeniden koşulup eşik dosyası güncellenmeli, ardından 30 soru eval
+   tekrarlanmalı (plan risk tablosu). `hybrid_ask.kovan_cevap` aynı `answer(q, hits)` imzasını kullanır
    (kartlar `answer` içinde tembel çekilir); `_prompt_kur`/`_baglam_kur` saf fonksiyonlardır.
 6. **`ask_kovan.answer` kartlar**: `cards` açıkça `[]` verilirse `retrieve_cards` çağrılmaz (eski
    davranış); `cards=None` iken `retrieve_cards` hata verirse `[]` olur. Kartlar bütçe nedeniyle
@@ -351,8 +356,13 @@ $env:PYTHONIOENCODING = 'utf-8'
 $py = "D:/kovan/.venv/Scripts/python.exe"
 & $py -m unittest discover -s tests -p "test_vektor_meta.py" -v    # 32 test OK
 & $py -m unittest discover -s tests -p "test_meta_onar.py" -v      # 11 test OK
-& $py -m unittest discover -s tests                                # tam paket (U2: +43 test)
+& $py -m unittest discover -s tests -p "test_rerank_pencere.py" -v # 12 test OK (Dalga C, §10)
+& $py -m unittest discover -s tests                                # tam paket (U2: +55 test)
 ```
+
+`test_rerank_pencere.py` (Dalga C reranker pencere düzeltmesi) kapsamı §10.3'te; komşu testler
+`test_fixes` 14 OK · `test_ret_kalite` 15 OK · `test_esik_kalibrasyon` 21 OK · `test_portability`
+15 OK · `test_fact_cards` 15 OK.
 
 `test_vektor_meta.py` kapsamı: `meta_satiri` (kitap/py/xlsx/pptx/repo/aralık/bozuk meta), gömme öneki,
 stamp yaz/oku + `tazelik_karari` kararları (aynı sha → atla, md değişmiş → yeniden göm, stamp yok +
@@ -375,9 +385,10 @@ dosya/klasör oluşturmaz, CLI `KOVAN_SPACE` ile space seçimi, cleaned yoksa ç
 
 ## 9. Açık noktalar / riskler
 
-- **Reranker skor kayması**: tam metin + uzun chunk'lar (max 96.038 kar) CrossEncoder'da yine 512
-  token'da baştan kesilir; kuyruk kanıtı yalnız LLM bağlamında görünür. Eşik Dalga C'de yeniden
-  kalibre edilmeli; eval ≥29/30 kapısı korunur.
+- **Reranker skor kayması (çözüldü, §10)**: tam metin + uzun chunk'lar (max 96.038 kar) CrossEncoder'da
+  512 token'da baştan kesiliyordu (xtra17 0.8461 → 0.0213; kalibrasyon `onelerilen_esik=null`).
+  Pencere bazlı puanlama (500/250, max) eklendi; Dalga C'de kalibrasyon + eval yeniden koşulacak
+  (eval ≥29/30 kapısı korunur).
 - **`meta_onar` içerik değişimini aynı chunk sayısında göremez**: ilk koşuda stamp yoktur; satır
   sayısı aynı kaldıkça yeni md metni yazılır ama npy eski metnin vektörüdür. Bu durum `meta_onar`
   sonrası `build_vector_index --yenile <slug>` ile çözülür (veya md değişimi stamp yazıldıktan sonra
@@ -390,3 +401,80 @@ dosya/klasör oluşturmaz, CLI `KOVAN_SPACE` ile space seçimi, cleaned yoksa ç
   diyordu; görev tanımındaki `s.{p0}` kuralı uygulandı; ileride `null` istenirse tek satırlık değişim).
 - **Gerçek space'e yazılmadı**: bu ajan yalnız salt okunur doğrulama + temp kopya ile çalıştı;
   `meta_onar` gerçek koşusu Dalga C'de müdür tarafından §5 sırasıyla yapılacak.
+
+---
+
+## 10. Reranker pencere düzeltmesi (Dalga C)
+
+**Durum:** uygulandı (22 Aralık 2026, Dalga C'de yakalanan kalite regresyonu) · **Dosyalar:**
+`scripts/ask_kovan.py`, `tests/test_rerank_pencere.py` (yeni, 12 test), bu bölüm.
+
+### 10.1 Sorun
+Tam metin meta sonrası `ask_kovan.retrieve` reranker'a chunk'ın 500-kar kırpığı yerine **2400+ kar
+tam metnini** veriyordu. `CrossEncoder(..., max_length=512)` (bge-reranker-v2-m3) 512 token'dan
+uzun girdiyi baştan keser; uzun chunk'ların skorları çöktü ve kalibrasyon dağılımları örtüştü.
+Gerçek space'te (90 eser, 24.216 chunk, tam metin) ölçüm:
+
+| Soru | Eski 500-kar reranker girdisi | Şimdi tam metin | Pencere (W=500, stride=250) max |
+|---|---|---|---|
+| xtra17 (native-beklenen) | 0.8461 | **0.0213** | **0.8461** ✓ |
+| xtra11 (native-beklenen) | 0.2551 | 0.1678 | **0.4096** ✓ |
+| ac001 (native-beklenen) | 0.3059 | 0.1663 | **0.4207** ✓ |
+| xtra2 (native-beklenen) | — | 0.1695 | **0.9097** ✓ |
+| ac002 (fallback-beklenen) | 0.0633 | 0.0343 | 0.0633 |
+| OOD "Gökdelenlerde rüzgar yükü…" | 0.0168 | 0.0048 | 0.0248 |
+| OOD "Rüzgar türbini…" | 0.0344 | 0.0271 | 0.0559 |
+| OOD "Güneş Sistemi…" | — | 0.0009 | — |
+
+Sonuç: `esik_kalibrasyon.py` `önerilen_esik=null` verdi (max_ood 0.1186 ≥ min_native 0.0213;
+dağılımlar örtüştü) → eşik dosyası bozuldu; 30 soru eval 28/30'a düştü. Tipik 2400+ kar chunk'ta
+tam metin skoru, chunk'ın ilk 512 token'ının (500-kar başından da farklı bir kesit) skoruydu.
+
+### 10.2 Çözüm (`scripts/ask_kovan.py`)
+- Sabitler: `RERANK_PENCERE_KAR = 500`, `RERANK_ADIM_KAR = 250`.
+- **`pencere_bol(text, W=500, stride=250) -> list[str]`** (saf): `len(text) <= W` ise `[text]`
+  (boş metin `[""]`); değilse `start = 0, stride, 2*stride, …` için `text[start:start+W]` kayan
+  pencereler; `start + W >= len(text)` olunca durur → son pencere metnin sonunu içerir, sonsuz döngü
+  yok. `W=500, stride=250, 1200 kar` → 4 pencere: `0-500`, `250-750`, `500-1000`, `750-1200`
+  (son pencere 450 kar). `W/stride <= 0` → `ValueError`; `stride >= W` (atlamalı) durumda son
+  pencere `text[-W:]` ile sonu kapsayacak şekilde eklenir, boş pencere üretilmez.
+- **`rerank_puanla(rr, q, metinler) -> list[float]`** (saf; `rr.predict` dışında yan etki yok):
+  her metin için pencereler üretilir, **tüm `(q, pencere)` çiftleri tek `rr.predict(pairs,
+  show_progress_bar=False)` çağrısında** skorlanır, sonra her metin için **o metnin pencerelerinin
+  maksimumu** döner (uzunluk = `len(metinler)`; boş listede `predict` çağrılmaz). Böylece chunk'ın
+  herhangi bir 500-kar penceresindeki güçlü kanıt adayın skoruna yansır.
+- **`retrieve(q, top_k=5, cand=24)`**: `top = argsort(-sims)[:cand]`; `texts = [meta[i]["text"]
+  for i in top]`; `scores = rerank_puanla(rr, q, texts)`; `order = argsort(-scores)[:top_k]`;
+  `[(meta[top[i]], float(scores[i])) for i in order]` — imza, sıralama ve `(meta, skor)` dönüş
+  biçimi aynı. `rerank_model()` hâlâ `CrossEncoder(..., device=kp.device(), max_length=512)`.
+- **`retrieve_cards(q, top_k=3, cand=12, esik=0.05)`**: aynı `rerank_puanla` yardımcısını kullanır;
+  kart metinleri kısaysa tek pencere → skorlar ve `esik` davranışı eskiyle aynı (uzun kartta pencere
+  max'ı geçerli).
+- `answer` / `_prompt_kur` / `_baglam_kur` / çıktı biçimi / atıf biçimi **değişmedi**.
+
+### 10.3 Ölçüm ve maliyet
+- Kalite: yukarıdaki tablo — native-beklenen 4 soru pencere max ile eski 500-kar davranışını geri
+  kazanıyor (xtra17 0.8461, xtra11 0.4096, ac001 0.4207, xtra2 0.9097); OOD skorları düşük kalıyor
+  (0.0248–0.0559; ac002 fallback 0.0633) → native/OOD ayrımı yeniden kuruluyor.
+- Maliyet: sorgu başına ~157–243 `(soru, pencere)` çifti, tek `predict` partisinde ≈ **1,5–2,2 sn**
+  (GPU, model yüklü) — kabul edilebilir. `cand=24` uzun chunk'larda pencere sayısını artırabilir
+  (chunk ≤ ~4.800 kar ise 24 aday × ~10–19 pencere); model yüklüyken eval 30 soru için ek süre
+  ölçülmeli.
+- Testler: `tests/test_rerank_pencere.py` — `pencere_bol` (kısa/boş/500 sınırı, 1200 → 4 pencere,
+  5000 → 19 pencere + son kapsama, özel W/stride, hatalı parametre), `rerank_puanla` (tek `predict`
+  çağrısı, çift sayısı = toplam pencere, çift sırası, metin skoru = pencere max'ı, boş liste),
+  `retrieve` (temp `_all.npy`/`_all.meta.jsonl` + sahte emb/reranker: uzun chunk'ın gizli
+  penceresindeki 0.95 ile ilk sıraya gelmesi, vektör benzerliği düşükken bile; `top_k`; satır
+  uyumsuzluğunda `ValueError`), `retrieve_cards` (pencere max + `esik` filtresi, float16 kart npy).
+  GPU/LLM yok. Komşu testler: `test_fixes` 14 OK, `test_ret_kalite` 15 OK, `test_esik_kalibrasyon`
+  21 OK, `test_vektor_meta` 32 OK, `test_meta_onar` 11 OK, `test_portability` 15 OK,
+  `test_fact_cards` 15 OK.
+
+### 10.4 Sonrası (müdür)
+1. `esik_kalibrasyon.py` gerçek space'te (90 eser, tam metin, pencere bazlı reranker) yeniden koşulur →
+   `outputs/logs/esik_kalibrasyon.json` yeni `önerilen_esik` ile güncellenir (max_ood < min_native
+   aralığı yeniden açılmalı; `önerilen_esik=null` kalmamalı).
+2. `hybrid_ask.py --eval` (shim ayakta) 30 soru → hedef 30/30 (kabul ≥29/30), 0 RED, 0 hata;
+   `faz1_kabul_30.md` güncellenir.
+3. Eval süresi ölçülür (pencere başına ~1,5–2,2 sn/sorgu); gerekirse `cand`/pencere ayarı raporlanır.
+4. `docs/kapasite_uygulama_kaydi.md` / README sayıları bu düzeltmeyle birlikte yazılır.

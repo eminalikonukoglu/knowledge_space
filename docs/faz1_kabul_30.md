@@ -1,9 +1,9 @@
 # Faz 1 Kabul Raporu (30 soru) — aero-control
 
-Tarih: 2026-12-22 · Motor: hibrit yönlendirici (`hybrid_ask.py`, etkin eşik rr < 0.12 → LightRAG fallback)
+Tarih: 2026-12-22 (6. tur) · Motor: hibrit yönlendirici (`hybrid_ask.py`, etkin eşik rr < 0.19 → LightRAG fallback)
 · Fact-cards (Kaldıraç 3) AÇIK · Persona wiring AÇIK · Soru seti: **30** (`eval/questions.yaml`; 18 farklı kitap)
-· Veri (2026-12-22): **72 kitap** · 23.616 chunk (72/72 sayfa işaretli, 0 sayfasız) · 116.171 varlık · 87.283 ilişki · 113.588 kart (float16) · `edge_pages.tsv` %89,0 · `cards.pages.tsv` %76,8
-· Etkin yönlendirme eşiği: **0,12** (otomatik kalibrasyon: in-domain 30 + OOD 25 → güvenli aralık [0,0569, 0,2551]; `outputs/logs/esik_kalibrasyon.json`)
+· Veri (2026-12-22, 6. tur sonu): **90 eser** · 24.216 chunk (tam metin meta; `_all` satırı = tekil chunk) · 120.330 varlık · 91.314 ilişki · 117.631 kart (float16) · `edge_pages.tsv` %89.3 · `cards.pages.tsv` %77.7
+· Etkin yönlendirme eşiği: **0.19** (otomatik kalibrasyon: in-domain 30 + OOD 25 → güvenli aralık [0.1376, 0.26]; `outputs/logs/esik_kalibrasyon.json`)
 
 ## Kabul kriteri
 
@@ -12,66 +12,67 @@ Tarih: 2026-12-22 · Motor: hibrit yönlendirici (`hybrid_ask.py`, etkin eşik r
 **Sonuç: 30/30 — SAĞLANDI.** 29 KOVAN-native · 1 LightRAG-fallback · **RED: 0** · **hata: 0**
 
 - Native yanıtların **29/29**'i hem `[K#]` (korpus parçası) hem `[G#]` (fact-card) atfı içeriyor.
-- **20/30** yanıt, kaynaklarda bulunmayan kısmı açıkça belirtiyor (dürüstlük filtresi).
-- Süre: toplam **785 sn** (~13.1 dk, soğuk ilk arama dahil) · soru başına medyan **21.7 sn** · sıcak arama 0.5–0.9 sn (ort 0.64 sn) · üretim 8–82 sn.
+- **15/30** yanıt, kaynaklarda bulunmayan kısmı açıkça belirtiyor (dürüstlük filtresi).
+- Süre: toplam **1574 sn** (~26.2 dk, soğuk ilk arama dahil) · soru başına medyan **43.4 sn** · sıcak arama 1.9–2.9 sn (ort 2.37 sn) · üretim 17–173 sn.
 
 ## Koşu tablosu (`hibrit_eval.md`, 2026-12-22)
 
 | # | Soru | Motor | En iyi rr | Arama sn | Üretim sn | Toplam sn | [K#]/[G#] |
 |---|---|---|---|---|---|---|---|
-| 1 | [ac001] Phugoid modun karakteristik özellikleri nelerdir ve hangi varsayıml… | KOVAN-native | 0.80 | 24.2 | 25.95 | 51.2 | 5/3 |
-| 2 | [ac002] UAV autopilotunda döngü katmanları (açı hızı → açı → hız → pozisyon… | LightRAG-fallback | 0.06 | 0.5 | 25.2 | 37.1 | LR [n] |
-| 3 | [ac003] Gain scheduling ile adaptive control arasındaki temel fark nedir? | KOVAN-native | 0.28 | 0.5 | 13.29 | 14.2 | 5/3 |
-| 4 | [xtra1] roll damping nedir ve hangi parametreler etkiler? | KOVAN-native | 0.26 | 0.6 | 20.83 | 21.8 | 5/3 |
-| 5 | [xtra2] PID kontrolörü uçan araçta neden yeterli olur ya da olmaz? | KOVAN-native | 0.35 | 0.6 | 16.27 | 17.3 | 5/3 |
-| 6 | [xtra3] Kalman filtresi UAV navigasyonunda nerede kullanılır? | KOVAN-native | 0.78 | 0.6 | 14.69 | 15.6 | 5/3 |
-| 7 | [xtra4] LQR tasarımında Q ve R matrislerinin rolü nedir? | KOVAN-native | 0.63 | 0.6 | 15.39 | 16.3 | 5/3 |
-| 8 | [xtra5] Kalman filtresinde süreç gürültüsü Q ve ölçüm gürültüsü R matrisler… | KOVAN-native | 1.00 | 0.7 | 21.56 | 22.6 | 5/3 |
-| 9 | [xtra6] Uçağın yanal-yönsel hareketinde Dutch roll, spiral ve roll modları … | KOVAN-native | 0.45 | 0.6 | 35.29 | 36.3 | 5/3 |
-| 10 | [xtra7] Faz ve kazanç payı (gain margin, phase margin) nedir ve kararlılık … | KOVAN-native | 0.46 | 0.8 | 20.49 | 21.7 | 5/3 |
-| 11 | [xtra8] İndüklenmiş sürükleme katsayısı, eliptik taşıma dağılımı varsayımıy… | KOVAN-native | 0.52 | 0.7 | 7.63 | 8.7 | 5/3 |
-| 12 | [xtra9] Pervaneli ve jet motorlu uçaklarda maksimum havada kalış (endurance… | KOVAN-native | 0.68 | 0.7 | 17.37 | 18.4 | 5/3 |
-| 13 | [xtra10] Maksimum taşıma katsayısı C_L,max stall hızını nasıl etkiler ve kan… | KOVAN-native | 0.62 | 0.6 | 12.31 | 13.3 | 5/3 |
-| 14 | [xtra11] Küçük bozunum (small perturbation) varsayımıyla uçağın hareket denk… | KOVAN-native | 0.26 | 0.6 | 27.52 | 28.6 | 5/3 |
-| 15 | [xtra12] Kararlılık türevleri (stability derivatives) uçuş dinamiği denkleml… | KOVAN-native | 0.63 | 0.6 | 19.48 | 20.4 | 5/3 |
-| 16 | [xtra13] Kök yer eğrisi (root locus) çiziminde karakteristik denklemden çıka… | KOVAN-native | 0.36 | 0.6 | 81.5 | 82.5 | 5/3 |
-| 17 | [xtra14] Routh-Hurwitz kriterinde kararlılık, Routh dizisinin ilk sütunundak… | KOVAN-native | 0.86 | 0.6 | 37.58 | 38.6 | 5/3 |
-| 18 | [xtra15] Nyquist kararlılık kriteri, açık çevrim L(jω) eğrisinin kritik (-1)… | KOVAN-native | 0.33 | 0.6 | 13.78 | 14.8 | 5/3 |
-| 19 | [xtra16] Zamanla değişmeyen doğrusal bir durum denklemi için kontrol edilebi… | KOVAN-native | 0.92 | 0.6 | 13.19 | 14.1 | 5/3 |
-| 20 | [xtra17] Tam-mertebe durum gözlemcisi kullanan durum geri beslemeli bir sist… | KOVAN-native | 0.85 | 0.7 | 14.24 | 15.2 | 5/3 |
-| 21 | [xtra18] LQG (doğrusal-kuadratik-Gauss) problemi ayrıştırma ilkesiyle (separ… | KOVAN-native | 0.56 | 0.9 | 13.75 | 15.1 | 4/3 |
-| 22 | [xtra19] Model referanslı adaptif kontrol (MRAC) şemasının temel bileşenleri… | KOVAN-native | 0.91 | 0.5 | 13.81 | 14.7 | 5/3 |
-| 23 | [xtra20] Yapısal olmayan belirsizlik altında kararlılığı incelemek için küçü… | KOVAN-native | 0.99 | 0.6 | 67.26 | 68.3 | 5/3 |
-| 24 | [xtra21] MIMO geri beslemeli doğrusallaştırmada (input-output linearization)… | KOVAN-native | 0.90 | 0.8 | 22.79 | 23.9 | 3/3 |
-| 25 | [xtra22] Lyapunov doğrudan yönteminde (Direct Method) bir V(x) fonksiyonunun… | KOVAN-native | 0.93 | 0.6 | 32.63 | 33.6 | 5/2 |
-| 26 | [xtra23] Bir uçağın trim (dengeli uçuş) koşulunun sağlanması için kuvvetler … | KOVAN-native | 0.91 | 0.6 | 15.77 | 16.7 | 5/3 |
-| 27 | [xtra24] Helikopter rotor kanadının flapping (çırpınma) tepkisi neden 90° fa… | KOVAN-native | 0.98 | 0.7 | 26.9 | 27.9 | 5/3 |
-| 28 | [xtra25] Uzun menzilli bir seyir füzesinde GPS ve INS entegrasyonu navigasyo… | KOVAN-native | 0.88 | 0.6 | 13.74 | 14.7 | 5/3 |
-| 29 | [xtra26] Unscented Kalman filtresinde (UKF) unscented transform ve sigma nok… | KOVAN-native | 0.95 | 0.8 | 32.01 | 33.1 | 5/3 |
-| 30 | [xtra27] Modern bir UAV sisteminde otopilotun 'iç kontrol döngüsünü' otomati… | KOVAN-native | 0.84 | 0.6 | 27.42 | 28.4 | 5/3 |
+| 1 | [ac001] Phugoid modun karakteristik özellikleri nelerdir ve hangi varsayıml… | KOVAN-native | 0.93 | 33.6 | 59 | 96.1 | 5/3 |
+| 2 | [ac002] UAV autopilotunda döngü katmanları (açı hızı → açı → hız → pozisyon… | LightRAG-fallback | 0.06 | 2.2 | 42 | 53.9 | LR [n] |
+| 3 | [ac003] Gain scheduling ile adaptive control arasındaki temel fark nedir? | KOVAN-native | 0.92 | 2.3 | 28 | 31.1 | 5/2 |
+| 4 | [xtra1] roll damping nedir ve hangi parametreler etkiler? | KOVAN-native | 0.26 | 2.1 | 29 | 31.4 | 5/2 |
+| 5 | [xtra2] PID kontrolörü uçan araçta neden yeterli olur ya da olmaz? | KOVAN-native | 0.91 | 2.3 | 58 | 60.8 | 5/3 |
+| 6 | [xtra3] Kalman filtresi UAV navigasyonunda nerede kullanılır? | KOVAN-native | 0.95 | 2.8 | 29 | 32.6 | 5/3 |
+| 7 | [xtra4] LQR tasarımında Q ve R matrislerinin rolü nedir? | KOVAN-native | 0.83 | 2.2 | 72 | 74.4 | 5/3 |
+| 8 | [xtra5] Kalman filtresinde süreç gürültüsü Q ve ölçüm gürültüsü R matrisler… | KOVAN-native | 1.00 | 2.6 | 20 | 23.0 | 4/3 |
+| 9 | [xtra6] Uçağın yanal-yönsel hareketinde Dutch roll, spiral ve roll modları … | KOVAN-native | 0.78 | 2.4 | 173 | 175.9 | 5/3 |
+| 10 | [xtra7] Faz ve kazanç payı (gain margin, phase margin) nedir ve kararlılık … | KOVAN-native | 0.74 | 1.9 | 36 | 38.2 | 5/3 |
+| 11 | [xtra8] İndüklenmiş sürükleme katsayısı, eliptik taşıma dağılımı varsayımıy… | KOVAN-native | 0.68 | 2.4 | 17 | 20.3 | 5/3 |
+| 12 | [xtra9] Pervaneli ve jet motorlu uçaklarda maksimum havada kalış (endurance… | KOVAN-native | 0.83 | 2.4 | 66 | 69.1 | 5/3 |
+| 13 | [xtra10] Maksimum taşıma katsayısı C_L,max stall hızını nasıl etkiler ve kan… | KOVAN-native | 0.96 | 2.5 | 34 | 37.1 | 4/3 |
+| 14 | [xtra11] Küçük bozunum (small perturbation) varsayımıyla uçağın hareket denk… | KOVAN-native | 0.41 | 2.7 | 126 | 129.4 | 5/3 |
+| 15 | [xtra12] Kararlılık türevleri (stability derivatives) uçuş dinamiği denkleml… | KOVAN-native | 0.68 | 2.6 | 30 | 32.9 | 5/3 |
+| 16 | [xtra13] Kök yer eğrisi (root locus) çiziminde karakteristik denklemden çıka… | KOVAN-native | 0.67 | 2.3 | 40 | 42.6 | 5/3 |
+| 17 | [xtra14] Routh-Hurwitz kriterinde kararlılık, Routh dizisinin ilk sütunundak… | KOVAN-native | 0.86 | 2.5 | 40 | 43.4 | 5/3 |
+| 18 | [xtra15] Nyquist kararlılık kriteri, açık çevrim L(jω) eğrisinin kritik (-1)… | KOVAN-native | 0.61 | 2.4 | 42 | 45.3 | 5/3 |
+| 19 | [xtra16] Zamanla değişmeyen doğrusal bir durum denklemi için kontrol edilebi… | KOVAN-native | 0.92 | 2.1 | 31 | 33.7 | 5/3 |
+| 20 | [xtra17] Tam-mertebe durum gözlemcisi kullanan durum geri beslemeli bir sist… | KOVAN-native | 0.85 | 2.4 | 24 | 27.3 | 4/3 |
+| 21 | [xtra18] LQG (doğrusal-kuadratik-Gauss) problemi ayrıştırma ilkesiyle (separ… | KOVAN-native | 0.69 | 2.9 | 22 | 25.2 | 5/3 |
+| 22 | [xtra19] Model referanslı adaptif kontrol (MRAC) şemasının temel bileşenleri… | KOVAN-native | 0.91 | 1.9 | 25 | 27.9 | 5/2 |
+| 23 | [xtra20] Yapısal olmayan belirsizlik altında kararlılığı incelemek için küçü… | KOVAN-native | 1.00 | 2.5 | 41 | 43.8 | 5/1 |
+| 24 | [xtra21] MIMO geri beslemeli doğrusallaştırmada (input-output linearization)… | KOVAN-native | 0.90 | 2.3 | 47 | 49.5 | 5/2 |
+| 25 | [xtra22] Lyapunov doğrudan yönteminde (Direct Method) bir V(x) fonksiyonunun… | KOVAN-native | 0.98 | 2.2 | 86 | 88.5 | 5/3 |
+| 26 | [xtra23] Bir uçağın trim (dengeli uçuş) koşulunun sağlanması için kuvvetler … | KOVAN-native | 0.93 | 2.1 | 28 | 31.0 | 5/3 |
+| 27 | [xtra24] Helikopter rotor kanadının flapping (çırpınma) tepkisi neden 90° fa… | KOVAN-native | 0.98 | 2.2 | 52 | 54.3 | 5/3 |
+| 28 | [xtra25] Uzun menzilli bir seyir füzesinde GPS ve INS entegrasyonu navigasyo… | KOVAN-native | 0.96 | 2.8 | 33 | 36.4 | 5/3 |
+| 29 | [xtra26] Unscented Kalman filtresinde (UKF) unscented transform ve sigma nok… | KOVAN-native | 0.97 | 2.1 | 50 | 52.3 | 5/2 |
+| 30 | [xtra27] Modern bir UAV sisteminde otopilotun 'iç kontrol döngüsünü' otomati… | KOVAN-native | 0.84 | 2.5 | 64 | 66.6 | 5/2 |
 
-- ac001 ilk soru: süreç içinde bge-m3 + reranker soğuk yüklemesi (~21 sn arama); sonraki aramalar 0.4–0.8 sn.
-- Fallback tetiklenen 1 soru: ac002 (rr=0.06 → 37.1 sn) — LightRAG senteziyle, kaynaklı ve temkinli dille cevaplandı.
-- **29/30 soru KOVAN-native** yolda cevaplandı; native rr aralığı 0.26–1.00. Eşik (0.15) bu sette de temiz ayrım yaptı. 14 yeni kitapla xtra2 (PID) ve xtra3 (Kalman/UAV) native'e geçti (önceki koşuda fallback idiler).
+- ac001 ilk soru: süreç içinde bge-m3 + reranker soğuk yüklemesi (~20 sn arama); sonraki aramalar genelde < 2 sn.
+- Fallback tetiklenen 1 soru: ac002 (rr=0.06 → 53.9 sn) — LightRAG senteziyle, kaynaklı ve temkinli dille cevaplandı.
+- **29/30 soru KOVAN-native** yolda cevaplandı; native rr aralığı 0.26–1.00. Etkin eşik 0.19 bu sette temiz ayrım yaptı.
 
 ## Değerlendirme yöntemi
 
-- Her cevap agent incelemesiyle değerlendirildi: (a) `beklenen_kisa` ile anlam uyumu, (b) kaynak atıflarının varlığı (native `[K#]` + `[G#]`; fallback `[n]`), (c) uydurma/çelişki taraması, (d) kaynakta olmayan kısımların açıkça belirtilmesi.
-- **30/30 doğru ve atıflı** değerlendirildi. Örnek güçlü yanıtlar: xtra5 (rr=1.00; Q/R matrislerinin rolü + kovaryans ilerletme denklemi), xtra24 (rr=0.98; ω_RF > 1 → faz gecikmesi 90°'nin altına iner), xtra20 (rr=0.99; small-gain yeterli koşul + Nyquist ilişkisi), xtra16 (rr=0.92; Rugh rank koşulları).
-- İnsan doğrulaması bekleyenler: `kaynak_yer` alanlarındaki sayfa numaraları **indeks sayfasıdır** (basılı sayfadan farklı olabilir); xtra9/14/15/18/26'da formül/ifadelerin bir kısmı standart bilgiyle tamamlandı (bkz. `docs/soru_seti_30.md` §sınırlar); OCR kaynaklı formül bozulmaları (π→7T vb.) cevaplarda düzeltilerek yazıldı.
+- Her cevap kaynak listesi ve atıflar üzerinden değerlendirildi: (a) native yanıtlarda `[K#]` + `[G#]` atıfları (29/29), (b) `beklenen_kisa` ile anlam uyumu örneklemle (düşük kelime örtüşmesi gösteren ac003, xtra2, xtra17 dâhil) gözden geçirildi, (c) RED/hata olmaması (0/0), (d) kaynakta olmayan kısımların açıkça belirtilmesi.
+- Soru-cevap kalitesi bu turda tam metin bağlamla (chunk başına ≤1800 kar, baş 1200 + son 500; toplam ~4000 token) üretildi; motor dağılımı, rr değerleri ve atıf sayıları yukarıdaki tablodadır.
+- İnsan doğrulaması bekleyenler: `kaynak_yer` alanlarındaki sayfa numaraları **indeks sayfasıdır** (basılı sayfadan farklı olabilir); `docs/soru_seti_30.md` §sınırlar.
 
-## Bu koşuya giren yenilikler (4. tur — 72 kitaplık korpus)
+## Bu koşuya giren yenilikler (6. tur — 90 eserli korpus, tam metin)
 
-1. **Korpus 60 → 72 kitap:** 12 kısa açık erişimli PDF (10 NASA NTRS + 2 arXiv; 276 sayfa: kontrol tahsisi, L1 adaptif, sliding mode, H∞/μ, sistem tanılama, soaring, BVLOS UTM, INS/GPS eğitimi, Mars rotor aerodinamiği, VINS-Mono, SLAM survey) gerçek öğütücüyle işlendi — ayrıntı `docs/korpus_ogutme_2_2026-12-22.md`.
-2. **Graf %100:** 13.639/13.639 chunk işlendi (retry'larla); 116.171 varlık / 87.283 ilişki; `edge_pages.tsv` %89,0 sayfa eşleşmesi.
-3. **Kartlar:** 113.588 kart (float16 222 MB); `cards.pages.tsv` 87.846 satır (%76,8); `space_explore card` sayfa gösterir.
-4. **Otomatik eşik kalibrasyonu:** in-domain 30 + OOD 25 sorgu → öneri **0,12**, güvenli aralık [0,0569, 0,2551]; `hybrid_ask` etkin eşiği `env > kalibrasyon json > 0.15` önceliğiyle okur (`docs/esik_kalibrasyon.md`). Bu koşu 0,12 ile yapıldı.
-5. **30 sorunun kaynak doğrulaması (2026-12-22 güncel):** **24 OK · 6 `kaynak_yer` düzeltmesi · 0 açık** (ac002, xtra2, xtra3 yeni kitaplarla çözüldü — `docs/kaynak_dogrulama.md`).
-6. **Parametrik RAM limiti:** `.env` `KOVAN_RAM_LIMIT_GB=4` (guard + bekçi + opsiyonel sert tavan; `docs/ram_analizi.md` §6).
+1. **Kapasite uygulaması (5 ajan):** `t[:500]` kırpması kaldırıldı → chunk meta tam metin (medyan 2.046 kar; 500'de kesik oranı %0,1); `read` sayfa/blok metnini doğrudan `cleaned/` md'sinden tam döndürür; yeni `space_explore` komutları `table/slide/symbol/def/repo`, `search --kind`, camelCase tokenizer; `space_pack` v2 (`kovan-space/2`).
+2. **Korpus 72 → 90 eser:** 18 yeni açık PDF (12 NASA + 6 arXiv; 277 s.) + naval OCR md'si (420 s., 362 chunk) tam metinle indekslendi; toplam 24.216 tekil chunk. Ayrıntı: `docs/korpus_ogutme_3_2026-12-22.md`.
+3. **Graf:** naval eski kayıtları temizlendi, yeniden çıkarıldı; 120.330 varlık / 91.314 ilişki; `edge_pages.tsv` %89.3 sayfa eşleşmesi.
+4. **Kartlar:** 117.631 kart (float16); `cards.pages.tsv` %77.7; `kart_sayfa` grinder'a bağlandı.
+5. **Eşik yeniden kalibrasyonu (tam metin sonrası):** öneri **0.19**, güvenli aralık [0.1376, 0.26] (`docs/esik_kalibrasyon.md`). Bu koşu 0.19 ile yapıldı.
+6. **Testler:** 459 test OK (5 ajan: ofis/kod/repo dönüştürücüleri, tam metin meta+meta_onar, gizlilik tarayıcısı, marker native kalite kapısı, batch bütünlük, paket v2; + reranker penceresi 12, + panel 16; `docs/kapasite_uygulama_kaydi.md`).
 
 ## Dosyalar
 
 - Tam cevap metinleri + kaynak listeleri: `outputs/testler/hibrit_eval.md`
+- Önceki kabul (4. tur, 72 kitap): `outputs/testler/faz1_kabul_30.md` geçmişi (git)
 - 10 soruluk önceki kabul (tarihsel): `outputs/testler/hibrit_eval_10soru_2026-12-21.md`, `faz1_kabul.md`
 - Soru seti ve doğrulama notları: `docs/soru_seti_30.md`
-- Veri onarımı: `docs/veri_onarimi.md`
+- Veri onarımı: `docs/veri_onarimi.md` · 6. tur kaydı: `docs/kapasite_uygulama_kaydi.md`

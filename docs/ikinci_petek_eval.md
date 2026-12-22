@@ -166,6 +166,8 @@ HF offline). Toplam koşu 126,9 sn (ilk `retrieve` soğuk model yüklemesi 82,3 
 
 ## 4. `hybrid_ask.py --eval` — 10 soru, gerçek yönlendirme
 
+> **Güncelleme (2026-12-22, 4. tur sonrası):** Bu bölümdeki koşu 2026-12-21/22'de varsayılan 0,15 eşiğiyle yapılmıştır (tarihsel). İkinci petek için ayrı eşik kalibrasyonu çalıştırıldı: `makine-ogrenmesi/outputs/logs/esik_kalibrasyon.json` → **önerilen eşik 0,03** (güvenli aralık [0,0034, 0,1847]). `hybrid_ask.etkin_esik()` ikinci petekte bu dosyayı okur; 0,03 ile ml008 (rr=0,0945) native'e döner (6 native + 4 fallback → 7 native + 3 fallback). Aşağıdaki "0,15" ifadeleri o günkü koşuya aittir.
+
 Komut:
 
 ```powershell
