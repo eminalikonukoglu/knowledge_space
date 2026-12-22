@@ -12,11 +12,20 @@ Ortam degiskenleri (hepsi istege bagli):
   KOVAN_DEVICE      cuda | cpu             (yoksa otomatik: torch CUDA varsa cuda)
   KOVAN_ENV_FILE    oncelikli .env dosyasi
   KOVAN_MODEL_DIR   (uyumluluk) tek model klasoru / ek arama koku
+  KOVAN_RAM_LIMIT_GB  surec basina RAM butcesi (GB; or. 4). Tanimliysa: agir isler oncesi
+                      ram_uygun() kontrolu + arka plan bekcisi (RSS limiti asarsa kirpar).
+                      .env dosyasindan da okunur. Tanimsiz/0 = limitsiz.
+  KOVAN_RAM_LIMIT_ASIM kirp (varsayilan) | durdur (israrla asilirsa os._exit(3))
+  KOVAN_RAM_LIMIT_SERT 1 -> ek olarak OS seviyesinde sert commit tavani (CUDA sureclerinde
+                      KULLANMAYIN; torch ~9 GB commit rezerve eder)
+  KOVAN_RAM_LIMIT_BEKCI 0 -> arka plan bekcisini kapat
 
 Varsayilan petek: KOVAN_SPACE -> KOVAN_SPACE_NAME -> SPACES_DIR icinde
 config.yaml iceren ilk klasor -> SPACES_DIR.
 """
 import os
+import sys
+import time
 from pathlib import Path
 
 __all__ = [
@@ -25,6 +34,7 @@ __all__ = [
     "resolve_model_dir", "embedding_model_dir", "reranker_model_dir",
     "device", "torch_device", "ensure_dir", "ensure_dirs",
     "env_file", "env_files",
+    "ram_limit_gb", "ram_durum", "ram_uygun", "ram_bekci_baslat", "ram_sert_limit_uygula",
 ]
 
 MODEL_EMB_REPO = "BAAI/bge-m3"
@@ -311,3 +321,243 @@ def env_files():
 def env_file():
     """Yazma/olusturma icin birincil .env yolu."""
     return env_files()[0]
+
+
+# ------------------------------------------------------------ kaynak / RAM butcesi
+# Parametrik bellek limiti (KOVAN_RAM_LIMIT_GB): surec basina RAM butcesi.
+#   - ram_uygun(gerekli_gb): agir is oncesi kontrol (limit ve bos RAM)
+#   - ram_bekci_baslat(): arka plan thread'i; RSS > limit ise gc + working-set kirpma;
+#     KOVAN_RAM_LIMIT_ASIM=durdur ise israrla asimda os._exit(3)
+#   - ram_sert_limit_uygula(): OS seviyesinde sert commit tavani (Windows Job Object /
+#     POSIX RLIMIT_AS). CUDA surecleri yuksek commit rezerve ettiginden dikkatli kullanilmali.
+_RAM_BEKCI = {"thread": None, "uyari": 0}
+_RAM_SERT_JOB = None  # Job Object tutamacini canli tut
+
+
+def _dotenv_ram_limit():
+    """KOVAN_RAM_LIMIT_GB yalnizca .env dosyalarindan (os.environ'da yoksa)."""
+    if os.environ.get("KOVAN_RAM_LIMIT_GB"):
+        return None
+    cands = []
+    v = _env("KOVAN_ENV_FILE")
+    if v:
+        cands.append(Path(v).expanduser())
+    cands.append(RUNTIME_ROOT / ".env")
+    try:
+        hh = hf_home()
+        if hh.name.lower() == "hf" and hh.parent.name.lower() == "models" and len(hh.parents) > 1:
+            legacy = hh.parents[1] / ".env"
+            if legacy not in cands:
+                cands.append(legacy)
+    except Exception:
+        pass
+    for p in cands:
+        try:
+            for ln in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+                s = ln.strip()
+                if s.startswith("KOVAN_RAM_LIMIT_GB="):
+                    val = s.split("=", 1)[1].split("#")[0].strip()
+                    if val:
+                        return val
+        except OSError:
+            continue
+    return None
+
+
+def ram_limit_gb():
+    """KOVAN_RAM_LIMIT_GB (GB, float) veya None (limitsiz). os.environ oncelikli, sonra .env."""
+    v = _env("KOVAN_RAM_LIMIT_GB") or _dotenv_ram_limit()
+    if not v:
+        return None
+    try:
+        f = float(str(v).strip().split()[0])
+    except Exception:
+        return None
+    return f if f > 0 else None
+
+
+def ram_durum():
+    """Anlik bellek durumu: {limit_gb, rss_gb, commit_gb, available_gb, total_gb} (psutil yoksa None)."""
+    try:
+        import psutil
+        p = psutil.Process()
+        mi = p.memory_info()
+        vm = psutil.virtual_memory()
+        rss = getattr(mi, "rss", 0) / 1073741824.0
+        commit_b = getattr(mi, "private", None)
+        if commit_b is None:
+            commit_b = getattr(mi, "pagefile", 0) or 0
+        return {"limit_gb": ram_limit_gb(), "rss_gb": round(rss, 2),
+                "commit_gb": round(commit_b / 1073741824.0, 2),
+                "available_gb": round(vm.available / 1073741824.0, 2),
+                "total_gb": round(vm.total / 1073741824.0, 2)}
+    except Exception:
+        return None
+
+
+def ram_uygun(gerekli_gb, amac="", bos_gb=None):
+    """Bir is icin RAM butcesi/yeterlilik kontrolu: (uygun: bool, mesaj: str).
+
+    Kosullar: (1) gerekli <= KOVAN_RAM_LIMIT_GB (limit varsa),
+              (2) gerekli <= bos fiziksel RAM (psutil; bos_gb verilirse o).
+    """
+    etiket = f" [{amac}]" if amac else ""
+    limit = ram_limit_gb()
+    if limit is not None and gerekli_gb > limit:
+        return False, f"limit-yetersiz{etiket}: gerekli ~{gerekli_gb} GB > limit {limit} GB"
+    if bos_gb is None:
+        try:
+            import psutil
+            bos_gb = psutil.virtual_memory().available / 1073741824.0
+        except Exception:
+            bos_gb = None
+    if bos_gb is not None and bos_gb < gerekli_gb:
+        return False, f"ram-yetersiz{etiket}: bos {bos_gb:.1f} GB < gerekli ~{gerekli_gb} GB"
+    return True, f"uygun{etiket} (gerekli ~{gerekli_gb} GB)"
+
+
+def _ws_kirp():
+    """Calisma kumesini kucultmeye calis (Windows EmptyWorkingSet / POSIX malloc_trim)."""
+    try:
+        import ctypes
+        if os.name == "nt":
+            k32 = ctypes.WinDLL("kernel32")
+            k32.GetCurrentProcess.restype = ctypes.c_void_p
+            psapi = ctypes.WinDLL("psapi")
+            psapi.EmptyWorkingSet.argtypes = [ctypes.c_void_p]
+            psapi.EmptyWorkingSet(k32.GetCurrentProcess())
+        else:
+            libc = ctypes.CDLL("libc.so.6")
+            libc.malloc_trim(0)
+    except Exception:
+        pass
+
+
+def ram_bekci_baslat(limit_gb=None, aralik_sn=2.0):
+    """Arka plan bekcisi: surec RSS'i limiti asarsa gc + working-set kirpma.
+
+    KOVAN_RAM_LIMIT_ASIM=durdur ise asim israrla surdugunde os._exit(3).
+    Zaten calisiyorsa / limit yoksa / KOVAN_RAM_LIMIT_BEKCI=0 ise False doner.
+    """
+    limit = limit_gb if limit_gb is not None else ram_limit_gb()
+    if limit is None or _RAM_BEKCI["thread"] is not None:
+        return False
+    if os.environ.get("KOVAN_RAM_LIMIT_BEKCI", "1").strip() == "0":
+        return False
+    try:
+        import psutil
+    except Exception:
+        return False
+    import threading
+
+    durdur = os.environ.get("KOVAN_RAM_LIMIT_ASIM", "kirp").strip().lower() == "durdur"
+
+    def _dongu():
+        proc = psutil.Process()
+        asim = 0
+        while True:
+            try:
+                time.sleep(aralik_sn)
+                rss = proc.memory_info().rss / 1073741824.0
+                if rss <= limit:
+                    asim = 0
+                    continue
+                asim += 1
+                try:
+                    import gc
+                    gc.collect()
+                except Exception:
+                    pass
+                _ws_kirp()
+                yeni = proc.memory_info().rss / 1073741824.0
+                _RAM_BEKCI["uyari"] += 1
+                if _RAM_BEKCI["uyari"] <= 3 or _RAM_BEKCI["uyari"] % 10 == 0:
+                    print(f"[kovan_kaynak] RAM limiti asildi: RSS {rss:.2f} GB > limit {limit} GB "
+                          f"-> kirpildi (simdi {yeni:.2f} GB)", file=sys.stderr, flush=True)
+                if durdur and yeni > limit and asim >= 2:
+                    print(f"[kovan_kaynak] RAM limiti asildi (RSS {yeni:.2f} GB > {limit} GB) -> durduruldu",
+                          file=sys.stderr, flush=True)
+                    os._exit(3)
+            except Exception:
+                time.sleep(max(1.0, aralik_sn))
+
+    th = threading.Thread(target=_dongu, name="kovan-ram-bekci", daemon=True)
+    th.start()
+    _RAM_BEKCI["thread"] = th
+    return True
+
+
+def ram_sert_limit_uygula(limit_gb=None):
+    """OS seviyesinde sert commit tavani (Windows Job Object PROCESS+JOB_MEMORY; POSIX RLIMIT_AS).
+
+    Hata metni ya da basarida None doner. DIKKAT: commit (private) bellegi sinirlar; torch/CUDA
+    surecleri yuksek commit rezerve ettiginden (~9 GB) CUDA sureclerinde kullanilmamalidir.
+    """
+    global _RAM_SERT_JOB
+    limit = limit_gb if limit_gb is not None else ram_limit_gb()
+    if limit is None:
+        return "KOVAN_RAM_LIMIT_GB tanimsiz"
+    lim = int(limit * 1073741824)
+    if os.name == "nt":
+        try:
+            import ctypes, ctypes.wintypes as wt
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CreateJobObjectW.restype = wt.HANDLE
+            k32.CreateJobObjectW.argtypes = [wt.LPVOID, wt.LPCWSTR]
+            k32.GetCurrentProcess.restype = wt.HANDLE
+            k32.SetInformationJobObject.argtypes = [wt.HANDLE, ctypes.c_int, wt.LPVOID, wt.DWORD]
+            k32.AssignProcessToJobObject.argtypes = [wt.HANDLE, wt.HANDLE]
+
+            class _BASIC(ctypes.Structure):
+                _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                            ("LimitFlags", wt.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                            ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wt.DWORD),
+                            ("Affinity", ctypes.c_size_t), ("PriorityClass", wt.DWORD), ("SchedulingClass", wt.DWORD)]
+
+            class _IO(ctypes.Structure):
+                _fields_ = [(n, ctypes.c_uint64) for n in ("ReadOperationCount", "WriteOperationCount",
+                                                           "OtherOperationCount", "ReadTransferCount",
+                                                           "WriteTransferCount", "OtherTransferCount")]
+
+            class _EXT(ctypes.Structure):
+                _fields_ = [("BasicLimitInformation", _BASIC), ("IoInfo", _IO),
+                            ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                            ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+            job = k32.CreateJobObjectW(None, None)
+            if not job:
+                return f"CreateJobObject hata {ctypes.get_last_error()}"
+            info = _EXT()
+            info.BasicLimitInformation.LimitFlags = 0x100 | 0x200  # PROCESS_MEMORY | JOB_MEMORY
+            info.ProcessMemoryLimit = ctypes.c_size_t(lim)
+            info.JobMemoryLimit = ctypes.c_size_t(lim)
+            if not k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+                return f"SetInformationJobObject hata {ctypes.get_last_error()}"
+            if not k32.AssignProcessToJobObject(job, k32.GetCurrentProcess()):
+                return f"AssignProcessToJobObject hata {ctypes.get_last_error()}"
+            _RAM_SERT_JOB = job
+            return None
+        except Exception as e:
+            return f"{type(e).__name__}: {e}"
+    try:
+        import resource
+        resource.setrlimit(resource.RLIMIT_AS, (lim, lim))
+        return None
+    except Exception as e:
+        return f"{type(e).__name__}: {e}"
+
+
+def _ram_otomatik_baslat():
+    """Import aninda: limit tanimliysa bekciyi baslat; KOVAN_RAM_LIMIT_SERT=1 ise sert tavani uygula."""
+    try:
+        if ram_limit_gb() is not None:
+            ram_bekci_baslat()
+            if os.environ.get("KOVAN_RAM_LIMIT_SERT", "0").strip() == "1":
+                err = ram_sert_limit_uygula()
+                if err:
+                    print(f"[kovan_kaynak] sert limit uygulanamadi: {err}", file=sys.stderr, flush=True)
+    except Exception:
+        pass
+
+
+_ram_otomatik_baslat()

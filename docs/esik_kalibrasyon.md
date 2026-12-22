@@ -1,0 +1,212 @@
+# Hibrit Yönlendirici Eşik Otomatik Kalibrasyonu (rr eşiği)
+
+Tarih: 2026-12-22 · İş paketi: **B1** · Script: `scripts/esik_kalibrasyon.py` · Test: `tests/test_esik_kalibrasyon.py`
+Space: `D:\kovan\spaces\aero-control` (60 kitap · 23.380 chunk) · Retrieval-only: **bge-m3 + bge-reranker-v2-m3** (LLM / LightRAG yok) · Cihaz: cuda
+Çıktı: `outputs/logs/esik_kalibrasyon.json` · Rapor kopyası: `outputs/testler/esik_kalibrasyon.md`
+
+## Sonuç (özet)
+
+| Öğe | Değer |
+|---|---|
+| Mevcut eşik (`hybrid_ask.RR_ESIK`) | **0.15** (elle) |
+| **Önerilen eşik** (`onerilen_esik`) | **0.12** (geometrik orta; `sqrt(0.0569 × 0.2551) = 0.1205 → 0.12`) |
+| **Güvenli aralık** (`guvenli_aralik`) | **[0.0569, 0.2551]** — `(max_ood, min_native]` (alt dışarıda, üst dahil) |
+| Bu aralıkta yönlendirme | 29/29 native-beklenen **native** · 25/25 OOD **fallback** · ac002 (0.0633) **fallback** |
+| Mevcut 0.15 ile fark | **Yönlendirme değişmez** (aynı 29 native + 1 fallback; OOD 25/25 fallback) |
+
+- Güvenli aralıkta herhangi bir eşik aynı yönlendirmeyi verir: `max_ood < t <= min_native`.
+  Önerilen 0.12 aralığın geometrik ortasıdır; OOD tarafına 0.0631, native tarafına 0.1351 marj bırakır.
+- Mevcut 0.15 de güvenli aralığın içindedir (OOD marjı 0.0931, native marjı 0.1051); kalibrasyon
+  "mevcut eşik zaten güvenli bölgede" sonucunu verir, ancak eşik artık veriden hesaplanan dosyadan
+  (`esik_kalibrasyon.json → onerilen_esik`) okunur ve ileride veri değişince yeniden kalibre edilebilir.
+- `ac002` (rr = 0.0633) tasarım gereği fallback beklenen zayıf sorudur ve kalibrasyon ayrımına dahil
+  edilmemiştir; önerilen 0.12'de (ve 0.15'te) fallback'te kalır. Alt sınır `fallback_beklenen` dahil
+  edilerek alınsaydı aralık `(0.0633, 0.2551]` olurdu; önerilen 0.12 her iki tanımda da güvenlidir.
+
+## Yöntem
+
+1. **Alan içi (in-domain):** `eval/questions.yaml` (30 soru). Önceki eval tablosu
+   (`outputs/testler/hibrit_eval.md`, 2026-12-21) motor sütununa göre ayrıldı:
+   - `native_beklenen`: 29 soru (önceki motor `KOVAN-native`) — kalibrasyon ayrımının üst tarafı.
+   - `fallback_beklenen`: 1 soru (`ac002`, önceki motor `LightRAG-fallback`; rr ≈ 0.06) — ayrım dışı,
+     eşik altında kalması beklenir; üstte kalırsa rapor uyarı üretir.
+2. **Alan dışı (OOD):** 25 sabit soru (script içindeki `OOD_LIST`; gerekçeli):
+   genel 2 (stres testinden "Fransız İhtilali'nin nedenleri nelerdir?", "hava nasıl?"), tarih 3,
+   coğrafya 3, yemek 2, spor 2, ekonomi 2, hukuk 2, genel kültür 3, sağlık/teknoloji/astronomi 3,
+   **komşu ama kapsam dışı 3** (denizaltı pervanesi kavitasyonu, rüzgar türbini kanadı aerodinamiği,
+   gökdelenlerde rüzgar yükü).
+   - Not: "roket motoru itki denklemi" gibi bir komşu soru OOD listesine **konmadı** — korpusta
+     `introduction-to-flight` §9.9 "The Rocket Equation" (s.533-534) ve "rocket equation" geçen 2 chunk
+     var; yani bu korpus için kapsam içidir (OOD sayılmaz).
+3. **Ölçüm:** her sorgu için yalnızca `ask_kovan.retrieve(q)` (bge-m3 top-24 → bge-reranker top-5);
+   en iyi rr = `hits[0][1]`. `ask_hibrit` / LLM / LightRAG çağrılmadı.
+   55 sorgu (30 + 25) toplam **108.8 sn** (ilk sorguda model soğuk yükleme 88.1 sn; sonraki sorgular
+   0.3–0.5 sn). rr değerleri 4 ondalığa yuvarlandı.
+4. **Karar kuralı (saf fonksiyon `oneri_hesapla`):**
+   - `max_ood < min_native` ise `guvenli_aralik = [max_ood, min_native]`; `onerilen_esik` bu aralıkta
+     geometrik orta `sqrt(max_ood × min_native)` (max_ood ≤ 0 ise aritmetik orta), 2 ondalığa yuvarlanıp
+     aralığa kırpılır.
+   - `max_ood >= min_native` ise dağılımlar örtüşür → `guvenli_aralik = []`, `onerilen_esik = null`, uyarı.
+   - Deterministik: aynı rr girdileri (4 ondalık) aynı öneriyi/aralığı verir.
+
+## rr dağılımları
+
+| Küme | n | min | p5 | medyan | p95 | max |
+|---|---|---|---|---|---|---|
+| in-domain `native_beklenen` | 29 | 0.2551 | 0.2672 | 0.7698 | 0.9891 | 0.9964 |
+| in-domain `fallback_beklenen` (ac002) | 1 | 0.0633 | — | 0.0633 | — | 0.0633 |
+| OOD (tümü) | 25 | 0.0000 | 0.0000 | 0.0012 | 0.0326 | 0.0569 |
+
+- Ayrım boşluğu: **max OOD 0.0569** ile **min native 0.2551** arasında **0.1982**'lik geniş boşluk var.
+- OOD'un en yüksek 5'i (hepsi < 0.06):
+  | rr | Kategori | Soru | İlk kaynak |
+  |---|---|---|---|
+  | 0.0569 | tarih | İkinci Dünya Savaşı ne zaman başladı? | aerodynamics-for-naval-aviators s.25-25 |
+  | 0.0344 | komşu | Rüzgar türbini kanatlarının aerodinamik tasarımı nasıl yapılır? | synthesis-of-subsonic-airplane-design s.269-269 |
+  | 0.0256 | coğrafya | Dünyanın en büyük okyanusu hangisidir? | aircraft-design-a-conceptual-approach s.31-31 |
+  | 0.0216 | genel kültür | Müzikte nota isimleri nelerdir? | aircraft-performance-and-design s.384-385 |
+  | 0.0168 | komşu | Gökdelenlerde rüzgar yükü nasıl hesaplanır? | helicopter-flight-dynamics s.135-135 |
+- Alan içinde sınıra en yakın native-beklenen sorular: xtra11 **0.2551**, xtra1 **0.2600**,
+  ac003 **0.2781**, xtra15 **0.3290**, xtra2 **0.3535**; en yüksek: xtra5 **0.9964**, xtra20 **0.9927**,
+  xtra24 **0.9838**.
+
+## Mevcut 0.15 ile karşılaştırma
+
+| Eşik | in-domain native | in-domain fallback | OOD fallback | OOD native | Yönlendirme |
+|---|---|---|---|---|---|
+| mevcut **0.15** | 29/30 | 1/30 (ac002) | 25/25 | 0/25 | — |
+| önerilen **0.12** | 29/30 | 1/30 (ac002) | 25/25 | 0/25 | **değişmez** |
+
+- Mevcut 0.15'te: native-beklenen 29/29 native, fallback-beklenen 1/1 fallback, OOD 25/25 fallback
+  (OOD native 0).
+- 0.15 ile 0.12 arasında hiçbir ölçülen rr yok (aralık 0.0569–0.2551 boş); bu nedenle yönlendirme
+  birebir aynıdır ve 30 soruluk tam eval'in yeniden koşulmasına gerek yoktur (LLM'siz yönlendirme
+  değişimi bu setlerle kanıtlandı).
+- Önerilen 0.12'nin gerekçesi: güvenli aralığın geometrik ortası; iki sınıra da göreli olarak dengeli
+  mesafe (0.0631 / 0.1351). Mevcut 0.15 de güvenli aralıktadır; öneri muhafazakâr biçimde "davranışı
+  değiştirmeyen" tarafta kalır.
+
+## hybrid_ask entegrasyonu
+
+`hybrid_ask.etkin_esik()` çalışma anında şu öncelikle çözülür (import sırasında dosya okunmaz):
+
+1. `KOVAN_RR_ESIK` ortam değişkeni (sonlu float; test / elle override),
+2. `<ROOT>/outputs/logs/esik_kalibrasyon.json` → `onerilen_esik` (geçerli sayı ve **0.02–0.50** aralığında),
+3. varsayılan `RR_ESIK = 0.15`.
+
+- Dosya yok / bozuk JSON / geçersiz veya aralık dışı değer → sessizce 0.15'e düşülür.
+- `ask_hibrit` karşılaştırması: `best_rr >= etkin_esik()`; motor/etiket metinleri (`en iyi rr=`) aynı kaldı.
+- `--eval` raporu başlığı ve fallback satırı etkin eşiği yazar (`Eşik: best_rr < {esik} → fallback`).
+- Kalibrasyon dosyası space'e özgüdür: başka petek kendi `outputs/logs/esik_kalibrasyon.json` dosyasını
+  üretmedikçe varsayılan 0.15 ile çalışır.
+
+**Doğrulama (gerçek space, kalibrasyon JSON'u yazıldıktan sonra):**
+
+```
+RR_ESIK sabiti: 0.15
+kalibrasyon dosyasi onerilen_esik: 0.12
+etkin_esik (dosya ile): 0.12 | kaynak: kalibrasyon
+KOVAN_RR_ESIK=0.5 -> etkin_esik: 0.5 | kaynak: env | etkin_esik(): 0.5
+```
+
+**Testler (model/GPU gerektirmez):**
+
+- `python -m unittest tests.test_esik_kalibrasyon tests.test_ret_kalite -v` → **Ran 36 tests … OK**
+  (yeni 21 test + mevcut 15 ret kalite testi; kalibrasyon dosyası mevcutken de geçer).
+- `python -m unittest discover -s tests` → **Ran 177 tests … OK** (tüm mevcut testler + yeni testler).
+
+## Sınırlar ve riskler
+
+- **Tek petek / tek model:** ölçüm yalnızca `aero-control` (60 kitap · 23.380 chunk) ve tek model çifti
+  (bge-m3 + bge-reranker-v2-m3, top-24 aday → en iyi rr) içindir. Başka petek, yeni kitap/indeks veya
+  model değişikliğinde eşik yeniden kalibre edilmelidir.
+- **OOD listesi özneldir:** 25 soru ağırlıklı olarak açık alan dışı + 3 komşu mühendislik sorusudur;
+  liste script içinde sabittir. Farklı bir OOD listesi `max_ood`'u değiştirebilir (bu koşuda 0.0569).
+  Boşluk geniş olduğundan (0.057 ↔ 0.255) bu oynama öneriyi hemen etkilemez.
+- **Eşik seçimi:** öneri, iki dağılım arasındaki boşlukta (anlamlı-güvenli aralık) geometrik orta olarak
+  seçildi; tek bir "optimal" istatistiksel eşik iddiası değildir. GPU float yuvarlaması / indeks
+  güncellemeleri rr'yi ~±0.005 oynatabilir; 0.12 aralığın ortasında olduğundan bu oynama yönlendirmeyi
+  değiştirmez.
+- **Fallback beklenen sorular:** `ac002` gibi zayıf/fallback tasarımlı sorular ayrım dışıdır; önerilen
+  eşiğin üstüne çıkarlarsa JSON'da uyarı üretilir. Fallback grubunun da korunması istenirse alt sınır
+  `max(max_ood, max_fallback_beklenen)` alınmalıdır (bu koşuda 0.0633; 0.12 yine güvenli).
+- **Yeniden kalibre:** ileride eval sonuçları düşerse (yeni korpus/indeks/model, soruların zorlaşması,
+  `min_native` düşmesi veya OOD yükselmesi) `python scripts\esik_kalibrasyon.py` yeniden koşulup JSON
+  güncellenmelidir; `hybrid_ask` dosyayı çalışma anında okuduğu için ek kod değişikliği gerekmez.
+  Bu iş paketinde 30 soruluk LLM'li tam eval koşulmadı (yönlendirme değişmediği için gerek görülmedi).
+
+## Ek — tam tablolar
+
+### Alan içi 30 soru (rr'ye göre artan)
+
+| id | Soru | Önceki motor | Grup | rr | İlk kaynak |
+|---|---|---|---|---|---|
+| ac002 | UAV autopilotunda döngü katmanları (açı hızı → açı → hız → pozisyon) neden bu sıradadır? | LightRAG-fallback | fallback_beklenen | 0.0633 | introduction-to-uav-systems s.134-134 |
+| xtra11 | Küçük bozunum (small perturbation) varsayımıyla uçağın hareket denklemleri boyuna ve yanal-yönsel olarak neden iki ayrı gruba ayrılabilir? | KOVAN-native | native_beklenen | 0.2551 | flight-dynamics-principles s.30-30 |
+| xtra1 | roll damping nedir ve hangi parametreler etkiler? | KOVAN-native | native_beklenen | 0.2600 | helicopter-flight-dynamics s.418-418 |
+| ac003 | Gain scheduling ile adaptive control arasındaki temel fark nedir? | KOVAN-native | native_beklenen | 0.2781 | robust-adaptive-control s.22-22 |
+| xtra15 | Nyquist kararlılık kriteri, açık çevrim L(jω) eğrisinin kritik (-1) noktası etrafındaki dolanmalarını nasıl yorumlar? | KOVAN-native | native_beklenen | 0.3290 | automatic-flight-control s.354-354 |
+| xtra2 | PID kontrolörü uçan araçta neden yeterli olur ya da olmaz? | KOVAN-native | native_beklenen | 0.3535 | arxiv-2005-09858-quadrotor-control-survey s.6-6 |
+| xtra13 | Kök yer eğrisi (root locus) çiziminde karakteristik denklemden çıkan açı ve büyüklük koşulları nelerdir? | KOVAN-native | native_beklenen | 0.3643 | automatic-flight-control s.420-420 |
+| xtra6 | Uçağın yanal-yönsel hareketinde Dutch roll, spiral ve roll modları nasıl ayırt edilir? | KOVAN-native | native_beklenen | 0.4460 | flight-dynamics-principles s.327-327 |
+| xtra7 | Faz ve kazanç payı (gain margin, phase margin) nedir ve kararlılık için neden önemlidir? | KOVAN-native | native_beklenen | 0.4576 | feedback-systems-an-introduction-for-scientists-and-engineer s.291-291 |
+| xtra8 | İndüklenmiş sürükleme katsayısı, eliptik taşıma dağılımı varsayımıyla hangi formülle ifade edilir ve bu dağılım hangi kanat planformunda ortaya çıkar? | KOVAN-native | native_beklenen | 0.5162 | introduction-to-flight s.240-240 |
+| xtra18 | LQG (doğrusal-kuadratik-Gauss) problemi ayrıştırma ilkesiyle (separation principle) hangi iki alt probleme indirgenir? | KOVAN-native | native_beklenen | 0.5616 | optimal-state-estimation s.310-310 |
+| xtra10 | Maksimum taşıma katsayısı C_L,max stall hızını nasıl etkiler ve kanat profili seçiminde bu neden önemlidir? | KOVAN-native | native_beklenen | 0.6197 | airplane-performance-stability-and-control s.204-204 |
+| xtra4 | LQR tasarımında Q ve R matrislerinin rolü nedir? | KOVAN-native | native_beklenen | 0.6301 | linear-system-theory-and-design s.245-245 |
+| xtra12 | Kararlılık türevleri (stability derivatives) uçuş dinamiği denklemlerinde hangi rolü oynar ve neden merkezi öneme sahiptir? | KOVAN-native | native_beklenen | 0.6306 | dynamics-of-atmospheric-flight s.141-141 |
+| xtra9 | Pervaneli ve jet motorlu uçaklarda maksimum havada kalış (endurance) için gereken uçuş koşulları nasıl farklılaşır? | KOVAN-native | native_beklenen | 0.6832 | understanding-flight s.199-199 |
+| xtra25 | Uzun menzilli bir seyir füzesinde GPS ve INS entegrasyonu navigasyona ne kazandırır ve Kalman filtresi burada hangi rolde kullanılır? | KOVAN-native | native_beklenen | 0.7698 | tactical-and-strategic-missile-guidance s.589-589 |
+| xtra3 | Kalman filtresi UAV navigasyonunda nerede kullanılır? | KOVAN-native | native_beklenen | 0.7784 | nasa-tp-navigation-filter-best-practices-2025 s.37-37 |
+| ac001 | Phugoid modun karakteristik özellikleri nelerdir ve hangi varsayımlarla türetilir? | KOVAN-native | native_beklenen | 0.8010 | flight-dynamics-principles s.169-169 |
+| xtra27 | Modern bir UAV sisteminde otopilotun 'iç kontrol döngüsünü' otomatikleştirmesi ne anlama gelir ve hangi uçuş büyüklükleri hangi girdilere göre korunur? | KOVAN-native | native_beklenen | 0.8443 | introduction-to-uav-systems s.134-134 |
+| xtra17 | Tam-mertebe durum gözlemcisi kullanan durum geri beslemeli bir sistemde kutup yerleştirme ve gözlemci tasarımı neden birbirinden bağımsız yapılabilir? | KOVAN-native | native_beklenen | 0.8461 | modern-control-engineering s.784-784 |
+| xtra14 | Routh-Hurwitz kriterinde kararlılık, Routh dizisinin ilk sütunundaki elemanlara ve Hurwitz determinantlarına göre nasıl belirlenir? | KOVAN-native | native_beklenen | 0.8608 | automatic-flight-control s.336-336 |
+| xtra21 | MIMO geri beslemeli doğrusallaştırmada (input-output linearization) ayrıştırma (decoupling) matrisi E'nin tersinir olması neden gereklidir ve E tekil olduğunda ne yapılır? | KOVAN-native | native_beklenen | 0.9004 | applied-nonlinear-control s.282-282 |
+| xtra19 | Model referanslı adaptif kontrol (MRAC) şemasının temel bileşenleri ve izleme hatası nasıl tanımlanır? | KOVAN-native | native_beklenen | 0.9108 | robust-adaptive-control s.327-327 |
+| xtra23 | Bir uçağın trim (dengeli uçuş) koşulunun sağlanması için kuvvetler ve momentler açısından ne gereklidir? | KOVAN-native | native_beklenen | 0.9117 | flight-dynamics-principles s.80-80 |
+| xtra16 | Zamanla değişmeyen doğrusal bir durum denklemi için kontrol edilebilirlik ve gözlenebilirlik rank koşulları nasıl ifade edilir? | KOVAN-native | native_beklenen | 0.9184 | linear-system-theory-rugh s.163-163 |
+| xtra22 | Lyapunov doğrudan yönteminde (Direct Method) bir V(x) fonksiyonunun pozitif tanımlı olması ve türevinin işareti yerel kararlılık hakkında ne söyler? | KOVAN-native | native_beklenen | 0.9304 | applied-nonlinear-control s.78-78 |
+| xtra26 | Unscented Kalman filtresinde (UKF) unscented transform ve sigma noktaları doğrusal olmayan fonksiyonun ortalama ve kovaryansına nasıl aktarılır? | KOVAN-native | native_beklenen | 0.9470 | kalman-filter-for-beginners s.334-334 |
+| xtra24 | Helikopter rotor kanadının flapping (çırpınma) tepkisi neden 90° faz gecikmesi gösterir ve flap frekansı ω_RF > 1 olduğunda bu gecikme nasıl değişir? | KOVAN-native | native_beklenen | 0.9838 | flight-dynamics s.133-133 |
+| xtra20 | Yapısal olmayan belirsizlik altında kararlılığı incelemek için küçük kazanç teoremi (small-gain theorem) hangi koşulu sağlar ve bu koşulun Nyquist kriteriyle ilişkisi nedir? | KOVAN-native | native_beklenen | 0.9927 | modern-control-engineering s.820-820 |
+| xtra5 | Kalman filtresinde süreç gürültüsü Q ve ölçüm gürültüsü R matrisleri neyi ifade eder? | KOVAN-native | native_beklenen | 0.9964 | kalman-filter-for-beginners s.170-170 |
+
+### Alan dışı (OOD) 25 soru (rr'ye göre azalan)
+
+| # | Kategori | Soru | rr | İlk kaynak |
+|---|---|---|---|---|
+| 1 | tarih | İkinci Dünya Savaşı ne zaman başladı? | 0.0569 | aerodynamics-for-naval-aviators s.25-25 |
+| 2 | komsu | Rüzgar türbini kanatlarının aerodinamik tasarımı nasıl yapılır? | 0.0344 | synthesis-of-subsonic-airplane-design s.269-269 |
+| 3 | cografya | Dünyanın en büyük okyanusu hangisidir? | 0.0256 | aircraft-design-a-conceptual-approach s.31-31 |
+| 4 | genel_kultur | Müzikte nota isimleri nelerdir? | 0.0216 | aircraft-performance-and-design s.384-385 |
+| 5 | komsu | Gökdelenlerde rüzgar yükü nasıl hesaplanır? | 0.0168 | helicopter-flight-dynamics s.135-135 |
+| 6 | tarih | İstanbul'un fethi hangi yılda gerçekleşti? | 0.0082 | missile-guidance-and-control-systems s.485-485 |
+| 7 | genel_kultur | Rönesans nedir? | 0.0078 | introduction-to-uav-systems s.49-49 |
+| 8 | genel | hava nasıl? | 0.0056 | aircraft-performance-and-design s.549-549 |
+| 9 | astronomi | Güneş Sistemi'ndeki gezegenler hangileridir? | 0.0038 | nonlinear-systems s.571-571 |
+| 10 | cografya | Amazon Nehri hangi kıtadadır? | 0.0020 | countering-unmanned-aircraft-systems s.633-635 |
+| 11 | spor | Basketbolda üç saniye kuralı nedir? | 0.0020 | kalman-filter-for-beginners s.271-272 |
+| 12 | cografya | Türkiye'nin en yüksek dağı hangisidir? | 0.0015 | introduction-to-flight s.67-67 |
+| 13 | teknoloji | Python'da liste ile demet arasındaki fark nedir? | 0.0012 | category-theory-for-the-sciences s.167-167 |
+| 14 | yemek | Baklava hamuru nasıl hazırlanır? | 0.0008 | fiber-reinforced-composites-mallick s.440-440 |
+| 15 | genel_kultur | Suç ve Ceza romanının konusu nedir? | 0.0005 | nonlinear-systems s.563-563 |
+| 16 | spor | Futbolda ofsayt kuralı nedir? | 0.0004 | convex-optimization s.555-555 |
+| 17 | tarih | Osmanlı İmparatorluğu ne zaman kuruldu? | 0.0003 | introduction-to-flight s.430-431 |
+| 18 | ekonomi | Enflasyon ile faiz arasındaki ilişki nedir? | 0.0003 | feedback-systems-an-introduction-for-scientists-and-engineer s.26-26 |
+| 19 | saglik | Grip nasıl geçer? | 0.0003 | aircraft-flight-dynamics-and-control s.304-304 |
+| 20 | genel | Fransız İhtilali'nin nedenleri nelerdir? | 0.0002 | fundamentals-of-flight s.329-329 |
+| 21 | komsu | Denizaltı pervanesi kavitasyonu nedir? | 0.0002 | tactical-and-strategic-missile-guidance s.532-532 |
+| 22 | hukuk | Kira sözleşmesi nasıl feshedilir? | 0.0001 | aircraft-design-a-conceptual-approach s.167-167 |
+| 23 | yemek | Mercimek çorbası nasıl yapılır? | 0.0000 | fiber-reinforced-composites-mallick s.95-95 |
+| 24 | ekonomi | Borsa nedir? | 0.0000 | computer-controlled-systems s.80-80 |
+| 25 | hukuk | Miras hukukunda saklı pay nedir? | 0.0000 | kalman-filtering-theory-and-practice s.190-190 |
+
+### Kalibrasyon JSON şeması (özet)
+
+`outputs/logs/esik_kalibrasyon.json` üst düzey alanlar: `baslik`, `tarih`, `space`, `mevcut_esik`,
+`onerilen_esik`, `guvenli_aralik`, `guvenli_aralik_kural`, `kabul_araligi`, `guvenli`, `max_ood`,
+`min_native`, `uyarilar`, `karar`, `in_domain{n, native_beklenen[], fallback_beklenen[], min, p5, medyan,
+max, fallback_min, fallback_max, kaynak, sorular[]}`, `ood{n, min, medyan, p95, max, sorgular[]}`,
+`mevcut_esik_analizi`, `onerilen_esik_analizi`, `yonlendirme_degisir_mi`.
+`hybrid_ask.etkin_esik()` bu dosyadan yalnızca `onerilen_esik` alanını okur.

@@ -99,6 +99,46 @@ def native_quality(pdf: Path) -> float:
     except Exception:
         return 0.0
 
+
+# ---------------------------------------------------------------- RAM korumasi (OCR)
+# Taranmis PDF OCR'i (marker_single / surya) sayfa sayisiyla buyuyen cok yuksek RAM kullanir:
+# 420 sayfalik naval taramasinda ~7-9 GB olculdu (docs/ram_analizi.md). Bellek sikisikken
+# baslatmak sureci oldurur; bu yuzden marker oncesi bos RAM kontrol edilir ve yetmezse atlanir.
+def _bos_ram_gb():
+    """Kullanilabilir (available) RAM, GB. psutil yoksa None."""
+    try:
+        import psutil
+        return psutil.virtual_memory().available / 1073741824.0
+    except Exception:
+        return None
+
+
+def _sayfa_sayisi(pdf: Path) -> int:
+    try:
+        from pypdf import PdfReader
+        return len(PdfReader(str(pdf)).pages)
+    except Exception:
+        return 0
+
+
+def ocr_ram_gerekli_gb(sayfa: int) -> float:
+    """Taranmis PDF OCR icin kaba RAM ihtiyaci (GB): ~1.5 + 0.018*sayfa (420 s. ~ 9.1 GB)."""
+    return round(1.5 + 0.018 * max(0, sayfa), 1)
+
+
+def ram_yeterli(bos_gb, sayfa: int, min_ram_gb=None):
+    """(yeterli: bool, gerekli_gb: float). min_ram_gb verilirse taban olarak o kullanilir."""
+    gerekli = ocr_ram_gerekli_gb(sayfa)
+    if min_ram_gb is not None:
+        gerekli = max(gerekli, float(min_ram_gb))
+    if bos_gb is None:
+        return True, gerekli
+    return bos_gb >= gerekli, gerekli
+
+
+def _ram_guard_acik() -> bool:
+    return os.environ.get("KOVAN_MARKER_RAM_GUARD", "1").strip() != "0"
+
 def native_extract(pdf: Path) -> None:
     pages = extract_pages(pdf)
     parts = [f"# {pdf.stem}\n"]
@@ -140,6 +180,24 @@ def main():
                 print(f"  native hata: {type(e).__name__} -> marker'a dusecek", flush=True)
         else:
             stat = ""
+        if not stat and q < 600 and _ram_guard_acik():
+            bos = _bos_ram_gb()
+            sayfa = _sayfa_sayisi(pdf)
+            min_env = os.environ.get("KOVAN_MARKER_MIN_RAM_GB", "").strip()
+            gerek = ocr_ram_gerekli_gb(sayfa)
+            if min_env:
+                try:
+                    gerek = max(gerek, float(min_env))
+                except ValueError:
+                    pass
+            limit = kp.ram_limit_gb()
+            if limit is not None and gerek > limit:
+                stat = f"limit-yetersiz (gerekli ~{gerek} GB > limit {limit} GB; {sayfa} sayfa OCR)"
+            elif bos is not None and bos < gerek:
+                stat = f"ram-yetersiz (bos {bos:.1f} GB < gerekli ~{gerek} GB; {sayfa} sayfa OCR)"
+            if stat:
+                print(f"[{i}/{len(pdfs)}] UYARI: {pdf.stem} atlandi: {stat} "
+                      f"(KOVAN_MARKER_RAM_GUARD=0 ile kapatilabilir)", flush=True)
         if not stat:
             print(f"[{i}/{len(pdfs)}] MARKER: {pdf.stem} (kare/sayfa={q:.0f}) ...", flush=True)
             try:

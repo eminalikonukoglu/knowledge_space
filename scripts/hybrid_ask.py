@@ -2,18 +2,26 @@
 
 Akis:
   1) ask_kovan.retrieve() (bge-m3 vektor + bge-reranker) -> en iyi rerank (rr) skoru
-  2) rr >= 0.15 : KOVAN native cevap            [MOTOR: KOVAN-native]
-  3) rr <  0.15 : LightRAG hybrid sorguya dus   [MOTOR: LightRAG-fallback (en iyi rr=X)]
+  2) rr >= esik : KOVAN native cevap            [MOTOR: KOVAN-native]
+  3) rr <  esik : LightRAG hybrid sorguya dus   [MOTOR: LightRAG-fallback (en iyi rr=X)]
      - LR cevabi ret imzasi tasiyorsa (lr_red_mi: "bilgi bulunmamaktadir",
        "yanitlayamiyorum", "do not have enough information" ...)
                                      -> [MOTOR: RED — kaynak yetersiz]
   Etiket cevabin BASINA eklenir (kaynaksiz okuma icin).
 
+Esik (etkin_esik() — calisma aninda cozulur, oncelik sirasi):
+  1) KOVAN_RR_ESIK ortam degiskeni (sonlu float; test/elle override)
+  2) <ROOT>/outputs/logs/esik_kalibrasyon.json -> "onerilen_esik"
+     (esik_kalibrasyon.py uretir; gecerli sayi ve 0.02-0.50 araliginda ise)
+  3) varsayilan RR_ESIK = 0.15
+  Dosya yoksa/bozuksa/gecersizse sessizce 0.15'e dusulur. Modul import edilirken
+  dosya okunmaz (ilk etkin_esik() cagrisinda okunur); boylece import asla cokmez.
+
 Kullanim:
   py hybrid_ask.py "soru"       (tek soru)
   py hybrid_ask.py --eval       (tum altin sorular -> outputs/testler/hibrit_eval.md)
 """
-import argparse, asyncio, re, sys, time, unicodedata
+import argparse, asyncio, json, os, re, sys, time, unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -21,7 +29,58 @@ import kovan_paths as kp
 
 ROOT = kp.space_root()
 OUTD = ROOT / "outputs" / "testler"
-RR_ESIK = 0.15
+RR_ESIK = 0.15  # varsayilan esik (env ve kalibrasyon dosyasi yoksa)
+RR_ESIK_ENV = "KOVAN_RR_ESIK"
+RR_ESIK_DOSYA = Path("outputs") / "logs" / "esik_kalibrasyon.json"
+RR_ESIK_ARALIK = (0.02, 0.50)  # kalibrasyon dosyasindan kabul edilen onerilen_esik araligi
+
+
+def _esik_sayi(v):
+    """Sonlu float degerlendir (virgul de kabul); gecersizse None."""
+    try:
+        x = float(str(v).strip().replace(",", "."))
+    except (TypeError, ValueError):
+        return None
+    if x != x or x in (float("inf"), float("-inf")):
+        return None
+    return x
+
+
+def kalibrasyon_esigi(root=None):
+    """<root>/outputs/logs/esik_kalibrasyon.json -> onerilen_esik (gecerliyse) yoksa None."""
+    try:
+        kok = Path(root) if root is not None else ROOT
+        p = kok / RR_ESIK_DOSYA
+        if not p.is_file():
+            return None
+        veri = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(veri, dict):
+            return None
+        x = _esik_sayi(veri.get("onerilen_esik"))
+        if x is None or not (RR_ESIK_ARALIK[0] <= x <= RR_ESIK_ARALIK[1]):
+            return None
+        return x
+    except Exception:
+        return None
+
+
+def esik_coz(root=None, varsayilan=None):
+    """(etkin_esik, kaynak): KOVAN_RR_ESIK env > kalibrasyon dosyasi > RR_ESIK (0.15)."""
+    taban = RR_ESIK if varsayilan is None else float(varsayilan)
+    env = os.environ.get(RR_ESIK_ENV)
+    if env is not None and str(env).strip() != "":
+        x = _esik_sayi(env)
+        if x is not None:
+            return x, "env"
+    x = kalibrasyon_esigi(root)
+    if x is not None:
+        return x, "kalibrasyon"
+    return taban, "varsayilan"
+
+
+def etkin_esik(root=None):
+    """ask_hibrit'in kullandigi etkin rr esigi (float)."""
+    return esik_coz(root)[0]
 
 # --- LightRAG ret (RED) imzalari ---------------------------------------------
 # LightRAG cevabi reddettiginde bunu genelde cevabin BASINDA soyler; imzalar
@@ -147,7 +206,9 @@ def lightrag_cevap(q):
 
 
 def ask_hibrit(q):
-    """Yonlendirici: en iyi rr >= esik ise native, degilse LightRAG.
+    """Yonlendirici: en iyi rr >= etkin_esik() ise native, degilse LightRAG.
+
+    Etkin esik: KOVAN_RR_ESIK env > kalibrasyon dosyasi > RR_ESIK (0.15).
 
     Donus: {"etiket", "motor", "best_rr", "ret_s", "gen_s", "wall_s",
             "text", "sources", "fallback"}
@@ -157,7 +218,7 @@ def ask_hibrit(q):
     best_rr = float(hits[0][1]) if hits else 0.0
     sources = [f"{_src(mt)} (rr={sc:.2f})" for mt, sc in hits]
 
-    if best_rr >= RR_ESIK:
+    if best_rr >= etkin_esik():
         txt, gen_s = kovan_cevap(q, hits)
         return {"motor": "KOVAN-native", "etiket": "[MOTOR: KOVAN-native]",
                 "best_rr": best_rr, "ret_s": round(ret_s, 1), "gen_s": gen_s,
@@ -219,6 +280,7 @@ def main():
     from datetime import date
     qs = yaml.safe_load(open(ROOT / "eval" / "questions.yaml", encoding="utf-8"))
     nq = len(qs)
+    esik = etkin_esik()
     OUTD.mkdir(parents=True, exist_ok=True)
     rows, detay = [], []
     for qrow in qs:
@@ -232,12 +294,12 @@ def main():
         detay += [f"### [{qrow['id']}] {q}", "",
                   f"**Motor:** {r['etiket']}",
                   f"**Sure:** arama {r['ret_s']} sn · üretim {r['gen_s']} sn · toplam {r['wall_s']} sn",
-                  f"**Fallback:** {'EVET (rr < 0.15)' if r['fallback'] else 'hayır'}",
+                  f"**Fallback:** {'EVET (rr < %g)' % esik if r['fallback'] else 'hayır'}",
                   "", r["etiket"], "", r["text"], "", "Kaynaklar (KOVAN retrieve):"]
         detay += [f"- {s}" for s in r["sources"]] + [""]
 
     lines = ["# Hibrit Yönlendirici Eval — KOVAN native → LightRAG fallback", "",
-             f"Tarih: {date.today().isoformat()} · Eşik: best_rr < {RR_ESIK} → fallback · {nq} soru", "",
+             f"Tarih: {date.today().isoformat()} · Eşik: best_rr < {esik:g} → fallback · {nq} soru", "",
              "| Soru | Motor | En iyi rr | Arama sn | Üretim sn | Toplam sn |",
              "|---|---|---|---|---|---|"]
     for r in rows:

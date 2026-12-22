@@ -133,11 +133,28 @@ Veri katmanı (vektör + graf + 82.947 kart) ve hibrit cevap hattı **vizyonun �
 |---|---|---|
 | Kartsız varlıklar / kart→sayfa / `cards.npy` float16 | ✅ | 111.122 kart (tüm varlıklar), float16 217 MB, `cards.pages.tsv` %76,8; `docs/kart_verisi.md` |
 | `batch_extract` sessiz eksik | ✅ | rc=2 + sayaç + metrik; 11 test; bu turda 348 hatalı batch'i görünür kıldı, retry'larla %100 kapsama |
-| `kaynak_yer` doğrulaması | ✅ (otomatik) | 21 OK · 6 düzeltildi · 3 açık (ac002, xtra2, xtra3); `docs/kaynak_dogrulama.md` |
+| `kaynak_yer` doğrulaması | ✅ (otomatik) | **24 OK · 6 düzeltildi · 0 açık** (2026-12-22: ac002, xtra2, xtra3 yeni 14 kitapla çözüldü); `docs/kaynak_dogrulama.md` |
 | Ölçek (ANN/LanceDB · float16) | ✅ (not + bench) | `olcek_bench.py`; LanceDB IVF-PQ %100 Recall@24 @9,8 ms; 500k eşiği ~150-200k satır; `docs/olcek_notu.md` |
 | Korpus 46 → 100 / 3 eksik başlık | 🟡 46 → **60** | 14 açık erişimli PDF eklendi; Johnson/Prouty, Kailath, Angelov için yasal açık kopya yok; `docs/korpus_genisletme.md`, `docs/korpus_ogutme_2026-12-21.md` |
 | İkinci petek LightRAG + eval | ✅ | eval 10 soru; LightRAG 6 doküman/26 chunk/994 varlık/1.558 ilişki; eval 6 native + 4 fallback, 0 RED; `docs/ikinci_petek_eval.md` |
-| Eşik otomatik kalibrasyonu | ⏳ açık | rr<0.15 elle sabit; 60 kitapta 29 native + 1 fallback ile tutarlı |
-| `kaynak_yer` insan onayı · `ingest_bak` · naval kısmi içerik · D17-D20 | ⏳ açık | kullanıcı/karar veya kapsam dışı |
+| Eşik otomatik kalibrasyonu | ✅ (2026-12-22) | `esik_kalibrasyon.py`: in-domain 30 + OOD 25 → öneri **0.12**, güvenli aralık [0.0569, 0.2551]; `hybrid_ask.etkin_esik()` env > json > 0.15; 21 test; `docs/esik_kalibrasyon.md` |
+| `kaynak_yer` insan onayı · `ingest_bak` · naval kısmi içerik · D17-D20 | ⏳ açık | insan onayı sütunu boş · kullanıcı kararı · naval OCR yeniden dönüşüm denemesi sürüyor · ertelenmiş kararlar |
 
 **Güncel sayılar (60 kitap):** 23.380 chunk · 113.682 varlık · 85.581 ilişki · 111.122 kart · 57 PDF / 25.412 s. + 3 md · 30/30 kabul (29 native + 1 fallback) · 156 test.
+
+
+---
+
+## 7. 4. tur (2026-12-22) — kalan açıkların kapanışı
+
+| Açık madde | Durum | Kanıt |
+|---|---|---|
+| Eşik otomatik kalibrasyonu | ✅ | `esik_kalibrasyon.py`: in-domain 30 + OOD 25 → öneri **0,12**, güvenli aralık [0,0569, 0,2551]; `hybrid_ask` `env > json > 0.15`; 21 test; `docs/esik_kalibrasyon.md` |
+| `kaynak_yer` doğrulaması (son 3 kayıt) | ✅ | ac002, xtra2, xtra3 yeni kitaplarla çözüldü → **24 OK · 6 düzeltildi · 0 açık**; `docs/kaynak_dogrulama.md` |
+| Korpus 60 → 72 | ✅ | 12 kısa açık PDF (276 s): 23.616 chunk · 116.171 varlık · 87.283 ilişki · 113.588 kart; `docs/korpus_ogutme_2_2026-12-22.md` |
+| Kaynak tüketimi / RAM | ✅ (parametrik) | `KOVAN_RAM_LIMIT_GB=4` (.env): `ram_uygun` guard + arka plan bekçisi (kırp/uyar) + opsiyonel sert Job Object tavanı (CPU alt süreçte testli); eski KOVAN v1 kapatıldı (dirilme görevi devre dışı); `docs/ram_analizi.md` |
+| Naval kısmi içerik | ⚠️ sınır | OCR 3 denemede başarısız (taranmış 420 s.; 7–9 GB RAM sınırı); kısmi 57 KB içerik korunuyor; `marker_runner` RAM koruması ile büyük OCR limit üstündeyse atlanır |
+| Korpus 72/100 | ⏳ | 28 eser daha; 3 başlık (Johnson/Prouty, Kailath, Angelov) açık kopya yok |
+| İnsan onayı · `ingest_bak` · D17-D20 | ⏳ | insan onayı sütunu boş · kullanıcı kararı · ertelenmiş kararlar |
+
+**Güncel (72 kitap):** 23.616 chunk · 116.171 varlık · 87.283 ilişki · 113.588 kart · 69 PDF / 25.688 s. + 3 md · **30/30 kabul (29 native + 1 fallback; eşik 0,12)** · 189 test.

@@ -275,3 +275,28 @@ Red muhasebesi düzeltmesi: README'deki "26" hatalıydı → **42 reddedilen (17
 - **Testler:** 156 test OK. **Docs:** `korpus_ogutme_2026-12-21.md`, README güncel.
 
 **Kalan (dürüstlük):** korpus 100 (3 başlık açık kopya yok) · otomatik eşik kalibrasyonu (elle 0.15) · 3 sorunun insan onayı · naval kısmi içerik · ertelenenler (D17-D20) · `ingest_bak` (kullanıcı kararı).
+
+
+---
+
+# 19. 2026-12-22 — 4. tur: eşik kalibrasyonu, kaynak doğrulama kapanışı, korpus 60→72, RAM limiti
+
+**B1 — Eşik otomatik kalibrasyonu (tamamlandı)**
+- `scripts/esik_kalibrasyon.py`: 30 in-domain (gold) + 25 OOD sorgu; retrieval-only (bge-m3 + reranker). Sonuç: native-beklenen 29 soru min rr **0,2551** (medyan 0,7698) · OOD 25 soru max rr **0,0569** (medyan 0,0012) → **önerilen eşik 0,12**, güvenli aralık **[0,0569, 0,2551]**. Mevcut 0,15 ile yönlendirme aynı (29 native + 1 fallback).
+- `hybrid_ask.py`: `etkin_esik()` / `esik_coz()` — öncelik `KOVAN_RR_ESIK` env > `outputs/logs/esik_kalibrasyon.json → onerilen_esik` (0,02–0,50) > varsayılan 0,15. `--eval` başlığı etkin eşiği yazar. `tests/test_esik_kalibrasyon.py` **21 test**. `docs/esik_kalibrasyon.md`.
+
+**B2 — 30 açık kaynak kaydının kalan 3'ü çözüldü**
+- ac002 (introduction-to-uav-systems s.83-86 + feedback-systems s.352-353 + FDP s.298 + arxiv-2206-05596 s.72,74), xtra2 (arxiv-2005-09858 s.6-7 + MCE s.578-580, 626 + arxiv-2011-11104 s.4 + FDP s.298), xtra3 (kalman-for-beginners s.316-317, 245 + introduction-to-uav-systems s.127-128 + TSMG s.598-599, 633-635) → `questions.yaml` + `docs/kaynak_dogrulama.md` + `docs/soru_seti_30.md` (kopyalar SHA-eşit). **Sonuç: 24 OK · 6 düzeltildi · 0 açık.**
+
+**B3 — Korpus 2. dalga (60 → 72 kitap)**
+- 12 kısa açık erişimli PDF / 276 s (10 NASA NTRS + 2 arXiv): kontrol tahsisi (aktüatör arızası, dayanıklı), L1 adaptif (Rohrs), sliding mode reconfigurable, H∞/μ sentez, Ingenuity sistem tanılama, otonom soaring, BVLOS UTM, INS/GPS eğitimi, Mars rotor aerodinamiği, VINS-Mono, SLAM survey. `docs/korpus_genisletme_2.md`, manifest 27 kayıt.
+- Lead öğütme: intake 5,2 sn (12/12) · verify 1,3 sn · convert 29,3 sn (native) · graph 214 yeni chunk (13.639 toplam; 43 batch; sunucu restart'ı + 3 retry turu → todo=0) · norm **116.171 varlık / 87.283 ilişki** · vector +236 chunk (**23.616**, tekil) · kanit_sayfa 87.283 kenar **%89,0** · cards **113.588** (float16, 222 MB, 764 sn) · kart_sayfa 87.846 satır · pack (toc 1.556, entity_index 113.114). `docs/korpus_ogutme_2_2026-12-22.md`.
+- Naval OCR: 3 deneme başarısız (sunucu restart + 7–9 GB RAM sınırında 2 çökme) → kısmi içerik korunuyor; `marker_runner` OCR RAM koruması eklendi (`ocr_ram_gerekli_gb = 1.5+0.018×sayfa`).
+
+**RAM analizi + eski KOVAN kapatma + parametrik limit**
+- `scripts/ram_analizi.py` + `docs/ram_analizi.md`: 10:21 anlık görüntüsü (RAM %92,6; WSL/Docker 17,1 GB commit [limit `.wslconfig` memory=6GB — WS 5,77 GB sınırda], OCR 9,3 GB, eski KOVAN v1 backend 2,9 GB, IDE/tarayıcı 11,6 GB, ivmeX 2,9 GB).
+- Eski KOVAN v1 backend kapatıldı (port 8000 boş) + onu 5 dk'da bir dirilten **`KOVAN-Dalga4-Yeniden-Dogus`** zamanlanmış görevi devre dışı (`Enable-ScheduledTask` ile geri açılır). Boş RAM 10,5 → 13,1 GB.
+- **Parametrik RAM limiti (`.env`: `KOVAN_RAM_LIMIT_GB=4`):** `kovan_paths` `ram_limit_gb / ram_durum / ram_uygun / ram_bekci_baslat / ram_sert_limit_uygula`; import'ta otomatik bekçi (RSS>limit → gc + working-set kırp; `ASIM=durdur` → çıkış 3); `ram_uygun` ile OCR guard (`limit-yetersiz` / `ram-yetersiz`); opsiyonel sert commit tavanı (`KOVAN_RAM_LIMIT_SERT=1`, Windows Job Object — CUDA'da kullanılmaz, torch ~9 GB commit rezerve eder). `tests/test_ram_limit.py` 6 + `tests/test_marker_ram.py` 6.
+
+**Final (72 kitaplık korpus, etkin eşik 0,12): 30/30 kabul — 29 KOVAN-native + 1 LightRAG-fallback (ac002 rr=0,06) · 0 RED · 0 hata.** Toplam 785 sn (~13,1 dk) · medyan 21,7 sn/soru · native 29/29 `[K#]`+`[G#]` · 20/30 dürüstlük notu. `docs/faz1_kabul_30.md` güncel.
+**Test:** `python -m unittest discover -s tests` → **189 test OK**. **Düzeltmeler:** `grind_state` kart temeli 72 kitaba güncellendi (gereksiz kart yeniden üretimi önlendi); README "10 altın soru" → 30.
