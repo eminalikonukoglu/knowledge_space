@@ -4,7 +4,13 @@ Kullanim:
   python scripts/kur_kovan.py --check     # ortam/paket/model/yol denetimi (PASS/WARN/FAIL)
   python scripts/kur_kovan.py --env       # <runtime>/.env yoksa .env.example'dan olustur
   python scripts/kur_kovan.py --models    # eksik modelleri indir (huggingface_hub)
+  python scripts/kur_kovan.py --kur       # requirements.txt'i kur (uv varsa uv, yoksa pip)
+  python scripts/kur_kovan.py --kur --kuru  # yalniz cozumleme (dry-run; indirmez)
   python scripts/kur_kovan.py --all       # env + models + check (argumansiz varsayilan)
+
+`--kur`, requirements.txt'teki --extra-index-url (PyTorch cu126 kanali) satirini
+kullanir; uv icin gerekli --index-strategy unsafe-best-match bayragini kendisi ekler.
+`--check` ayrica requirements.txt tutarliligi (tam pin, torch kanali) satirini denetler.
 
 Cikis kodu: FAIL varsa 1, yoksa 0. Windows ve Linux'ta ayni sekilde calisir.
 Tum yollar kovan_paths'ten gelir (KOVAN_HOME, KOVAN_SPACE, KOVAN_SPACES_DIR,
@@ -16,6 +22,7 @@ import importlib.util
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -35,11 +42,102 @@ OPTIONAL_PKGS = (("dotenv", "python-dotenv (.env yukleme)"),
                  ("lightrag", "LightRAG fallback"),
                  ("huggingface_hub", "model indirme (--models)"),
                  ("fastapi", "opsiyonel API katmani"),
-                 ("uvicorn", "opsiyonel API sunucusu"))
+                 ("uvicorn", "opsiyonel API sunucusu"),
+                 # ofis / medya / kod (8. tur ekleri; requirements.txt'te pinli)
+                 ("openpyxl", "xlsx ofis donusturucu"),
+                 ("pptx", "python-pptx (.pptx)"),
+                 ("docx", "python-docx (.docx)"),
+                 ("mammoth", "mammoth (docx -> html)"),
+                 ("python_calamine", "xls/ods okuma"),
+                 ("faster_whisper", "medya transkripsiyonu"),
+                 ("ctranslate2", "faster-whisper altyapisi"),
+                 ("onnxruntime", "faster-whisper/ctranslate2 altyapisi"),
+                 ("av", "medya cozme (PyAV)"),
+                 ("PIL", "pillow (gorsel)"),
+                 ("pillow_heif", "HEIC/HEIF/AVIF gorsel"),
+                 ("tree_sitter", "kod ayristirma"),
+                 ("tree_sitter_language_pack", "tree-sitter dil paketi"))
+
+REQ_DOSYA_ADI = "requirements.txt"
+TORCH_PIN = "torch==2.7.1+cu126"
+TORCH_KANAL = "--extra-index-url https://download.pytorch.org/whl/cu126"
+_PIN_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([A-Za-z0-9][A-Za-z0-9._+!-]*)$")
+_YASAK_SECENEK = ("--index-url", "--trusted-host", "--find-links", "-e ", "--editable",
+                  "-f ", "-r ", "-c ", "--constraint")
 
 
 def _add(rows, status, name, detail):
     rows.append((status, name, detail))
+
+
+def requirements_yolu(yol=None) -> Path:
+    """KOVAN_HOME/requirements.txt (veya verilen yol)."""
+    return Path(yol) if yol else kp.RUNTIME_ROOT / REQ_DOSYA_ADI
+
+
+def requirements_denetle(yol=None) -> dict:
+    """requirements.txt tutarlilik denetimi (ag YOK; saf dosya taramasi).
+
+    Donus: {"yol", "pin_sayisi", "extra_index", "hata": [str, ...]}
+      - her satir ya bos/yorum ya `--extra-index-url <url>` ya da `ad==surum` olmali,
+      - ayni paket iki kez pinlenmemis olmali (ad kucuk harf, _ -> -),
+      - TORCH_KANAL (pytorch cu126) ve TORCH_PIN bulunmali; torch baska pinlenmemis olmali,
+      - --index-url / --trusted-host / -e / yerel yol gibi yasak satirlar olmamali.
+    """
+    p = requirements_yolu(yol)
+    sonuc = {"yol": str(p), "pin_sayisi": 0, "extra_index": [], "hata": []}
+    try:
+        satirlar = p.read_text(encoding="utf-8").splitlines()
+    except OSError as e:
+        sonuc["hata"].append(f"okunamadi: {type(e).__name__}: {e}")
+        return sonuc
+    pinler = {}
+    for no, ham in enumerate(satirlar, 1):
+        s = ham.strip()
+        if not s or s.startswith("#"):
+            continue
+        if s.startswith("-"):
+            if s.startswith("--extra-index-url"):
+                sonuc["extra_index"].append(s)
+            elif any(s.startswith(y) for y in _YASAK_SECENEK):
+                sonuc["hata"].append(f"satir {no}: yasak secenek: {s}")
+            else:
+                sonuc["hata"].append(f"satir {no}: taninmayan secenek: {s}")
+            continue
+        m = _PIN_RE.match(s)
+        if not m:
+            sonuc["hata"].append(f"satir {no}: tam pin degil: {s}")
+            continue
+        ad = m.group(1).lower().replace("_", "-")
+        if ad in pinler:
+            sonuc["hata"].append(f"satir {no}: cift pin: {ad} (once satir {pinler[ad]})")
+            continue
+        pinler[ad] = no
+        sonuc["pin_sayisi"] += 1
+    if TORCH_KANAL not in sonuc["extra_index"]:
+        sonuc["hata"].append(f"eksik: {TORCH_KANAL}")
+    torch_pinleri = []
+    for no, ham in enumerate(satirlar, 1):
+        s = ham.strip()
+        if not s or s.startswith("#") or s.startswith("-"):
+            continue
+        m = _PIN_RE.match(s)
+        if m and m.group(1).lower().replace("_", "-") == "torch":
+            torch_pinleri.append(s)
+    if torch_pinleri != [TORCH_PIN]:
+        sonuc["hata"].append(f"torch pini tek ve {TORCH_PIN} olmali; bulunan: {torch_pinleri}")
+    return sonuc
+
+
+def check_requirements(rows, yol=None):
+    """--check satiri: requirements.txt tutarliligi (PASS/FAIL)."""
+    r = requirements_denetle(yol)
+    if r["hata"]:
+        _add(rows, FAIL, "kurulum:requirements.txt", "; ".join(r["hata"][:4]))
+    else:
+        _add(rows, PASS, "kurulum:requirements.txt",
+             f"{r['pin_sayisi']} tam pin · {TORCH_KANAL} · torch cu126 kanali tanimli")
+    return r
 
 
 def _try_import(name):
@@ -183,6 +281,7 @@ def cmd_check():
     check_models(rows)
     check_env(rows)
     check_space(rows)
+    check_requirements(rows)
 
     print("KOVAN ortam denetimi - " + time.strftime("%Y-%m-%d %H:%M"))
     print(f"runtime : {kp.RUNTIME_ROOT}")
@@ -259,14 +358,58 @@ def cmd_models():
     return rc
 
 
+def kur_komutu(requirements=None, kuru=False, uv_var=None):
+    """requirements.txt kurulum komutu (uv varsa uv + unsafe-best-match, yoksa pip).
+
+    Donus: (argv listesi, arac adi). kuru=True -> --dry-run (indirmez/cozumler).
+    """
+    req = str(requirements_yolu(requirements))
+    uv = shutil.which("uv") if uv_var is None else (str(uv_var) if uv_var else None)
+    if uv:
+        # --python: kabukta baska bir VIRTUAL_ENV acik olsa bile bu yorumlayicinin ortamina coz
+        cmd = [uv, "pip", "install", "--python", sys.executable,
+               "--index-strategy", "unsafe-best-match"]
+        if kuru:
+            cmd.append("--dry-run")
+        cmd += ["-r", req]
+        return cmd, "uv"
+    cmd = [sys.executable, "-m", "pip", "install", "-r", req]
+    if kuru:
+        cmd.append("--dry-run")
+    return cmd, "pip"
+
+
+def cmd_kur(requirements=None, kuru=False):
+    r = requirements_denetle(requirements)
+    if r["hata"]:
+        print("FAIL requirements.txt gecersiz: " + "; ".join(r["hata"][:4]))
+        return 1
+    cmd, arac = kur_komutu(requirements, kuru=kuru)
+    print(("KURU COZUMLEME: " if kuru else "KURULUM: ") + " ".join(cmd), flush=True)
+    try:
+        rc = subprocess.run(cmd).returncode
+    except OSError as e:
+        print(f"FAIL komut calistirilamadi: {type(e).__name__}: {e}")
+        return 1
+    if rc == 0:
+        print(("PASS cozumlendi (kuru)" if kuru else "PASS kuruldu") + f" · arac={arac}", flush=True)
+    else:
+        print(f"FAIL {arac} cikis kodu {rc}", flush=True)
+    return 0 if rc == 0 else 1
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="KOVAN kurulum ve dogrulama araci")
     ap.add_argument("--check", action="store_true", help="ortam/paket/model/yol denetimi (PASS/WARN/FAIL)")
     ap.add_argument("--env", action="store_true", help="runtime/.env yoksa .env.example'dan olustur")
     ap.add_argument("--models", action="store_true", help="eksik modelleri indir (huggingface_hub)")
+    ap.add_argument("--kur", action="store_true", help="requirements.txt'i kur (uv varsa uv, yoksa pip)")
+    ap.add_argument("--kuru", action="store_true", help="--kur ile: yalniz cozumleme (dry-run), indirmez")
     ap.add_argument("--all", action="store_true", help="env + models + check (argumansiz varsayilan)")
     a = ap.parse_args(argv)
-    if not (a.check or a.env or a.models or a.all):
+    if a.kuru and not a.kur:
+        ap.error("--kuru yalniz --kur ile kullanilir")
+    if not (a.check or a.env or a.models or a.all or a.kur):
         a.all = True
     rc = 0
     if a.env or a.all:
@@ -275,6 +418,8 @@ def main(argv=None):
         rc |= cmd_models()
     if a.check or a.all:
         rc |= cmd_check()
+    if a.kur:
+        rc |= cmd_kur(kuru=a.kuru)
     return 1 if rc else 0
 
 

@@ -35,12 +35,22 @@ Karar kurali (oneri_hesapla)
 Not: "roket motoru itki denklemi" gibi komsu bir soru OOD listesine KONMADI —
 korpus introduction-to-flight §9.9 "The Rocket Equation" iceriyor (kapsam ici).
 
+Soru seti (H6 — ayar / sinav ayrimi)
+------------------------------------
+Varsayilan soru dosyasi `eval/ayar_seti.yaml`'dir (<space>/eval ya da depo koku eval/).
+  - `tip: cevaplanabilir` -> in-domain (native'e dusmesi beklenen) sorular
+  - `tip: cevapsiz`        -> konuya yakin OOD sorular (dosyada varsa OOD_LIST kullanilmaz)
+Eski `eval/questions.yaml` (30 soru) yalniz gerileme testidir; `--questions` ile acikca verilebilir
+(o dosyada `tip` alanlari konu turudur, hepsi in-domain sayilir ve OOD_LIST kullanilir).
+`eval/sinav_seti.yaml` (olcum seti) esik ayarinda KULLANILMAZ; bu betik onu reddeder.
+
 Kullanim
 --------
   py esik_kalibrasyon.py                         (tam kosu; GPU; ~3-5 dk)
   py esik_kalibrasyon.py --limit 5 --out x.json  (hizli deneme: ilk 5 + ilk 5)
   py esik_kalibrasyon.py --queries "soru" --out x.json
   py esik_kalibrasyon.py --md rapor.md           (JSON + markdown ozet)
+  py esik_kalibrasyon.py --questions eval/questions.yaml --out x.json
 """
 import argparse
 import json
@@ -57,7 +67,21 @@ import kovan_paths as kp
 ROOT = kp.space_root()
 OUT_VARSAYILAN = ROOT / "outputs" / "logs" / "esik_kalibrasyon.json"
 EVAL_MD_VARSAYILAN = ROOT / "outputs" / "testler" / "hibrit_eval.md"
-SORULAR_VARSAYILAN = ROOT / "eval" / "questions.yaml"
+AYAR_DOSYA_ADI = "ayar_seti.yaml"
+SINAV_DOSYA_ADI = "sinav_seti.yaml"
+REPO_KOK = Path(__file__).resolve().parent.parent
+
+
+def varsayilan_sorular_yolu(ad=AYAR_DOSYA_ADI, root=None):
+    """Ayar seti yolu: <space>/eval/<ad> varsa o, yoksa <depo>/eval/<ad> (yoksa space yolu)."""
+    kok = Path(root) if root is not None else ROOT
+    for cand in (kok / "eval" / ad, REPO_KOK / "eval" / ad):
+        if cand.is_file():
+            return cand
+    return kok / "eval" / ad
+
+
+SORULAR_VARSAYILAN = varsayilan_sorular_yolu()  # eval/ayar_seti.yaml (H6)
 
 MEVCUT_ESIK = 0.15
 KABUL_ARALIGI = (0.02, 0.50)  # hybrid_ask.RR_ESIK_ARALIK ile ayni
@@ -245,11 +269,21 @@ def siniflandir(esik, native_rr, ood_rr, fallback_rr=()):
 # Girdi setleri (soru seti + onceki eval motorlari)
 # --------------------------------------------------------------------------- #
 def sorulari_yukle(yol=None):
-    """eval/questions.yaml -> [{"id","soru"}] (sirali)."""
+    """Soru YAML'i -> [{"id","soru","tip","kategori"}] (sirali).
+
+    tip: "cevapsiz" ise OOD sorusu; diger tum degerler (cevaplanabilir, detay, tematik...)
+    in-domain sayilir. Boylece eski questions.yaml (tip=konu turu) ile de calisir.
+    """
     import yaml
-    p = Path(yol) if yol else SORULAR_VARSAYILAN
+    p = Path(yol) if yol else varsayilan_sorular_yolu()
     qs = yaml.safe_load(open(p, encoding="utf-8"))
-    return [{"id": str(q["id"]), "soru": str(q["soru"])} for q in qs]
+    out = []
+    for q in qs:
+        tip = str(q.get("tip") or "cevaplanabilir").strip().lower()
+        out.append({"id": str(q["id"]), "soru": str(q["soru"]),
+                    "tip": "cevapsiz" if tip in ("cevapsiz", "ood", "cevapsız") else "cevaplanabilir",
+                    "kategori": str(q.get("kategori") or "")})
+    return out
 
 
 def onceki_motorlar(eval_md=None):
@@ -339,7 +373,7 @@ def sonuc_uret(in_rows, ood_rows, mevcut_esik=MEVCUT_ESIK, space=None):
         "max": nat_ozet["max"],
         "fallback_min": min(fb_rr) if fb_rr else None,
         "fallback_max": max(fb_rr) if fb_rr else None,
-        "kaynak": "eval/questions.yaml + outputs/testler/hibrit_eval.md (grup: onceki motor)",
+        "kaynak": "eval/ayar_seti.yaml (tip: cevaplanabilir) + onceki motor grubu (hibrit_eval.md)",
         "sorular": [
             {"id": r["id"], "soru": r["soru"], "onceki_motor": r["onceki_motor"],
              "grup": r["grup"], "rr": _y4(r["rr"]), "ilk_kaynak": r.get("ilk_kaynak", "")}
@@ -438,7 +472,7 @@ def markdown_rapor(s):
         L.append(f"| {ad} {a['esik']:g} | {a['in_domain_native']}/{ind['n']} | "
                  f"{a['in_domain_fallback']}/{ind['n']} | {a['ood_fallback']}/{ood['n']} | "
                  f"{a['ood_native']}/{ood['n']} |")
-    L += ["", "## Alan içi sorular (questions.yaml)", "",
+    L += ["", f"## Alan içi sorular ({s.get('sorular_dosyasi', 'ayar_seti.yaml')})", "",
           "| id | Soru | Önceki motor | Grup | rr | İlk kaynak |", "|---|---|---|---|---|---|"]
     for r in ind["sorular"]:
         q = r["soru"].replace("|", "/")[:70]
@@ -460,7 +494,8 @@ def main(argv=None):
                     help="hizli deneme: ilk N in-domain + ilk N OOD (--out zorunlu)")
     ap.add_argument("--queries", action="append", default=None,
                     help="sadece verilen sorgu(lar)i olc (tekrarlanabilir; --out zorunlu)")
-    ap.add_argument("--questions", default=None, help="questions.yaml yolu")
+    ap.add_argument("--questions", default=None,
+                    help=f"soru YAML yolu (varsayilan: eval/{AYAR_DOSYA_ADI}; sinav seti reddedilir)")
     ap.add_argument("--eval-md", default=None, help="onceki hibrit_eval.md yolu")
     ap.add_argument("--mevcut-esik", type=float, default=MEVCUT_ESIK)
     args = ap.parse_args(argv)
@@ -470,21 +505,28 @@ def main(argv=None):
 
     out_yolu = Path(args.out) if args.out else OUT_VARSAYILAN
 
+    soru_yolu = Path(args.questions) if args.questions else varsayilan_sorular_yolu()
+    if soru_yolu.name.lower() == SINAV_DOSYA_ADI:
+        ap.error("sinav_seti.yaml olcum setidir; esik ayarinda kullanilmaz (ayar_seti.yaml kullanin)")
+
     in_meta, ood_meta = [], []
     if args.queries:
         for i, q in enumerate(args.queries, 1):
             ood_meta.append({"etiket": f"ozel-{i:02d}", "kategori": "ozel", "soru": q})
     else:
         try:
-            qs = sorulari_yukle(args.questions)
+            ham = sorulari_yukle(soru_yolu)
         except Exception as e:  # noqa: BLE001
-            ap.error(f"soru seti okunamadi: {e}")
+            ap.error(f"soru seti okunamadi ({soru_yolu}): {e}")
+        in_ham = [q for q in ham if q["tip"] != "cevapsiz"]
+        ood_ham = [q for q in ham if q["tip"] == "cevapsiz"]
         if args.limit is not None:
             if args.limit < 1:
                 ap.error("--limit >= 1 olmali")
-            qs = qs[:args.limit]
+            in_ham = in_ham[:args.limit]
+            ood_ham = ood_ham[:args.limit]
         motorlar = onceki_motorlar(args.eval_md)
-        for q in qs:
+        for q in in_ham:
             motor = motorlar.get(q["id"])
             if motor is None:
                 motor = "(varsayilan)"
@@ -493,9 +535,15 @@ def main(argv=None):
             else:
                 grup = "native_beklenen" if motor == NATIVE_MOTOR else "fallback_beklenen"
             in_meta.append({**q, "onceki_motor": motor, "grup": grup})
-        ood_temel = OOD_LIST[:args.limit] if args.limit is not None else OOD_LIST
-        for i, (kat, soru) in enumerate(ood_temel, 1):
-            ood_meta.append({"etiket": f"ood-{i:02d}", "kategori": kat, "soru": soru})
+        if ood_ham:
+            # ayar setindeki tip: cevapsiz sorular OOD listesidir (OOD_LIST kullanilmaz)
+            for i, q in enumerate(ood_ham, 1):
+                ood_meta.append({"etiket": f"ood-{i:02d}", "kategori": q.get("kategori") or "ood",
+                                 "soru": q["soru"]})
+        else:
+            ood_temel = OOD_LIST[:args.limit] if args.limit is not None else OOD_LIST
+            for i, (kat, soru) in enumerate(ood_temel, 1):
+                ood_meta.append({"etiket": f"ood-{i:02d}", "kategori": kat, "soru": soru})
 
     olc_liste = [(m["id"], "in-domain", m["soru"]) for m in in_meta]
     olc_liste += [(m["etiket"], "ood", m["soru"]) for m in ood_meta]
@@ -520,6 +568,8 @@ def main(argv=None):
     except OSError:
         space = str(ROOT)
     sonuc = sonuc_uret(in_rows, ood_rows, mevcut_esik=args.mevcut_esik, space=space)
+    sonuc["sorular_dosyasi"] = ("(ozel sorgular)" if args.queries else soru_yolu.name)
+    sonuc["sinav_seti_kullanilmadi"] = True
 
     out_yolu.parent.mkdir(parents=True, exist_ok=True)
     out_yolu.write_text(json.dumps(sonuc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

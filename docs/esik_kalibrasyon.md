@@ -260,3 +260,16 @@ Pencere boyu deneyi (W/stride; aynı chunk v2 indeksi):
 
 - **Güvenli aralık [0,2584, 0,4289] · önerilen eşik 0,33** (geometrik orta; `outputs/logs/esik_kalibrasyon.json`, rapor `outputs/testler/esik_kalibrasyon.md`).
 - 0,33 ile: native-beklenen **29/29 native**, fallback-beklenen ac002 fallback, OOD **25/25 fallback**. Eski 0,19 ile chunk v2'de 1 OOD ("okyanus", 0,3488) native'e düşüyordu → eşik 0,33'e güncellendi; 30 soru eval ve `faz1_kabul_30.md` bu eşikle üretildi.
+
+## H6 güncelleme notu (2026-12-23, Ajan 5 — Dalga 1)
+
+> Yukarıdaki rapor **tarihseldir** (2026-12-22, 60 kitap, eski `eval/questions.yaml` + sabit `OOD_LIST`).
+
+- `scripts/esik_kalibrasyon.py` artık varsayılan olarak **`eval/ayar_seti.yaml`** okur
+  (`tip: cevaplanabilir` = 28 in-domain, `tip: cevapsiz` = 22 OOD; dosya `<space>/eval/` yoksa depo
+  kökü `eval/`). Eski 30 soruluk `eval/questions.yaml` yalnız `--questions` ile açıkça verilirse
+  kullanılır (o dosyada `tip` alanları konu türüdür → hepsi in-domain sayılır, OOD için `OOD_LIST`).
+- `eval/sinav_seti.yaml` (50 + 25) **ölçüm** setidir; eşik ayarında kullanılamaz — betik bu dosyayı
+  `--questions` ile alırsa hata verir. Eşik yalnız ayar setiyle seçilir; sınav seti Dalga 3'te açılır.
+- Çıktı JSON'una `sorular_dosyasi` ve `sinav_seti_kullanilmadi: true` alanları eklendi.
+- Ayrıntılar: `docs/olcum.md` §1-2, `docs/sinav_seti.md`.

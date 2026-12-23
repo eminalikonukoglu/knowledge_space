@@ -1,0 +1,754 @@
+# KOVAN — SINAV SETİ (H6): ölçüm için ayrılmış, eşik ayarında KULLANILMAZ.
+#
+# Kullanım kuralı
+# ---------------
+# - Bu set yalnız Dalga 3 ölçümünde (`scripts/sinav_eval.py` / `hybrid_ask.py --eval`) koşulur.
+# - Eşik ayarı/sınıflandırıcı seçimi YAPILMAZ; eşik `eval/ayar_seti.yaml` ile seçilir
+#   (`scripts/esik_kalibrasyon.py`). Bu dosyayı görerek eşik değiştirmek ölçümü döngüsel yapar.
+# - Kaynaklar aramadan önce yazıldı: her cevaplanabilir soruda `beklenen_kaynak` slug'ı ve
+#   `kaynak_yer` sayfası, Dalga 1'de cleaned md metninden doğrulandı (arama sonucu görülmeden).
+# - Yalnız KALICI eserler kullanılır: Dalga 2'de yeniden adlandırılacak 16 slug ve ayrılacak 6 eser
+#   bu sette YOKTUR (bkz. docs/sinav_seti.md). Kişisel/belirsiz koşullu yeni eserler de beklenen
+#   kaynak gösterilmez.
+#
+# Şema (her satır)
+#   id            : sNNN (cevaplanabilir) | oNNN (cevapsiz)
+#   tip           : cevaplanabilir | cevapsiz
+#   kategori      : konu alanı (kontrol, aerodinamik, kestirim, ...)
+#   soru          : sorulan soru (Türkçe)
+#   beklenen_kisa : cevaplanabilirde beklenen kısa cevap; cevapsizda neden cevapsız olduğu
+#   beklenen_kaynak: slug (cevaplanabilir) | null (cevapsiz)
+#   kaynak_yer    : cleaned md sayfa işareti (s.N / s.N-M, §) | null (cevapsiz)
+#   zorluk        : kolay | orta | zor
+#   gerekce       : seçim gerekçesi / sayfa kanıtı / cevapsızlık gerekçesi
+#
+# Sayılar: 50 cevaplanabilir + 25 cevapsiz = 75 soru · 32 farklı eser (cevaplanabilirlerde)
+
+- id: s001
+  tip: cevaplanabilir
+  kategori: aerodinamik
+  soru: "Sonlu bir kanadın indüklenmiş sürükleme katsayısı neden en-boy oranıyla ters orantılıdır ve yüksek en-boy oranı seçmenin bedeli nedir?"
+  beklenen_kisa: "C_D,i = C_L^2 / (pi AR) olduğundan en-boy oranı AR arttıkça indüklenmiş sürükleme azalır; ancak çok yüksek en-boy oranlı kanatların yeterli yapısal dayanımla tasarımı zordur, bu yüzden AR aerodinamik ve yapısal gereksinimler arasında bir uzlaşmadır."
+  beklenen_kaynak: "fundamentals-of-aerodynamics"
+  kaynak_yer: "s.458 (§5.3, Eq. 5.43)"
+  zorluk: orta
+  gerekce: "s.458: CD,i = CL^2/(pi AR) ifadesi ve 'CD,i is inversely proportional to aspect ratio ... to reduce induced drag we want highest possible aspect ratio ... design of very high aspect ratio wings with sufficient structural strength is difficult ... compromise'."
+
+- id: s002
+  tip: cevaplanabilir
+  kategori: aerodinamik
+  soru: "Kritik Mach sayısı (M_cr) nasıl tanımlanır?"
+  beklenen_kisa: "Serbest akış Mach sayısı arttırılırken kanat profili üzerindeki en düşük basınç noktasında yerel akışın ilk kez ses hızına (M_A = 1) ulaştığı serbest akış Mach sayısıdır."
+  beklenen_kaynak: "fundamentals-of-aerodynamics"
+  kaynak_yer: "s.754 (Figure 11.5, §11.6)"
+  zorluk: kolay
+  gerekce: "s.754: 'when the local Mach number ... equals 1.0 ... When this happens, the freestream Mach number M_inf is called the critical Mach number' (tanım Şekil 11.5 ile)."
+
+- id: s003
+  tip: cevaplanabilir
+  kategori: performans
+  soru: "V-n diyagramında yük faktörünün üst sınırı düşük hızlarda ve yüksek hızlarda sırasıyla neyle belirlenir?"
+  beklenen_kisa: "Düşük hızlarda sınır C_L,max ile belirlenir: n_max = (1/2) rho V^2 C_L,max / (W/S) (Eq. 6.123); yüksek hızlarda ise uçağın yapısal tasarımıyla belirlenen sabit bir sınır uygulanır."
+  beklenen_kaynak: "introduction-to-flight"
+  kaynak_yer: "s.352 (§6.17, Eq. 6.123, Fig. 6.49)"
+  zorluk: orta
+  gerekce: "s.352: n_max = 1/2 rho V^2 C_L,max/(W/S); 'at higher speeds, n_max is limited by the structural design of the airplane' ve V-n diyagramı."
+
+- id: s004
+  tip: cevaplanabilir
+  kategori: performans
+  soru: "Düz, ivmesiz uçuşta gerekli itki (thrust required) hangi koşulda en küçük olur?"
+  beklenen_kisa: "İtki gerekli = sürükleme olduğundan en küçük itki, maksimum lift-to-drag oranı (L/D)max noktasında gerekir; L/D hava hızına/angle of attack'a bağlıdır ve maksimum aerodinamik verim en az itkiyi verir."
+  beklenen_kaynak: "introduction-to-flight"
+  kaynak_yer: "s.285-286 (§6.3, §6.4)"
+  zorluk: kolay
+  gerekce: "s.285: 'maximum aerodynamic efficiency should lead to minimum thrust required'; s.286 Şekil 6.3 L/D vs alfa ve (L/D)max."
+
+- id: s005
+  tip: cevaplanabilir
+  kategori: performans
+  soru: "Breguet menzil denklemi hangi varsayımlarla türetilir ve R = (V_inf/c_t)(L/D) ln(W0/W1) denklemindeki W0 ile W1 neyi ifade eder?"
+  beklenen_kisa: "Düz, ivmesiz uçuş (L = W, T = D), rüzgarsız ortam, sabit V_inf, sabit c_t ve sabit L/D varsayımlarıyla türetilir; W0 yakıt dolu brüt ağırlık, W1 yakıtı bitmiş ağırlıktır."
+  beklenen_kaynak: "aircraft-performance-and-design"
+  kaynak_yer: "s.295-296 (Eq. 5.151-5.152)"
+  zorluk: orta
+  gerekce: "s.295: sabit V_inf, c_t, L/D varsayımı; W0 'gross weight with full fuel tanks', W1 'weight with the fuel tanks empty'; Eq. 5.152 Breguet range equation."
+
+- id: s006
+  tip: cevaplanabilir
+  kategori: performans
+  soru: "Toplam kalkış mesafesi hangi bileşenlerden oluşur ve engel yüksekliği askeri ve ticari uçaklarda kaç ft alınır?"
+  beklenen_kisa: "Yer koşusu (ground roll, s_g) ile engel üzerinden havadaki mesafenin (s_a) toplamıdır; engel yüksekliği askeri uçaklarda 50 ft, ticari uçaklarda 35 ft alınır."
+  beklenen_kaynak: "aircraft-performance-and-design"
+  kaynak_yer: "s.353 (§6.4, Fig. 6.12-6.13)"
+  zorluk: kolay
+  gerekce: "s.353: '50 ft for military aircraft and 35 ft for commercial aircraft. The sum of s_g and s_a is the total takeoff distance'; ground roll segments Fig. 6.13."
+
+- id: s007
+  tip: cevaplanabilir
+  kategori: aerodinamik
+  soru: "Sıkıştırılabilirlik etkisiyle sürüklemede gözlenen 'drag creep' hangi Mach aralığında başlar ve ciddi sürükleme artışı hangi kritik Mach sayısı civarında olur?"
+  beklenen_kisa: "M ≈ 0.70-0.80 arasında sürüklemede yavaş bir artış (drag creep) gözlenir; kritik Mach sayısı yaklaşık 0.85'te sıfır-taşıma sürüklemesi ve indüklenmiş sürüklemede hızlı bir artış başlar (şok dalgaları ve şok kaynaklı sınır tabaka ayrılması)."
+  beklenen_kaynak: "synthesis-of-subsonic-airplane-design"
+  kaynak_yer: "s.174 (§5.3)"
+  zorluk: orta
+  gerekce: "s.174: 'Between M = .70 and .80 a steady increase in the drag is observed (drag creep) and at a critical Mach number of approximately .85 a rapid rise ... caused by shock waves and boundary layer separation'."
+
+- id: s008
+  tip: cevaplanabilir
+  kategori: tasarım
+  soru: "Taşıma uçaklarında kök kesit kalınlık oranı (t/c) neden 15-20% aralığında seçilir ve bu oran en-boy oranını nasıl sınırlar?"
+  beklenen_kisa: "İyi bir konsol oranı, iniş takımının gövdeye sığması ve basit art-kanat yüksek-taşıma düzenekleriyle iyi performans için 15-20% uygundur; 20%'nin üzerinde profilde sürükleme artar ve maksimum taşıma düşer, bu da en-boy oranını yaklaşık 13 ile sınırlar."
+  beklenen_kaynak: "synthesis-of-subsonic-airplane-design"
+  kaynak_yer: "s.257 (§7.4.3)"
+  zorluk: zor
+  gerekce: "s.257: 'thickness ratio of between 15 and 20 percent ... good performance ... room for retracting the undercarriage ... above 20 percent ... diminishing returns ... limits the aspect ratio to a maximum of approximately 13'."
+
+- id: s009
+  tip: cevaplanabilir
+  kategori: aerodinamik
+  soru: "Prandtl-Glauert dönüşümünün temel fikri nedir ve dönüştürülmüş uzayda akış hangi denkleme indirgenir?"
+  beklenen_kisa: "Küçük bozuntulu sıkıştırılabilir akış, koordinatların M_inf ile ölçeklenmesiyle sıkıştırılamaz bir akışa dönüştürülür; dönüştürülmüş uzayda PG denklemi Laplace denklemine (incompressible and irrotational) indirgenir."
+  beklenen_kaynak: "flight-vehicle-aerodynamics"
+  kaynak_yer: "s.199 (§8.6.3, Eq. 8.67-8.70, Fig. 8.12)"
+  zorluk: orta
+  gerekce: "s.199: dönüşüm bağıntıları (8.67), dönüştürülmüş uzayda Laplace denklemi (8.68) ve 'the fact that a compressible flow looks incompressible after the PG transformation'."
+
+- id: s010
+  tip: cevaplanabilir
+  kategori: aerodinamik
+  soru: "Potansiyel akış modelinde 'trailing' (iz) vortisitesi ile 'shed' (dökülen) vortisitesi arasındaki fark nedir; hangisi yalnızca kararsız (unsteady) akışta bulunur?"
+  beklenen_kisa: "Trailing vortisite iz doğrultusundaki (streamwise) bileşendir; shed vortisite ise iz doğrultusuna dik, potansiyel sıçramanın zamana göre değişiminden doğan bileşendir ve yalnız kararsız akışta (dΔphi/dt ≠ 0) bulunur."
+  beklenen_kaynak: "flight-vehicle-aerodynamics"
+  kaynak_yer: "s.173 (§7.4, Eq. 7.25-7.27)"
+  zorluk: zor
+  gerekce: "s.173: gamma_trail = s·gamma; gamma_shed = -d(Delta phi)/dt / |Va| '=0 steady flow, !=0 unsteady flow'; 'Shed vorticity is therefore present only in unsteady flows'."
+
+- id: s011
+  tip: cevaplanabilir
+  kategori: uçuş-dinamiği
+  soru: "Bir uçağın yönsel (directional) olarak statik kararlı olması için yalpalama momenti katsayısının sideslip açısına göre türevi hangi işarete sahip olmalıdır ve bu ne anlama gelir?"
+  beklenen_kisa: "dCn/dpsi < 0, eşdeğer olarak dCn/dbeta > 0 olmalıdır; yani pozitif sideslip (burun sağa) yalpalama momenti üretir ve uçak rüzgâra doğru dönerek (weathercock) sideslip'i sıfıra indirir."
+  beklenen_kaynak: "flight-dynamics-principles"
+  kaynak_yer: "s.77-78 (§3.5, Eq. 3.35)"
+  zorluk: orta
+  gerekce: "s.78: 'the condition for an aircraft to be directionally stable is readily established and is dCn/dpsi < 0 or, equivalently, dCn/dbeta > 0'."
+
+- id: s012
+  tip: cevaplanabilir
+  kategori: uçuş-dinamiği
+  soru: "Boyuna dinamik modlardan phugoid ve kısa periyot (short period) modu hangi durum değişkenlerinde baskındır?"
+  beklenen_kisa: "Phugoid modu asıl olarak ileri hız (u) yanıtında baskındır (örnekte 0.979 >> 0.213); kısa periyot modu ise dikey hız (w) ve pitch rate (q) yanıtlarında baskındır."
+  beklenen_kaynak: "flight-dynamics-principles"
+  kaynak_yer: "s.164 (§6)"
+  zorluk: orta
+  gerekce: "s.164: 'the phugoid mode is dominant in u since 0.979 >> 0.213, the short period mode is dominant in w since 0.977 >> 0.204 ... in q'."
+
+- id: s013
+  tip: cevaplanabilir
+  kategori: kontrol
+  soru: "Lead (faz öndeleyen) kompansatör/şebeke nasıl tanımlanır ve kök yer eğrisi tasarımında açık çevrim transfer fonksiyonuna sıfır eklemenin etkisi nedir?"
+  beklenen_kisa: "Sinusoidal girişe karşılık kararlı durum çıkışı faz öndeliyorsa bu şebekeye lead network/lead compensator denir; açık çevrim transfer fonksiyonuna sıfır eklemek kök yer eğrisini sola çeker, sistemi daha kararlı yapar ve yerleşmeyi hızlandırır."
+  beklenen_kaynak: "modern-control-engineering"
+  kaynak_yer: "s.320-321 (§6.5)"
+  zorluk: orta
+  gerekce: "s.320: 'If a sinusoidal input is applied ... steady-state output has a phase lead, then the network is called a lead network'; s.321: 'The addition of a zero ... pulling the root locus to the left, tending to make the system more stable and to speed up the settling'."
+
+- id: s014
+  tip: cevaplanabilir
+  kategori: kontrol
+  soru: "Sürekli zamanlı bir doğrusal sistemin durum geçiş matrisi phi(t) nasıl tanımlanır ve Laplace dönüşümüyle nasıl hesaplanır?"
+  beklenen_kisa: "Durum geçiş matrisi phi(t) = e^(At) olup x(t) = phi(t) x(0) ilişkisini verir; Laplace dönüşümüyle phi(t) = L^-1[(sI - A)^-1] olarak hesaplanır."
+  beklenen_kaynak: "modern-control-engineering"
+  kaynak_yer: "s.711 (örnek çözüm)"
+  zorluk: kolay
+  gerekce: "s.711: 'The state transition matrix can be obtained as follows: phi(t) = e^At = L^-1{(sI - A)^-1}'."
+
+- id: s015
+  tip: cevaplanabilir
+  kategori: kontrol
+  soru: "Bode integral formülü ve 'su yatağı' (waterbed) etkisi duyarlılık fonksiyonu hakkında ne söyler?"
+  beklenen_kisa: "Bozulma bastırması bir frekans aralığında iyileştirilirse başka bir aralıkta kötüleşir (waterbed etkisi); açık çevrim kutupları sağ yarı düzlemde olan sistemlerin toplam duyarlılığı kararlı sistemlerden daha büyüktür."
+  beklenen_kaynak: "feedback-systems-an-introduction-for-scientists-and-engineer"
+  kaynak_yer: "s.348-350 (§11.5, Eq. 11.19, Fig. 11.14)"
+  zorluk: zor
+  gerekce: "s.348: 'if disturbance attenuation is improved in one frequency range, it will be worse in another, a property sometime referred to as the waterbed effect ... systems with open loop poles in the right half-plane have larger overall sensitivity'; s.349-350 Bode integral yorumu."
+
+- id: s016
+  tip: cevaplanabilir
+  kategori: kontrol
+  soru: "Ziegler-Nichols frekans yanıtı yönteminde PID parametreleri kritik kazanç kc ve kritik periyot Tc cinsinden nasıl seçilir?"
+  beklenen_kisa: "Frekans yanıtı yönteminde PID için kp = 0.6 kc, Ti = 0.5 Tc, Td = 0.125 Tc alınır (P için 0.5 kc, PI için 0.4 kc ve Ti = 0.8 Tc)."
+  beklenen_kaynak: "feedback-systems-an-introduction-for-scientists-and-engineer"
+  kaynak_yer: "s.315 (Table 10.1b, §10.3)"
+  zorluk: orta
+  gerekce: "s.315 Table 10.1(b): PID 0.6kc, 0.5Tc, 0.125Tc; PI 0.4kc, 0.8Tc; P 0.5kc."
+
+- id: s017
+  tip: cevaplanabilir
+  kategori: kontrol
+  soru: "Bir doğrusal durum denkleminin bir ağırlık örüntüsünün (weighting pattern) minimal gerçeklemesi (minimal realization) olması için gerekli ve yeterli koşul nedir?"
+  beklenen_kisa: "Durum denklemi, bir [t0, t1] aralığında hem kontrol edilebilir hem de gözlenebilir ise (t1 > t0) o ağırlık örüntüsünün minimal gerçeklemesidir."
+  beklenen_kaynak: "linear-system-theory-rugh"
+  kaynak_yer: "s.177 (Theorem 10.6, §10.5)"
+  zorluk: orta
+  gerekce: "s.177 Theorem 10.6: '(4) is a minimal realization of G(t,sigma) if and only if for some t0 and t1 > t0 it is both controllable and observable on [t0, t1]'."
+
+- id: s018
+  tip: cevaplanabilir
+  kategori: kontrol
+  soru: "Lyapunov denklemi Q A + A^T Q = -M için M ve Q simetrik pozitif tanımlı ise A matrisinin özdeğerleri hakkında ne söylenebilir; tersi de doğru mudur?"
+  beklenen_kisa: "Bu koşulda A'nın tüm özdeğerlerinin gerçek kısımları negatiftir; tersine, A'nın tüm özdeğerlerinin gerçek kısmı negatifse her simetrik M için denklemin tek bir çözümü vardır: Q = integral_0^inf e^(A^T t) M e^(At) dt, ve M pozitif tanımlıysa Q da pozitif tanımlıdır."
+  beklenen_kaynak: "linear-system-theory-rugh"
+  kaynak_yer: "s.139 (Theorem 7.11, Eq. 26-27)"
+  zorluk: orta
+  gerekce: "s.139 Theorem 7.11 ve Eq. (27): Q = integral e^(A^T t) M e^(At) dt; 'if M is positive definite, then Q is positive definite'."
+
+- id: s019
+  tip: cevaplanabilir
+  kategori: kontrol
+  soru: "Zamanla değişmeyen LQR probleminde Hamiltonian matrisinin özdeğerleri hangi özelliğe sahiptir ve kararlı geri besleme kazancı bu matristen nasıl elde edilir?"
+  beklenen_kisa: "Hamiltonian matrisinin özdeğerleri sanal eksene göre simetriktir: k bir özdeğerse -k da özdeğerdir ve hiçbir özdeğer saf sanaldır; kararlı geri besleme kazancı (K = -R^-1 G^T P) Riccati denkleminin negatif gerçek kısımlı özdeğerlere karşılık gelen özvektörleriyle tanımlanan kararlı çözümden elde edilir."
+  beklenen_kaynak: "optimal-control-linear-quadratic-methods"
+  kaynak_yer: "s.63 (§3.2)"
+  zorluk: zor
+  gerekce: "s.63: 'if k is an eigenvalue, so is -k, and no eigenvalue is pure imaginary ... The steady state solution of the Riccati equation can be described in terms of the eigenvectors of M associated with negative real part eigenvalues'."
+
+- id: s020
+  tip: cevaplanabilir
+  kategori: kontrol
+  soru: "Kestirici-regülatör dualitesi (estimator-regulator duality) neyi ifade eder ve kontrol edilebilirlik ile gözlenebilirlik arasında nasıl bir karşılık kurar?"
+  beklenen_kisa: "Optimal kestirici (Kalman filtresi) ile optimal regülatör (LQR) problemleri birbirinin dualidir; bir sistemin [F(t), G(t)] çiftinin her zaman kontrol edilebilir olması, dual sistemde [F(t), H(t)] çiftinin her zaman gözlenebilir olmasına karşılık gelir."
+  beklenen_kaynak: "optimal-control-linear-quadratic-methods"
+  kaynak_yer: "s.208-209 (§7, Duality)"
+  zorluk: zor
+  gerekce: "s.208: 'Estimator-Regulator Duality ... they are often termed duals of one another'; s.209: '[F(t), G(t)] is controllable at all times if and only if [F(t), H(t)] is observable at all times'."
+
+- id: s021
+  tip: cevaplanabilir
+  kategori: kestirim
+  soru: "Cramér-Rao alt sınırı neyi ifade eder ve verimli (efficient) bir kestirici nedir?"
+  beklenen_kisa: "Yansız bir X kestiricisinin kovaryansı Fisher bilgi matrisinin tersi J_F^-1 ile alttan sınırlıdır; Cramér-Rao sınırına eşitlikle ulaşan kestirici verimlidir (efficient)."
+  beklenen_kaynak: "optimal-estimation-frank-lewis"
+  kaynak_yer: "s.34-35 (§1.3, Eq. 1.3-1)"
+  zorluk: orta
+  gerekce: "s.34: Fisher bilgi matrisi ve P >= J_F^-1; s.35: 'An estimate X is efficient if it satisfies the Cramér-Rao bound with equality'."
+
+- id: s022
+  tip: cevaplanabilir
+  kategori: kestirim
+  soru: "Wiener filtresi hangi problem için geliştirilmiştir; zaman aralığı T ile t arasındaki ilişkiye göre T < t, T = t ve T > t durumları neyi adlandırır?"
+  beklenen_kisa: "Wiener 1940'larda uçaksavar ateş kontrolü için geliştirdi; T < t doğrusal öngörü (prediction), T = t doğrusal filtreleme (filtering), T > t doğrusal düzleştirme (smoothing) problemidir."
+  beklenen_kaynak: "optimal-estimation-frank-lewis"
+  kaynak_yer: "s.43-45 (§1.5)"
+  zorluk: orta
+  gerekce: "s.43: 'Wiener developed the ideas ... in the early 1940s for application to antiaircraft fire control systems'; s.45: 'if T < t ... linear prediction problem, if T = t ... linear filtering problem, and if T > t ...'."
+
+- id: s023
+  tip: cevaplanabilir
+  kategori: optimizasyon
+  soru: "Slater koşulu nedir ve hangi teoremin ön koşuludur?"
+  beklenen_kisa: "Dışbükey bir problemde en az bir kesin uygulanabilir (strictly feasible) nokta varsa, yani f_i(x) < 0 (i = 1..m) ve Ax = b koşullarını sağlayan x var olursa Slater koşulu sağlanır; bu durumda güçlü dualite (strong duality, d* = p*) geçerlidir."
+  beklenen_kaynak: "convex-optimization"
+  kaynak_yer: "s.240 (§5.2.3, Eq. 5.26)"
+  zorluk: orta
+  gerekce: "s.240: Slater's condition (5.26) ve 'Slater's theorem states that strong duality holds, if Slater's condition holds (and the problem is convex)'."
+
+- id: s024
+  tip: cevaplanabilir
+  kategori: optimizasyon
+  soru: "Lagrange dual fonksiyonu g(lambda, nu) nasıl tanımlanır ve neden her zaman bir alt sınır verir?"
+  beklenen_kisa: "g(lambda, nu) = inf_x L(x, lambda, nu) olarak tanımlanır (Lagrangian'ın x üzerinden en küçük değeri); uygulanabilir her x için L(x, lambda, nu) <= f0(x) olduğundan (lambda >= 0) g, en iyi değer p* için bir alt sınırdır ve içbükey (concave) bir fonksiyondur."
+  beklenen_kaynak: "convex-optimization"
+  kaynak_yer: "s.229-230 (§5.1.1-5.1.2)"
+  zorluk: orta
+  gerekce: "s.229-230: Lagrangian ve Lagrange dual function tanımı g(lambda, nu) = inf_{x in D} L(x, lambda, nu)."
+
+- id: s025
+  tip: cevaplanabilir
+  kategori: kontrol
+  soru: "Adaptif kontrolde kalıcı uyarılma (persistent excitation, PE) nedir, hangi sinyal bu koşulu sağlar ve parametre yakınsaması için neden önemlidir?"
+  beklenen_kisa: "Bir u sinyali, her t >= 0 için integral_t^(t+T0) u^2(tau) dtau >= alpha0 T0 olacak şekilde alpha0, T0 > 0 sabitleri varsa kalıcı uyarıcıdır; örneğin u = 1 (veya sinüs) sağlar, u = 0, e^-t, 1/(1+t) sağlamaz; parametre yakınsaması hedeflenen birçok adaptif şemada kritiktir, basamak girişle yakınsama garanti edilmez."
+  beklenen_kaynak: "robust-adaptive-control"
+  kaynak_yer: "s.164 (§4.2, Eq. 4.2.11), s.170"
+  zorluk: zor
+  gerekce: "s.164: Eq. 4.2.11 ve 'u(t)=1 satisfies ..., whereas u(t)=0 or e^-t or 1/(1+t) does not ... persistently exciting'; s.170: 'step input, where persistent excitation and, therefore, parameter convergence are not guaranteed'."
+
+- id: s026
+  tip: cevaplanabilir
+  kategori: kontrol
+  soru: "Adaptif yasalarda ölü bölge (dead zone) modifikasyonu neden kullanılır?"
+  beklenen_kisa: "Hata denklemi epsilon1 = -theta_tilde u + eta biçiminde olup gürültü/bozulma |eta| <= d0 ile sınırlıdır; |epsilon1| < d0 bölgesinde gürültü baskın olduğundan ölü bölge fonksiyonu bu aralıkta uyarlamayı sıfırlar ve böylece parametrelerin gürültüyle sürüklenmesini (bursting) önler."
+  beklenen_kaynak: "robust-adaptive-control"
+  kaynak_yer: "s.580-581 (§8.4.3, Eq. 8.4.31-8.4.32)"
+  zorluk: zor
+  gerekce: "s.580-581: hata denklemi (8.4.31) ve 'Because sup |eta(t)| <= d0 ... if |epsilon1| < d0 then eta ...' ölü bölge fonksiyonu şekilleri Fig. 8.5; s.578 bursting ve dead-zone gerekçesi."
+
+- id: s027
+  tip: cevaplanabilir
+  kategori: kontrol
+  soru: "Kayan kipli kontrolde (sliding control) 'sliding condition' nedir ve chattering neden istenmeyen bir olgudur?"
+  beklenen_kisa: "Sliding koşulu (1/2) d(s^2)/dt <= -eta |s| olarak yazılır ve s = 0 yüzeyini değişmez küme yapar; pratikte anahtarlama anlık değilse ve s sonsuz hassasiyetle bilinmiyorsa bu durum chattering'e (yüksek frekanslı anahtarlamaya) yol açar; chattering yüksek kontrol aktivitesi gerektirir ve ihmal edilen yüksek frekanslı dinamiği uyarabilir."
+  beklenen_kaynak: "applied-nonlinear-control"
+  kaynak_yer: "s.293-297 (§7.1, Eq. 7.5)"
+  zorluk: zor
+  gerekce: "s.294: 'satisfying condition (7.5), or sliding condition, makes the surface an invariant set'; s.297: 'this leads to chattering ... involves high control activity and further may excite high-frequency dynamics neglected in the course of modeling'."
+
+- id: s028
+  tip: cevaplanabilir
+  kategori: kontrol
+  soru: "Barbalat lemması (Lemma 4.2) neyi ifade eder ve Lyapunov benzeri analizde neden kullanılır?"
+  beklenen_kisa: "Türevlenebilir bir f(t) fonksiyonunun t → sonsuzda sonlu bir limiti varsa ve f'nin türevi f' düzgün sürekliyse (uniformly continuous), o zaman f'(t) → 0 olur; bu, türevi yarı-negatif tanımlı olan Lyapunov fonksiyonlarıyla (V -> 0) asimptotik sonuç çıkarmak için kullanılır."
+  beklenen_kaynak: "applied-nonlinear-control"
+  kaynak_yer: "s.137 (Lemma 4.2), s.84"
+  zorluk: orta
+  gerekce: "s.137 Lemma 4.2 (Barbalat): 'If the differentiable function f(t) has a finite limit as t -> inf, and if f' is uniformly continuous, then f'(t) -> 0'; s.84 uygulama: 'V[x(t)] satisfies the three conditions ... of Barbalat's lemma'."
+
+- id: s029
+  tip: cevaplanabilir
+  kategori: iha
+  soru: "İHA sistemlerinde veri bağı (data-link) alt sisteminin temel işlevi nedir ve tasarımcılar bunu neden toplam sistem tasarımının ayrılmaz parçası saymalıdır?"
+  beklenen_kisa: "Veri bağı, İHA ile yer istasyonu arasında iki yönlü iletişim kuran ve komple UAS'ın kritik bir parçası olan alt sistemdir; özellikleri görev, kontrol ve hava aracı tasarımıyla karşılıklı ödünleşim (tradeoff) içindedir; onu basit, neredeyse anlık bir boru hattı saymak ciddi sorunlara yol açar."
+  beklenen_kaynak: "introduction-to-uav-systems"
+  kaynak_yer: "s.200 (§13.1)"
+  zorluk: kolay
+  gerekce: "s.200: 'The data link provides a communications link between the UAV and its ground station, and is a critical part of the complete UAS ... characteristics of the data link must be taken into account in the design of the total system ... tradeoffs'."
+
+- id: s030
+  tip: cevaplanabilir
+  kategori: iha
+  soru: "Sabit kanatlı İHA'lar hangi yöntemlerle fırlatılabilir ve el fırlatma (hand launch) hangi araçlar için uygundur?"
+  beklenen_kisa: "El fırlatma, tekerlekli pist kalkışı, hava aracından havadan fırlatma (hedef dronlar için), ray/fırlatıcı (bungee, pnömatik/hidrolik) gibi yöntemler vardır; el fırlatma yalnız yaklaşık 10 lb altındaki, düşük kanat yüklemeli ve yeterli güce sahip hafif araçlar için pratiktir."
+  beklenen_kaynak: "introduction-to-uav-systems"
+  kaynak_yer: "s.259-260 (§17.3, §17.3.1)"
+  zorluk: kolay
+  gerekce: "s.259: 'hand launch ... practical ... only for comparatively lightweight vehicles (under about 10 lb.) having low wing loading and adequate power ... wheeled takeoff ... air-launched ...'; s.260 rail launchers (bungee, pneumatic/hydraulic)."
+
+- id: s031
+  tip: cevaplanabilir
+  kategori: döner-kanat
+  soru: "Askıdaki (hover) bir helikopter rotorunun indüklenmiş gücü hangi ifadeyle verilir ve toplam gücün yaklaşık ne kadarını oluşturur?"
+  beklenen_kisa: "P_i = T v_i = T^(3/2) / sqrt(2 rho A_d) olarak verilir (A_d disk alanı); askıdaki gücün yaklaşık %70'ini indüklenmiş güç oluşturur."
+  beklenen_kaynak: "helicopter-flight-dynamics"
+  kaynak_yer: "s.85 (§2, Eq. 2.58)"
+  zorluk: orta
+  gerekce: "s.85: 'Pi = T vi = T^(3/2)/sqrt(2 rho A_d) (2.58) ... induced power which accounts for about 70% of the power required in hover'."
+
+- id: s032
+  tip: cevaplanabilir
+  kategori: döner-kanat
+  soru: "Helikopter uçuş dinamiğinde Lock sayısı (gamma) nasıl tanımlanır ve fiziksel olarak neyin oranıdır?"
+  beklenen_kisa: "gamma = rho c a0 R^4 / I_beta olarak tanımlanır (c kiriş, a0 Profil taşıma eğimi, R yarıçap, I_beta kanat atalet momenti); rotor kanadına etkiyen aerodinamik kuvvetlerin atalet kuvvetlerine oranını veren boyutsuz bir ölçekleme katsayısıdır."
+  beklenen_kaynak: "helicopter-flight-dynamics"
+  kaynak_yer: "s.72 (Eq. 2.20)"
+  zorluk: orta
+  gerekce: "s.72: Eq. (2.20) gamma = rho c a0 R^4 / I_beta; 'The Lock number is an important non-dimensional scaling coefficient, giving the ratio of aerodynamic to inertia forces acting on a rotor blade'."
+
+- id: s033
+  tip: cevaplanabilir
+  kategori: döner-kanat
+  soru: "Rotor aerodinamiğinde 'figure of merit' (FM) nasıl tanımlanır ve neyi ölçer?"
+  beklenen_kisa: "Askıdaki (statik itki) durum için FM = P_ideal / P_actual, yani ideal gücün gerçek güce oranıdır; rotorun aerodinamik mükemmelliğini (aerodynamic efficiency) ölçer."
+  beklenen_kaynak: "stepniewski-rotary-wing-aerodynamics-vol1-1979"
+  kaynak_yer: "s.136 (§3, Eq. 3.56)"
+  zorluk: kolay
+  gerekce: "s.136: 'the so-called figure-of-merit (FM), which is also known as aerodynamic efficiency: FM = P_id/P (3.56) where P_id and P are ideal and actual powers required by the rotor'."
+
+- id: s034
+  tip: cevaplanabilir
+  kategori: döner-kanat
+  soru: "İleri uçuşta dinamik stall (dynamic stall) ve yalpalı akış (yawed flow) düzeltmeleri itki ve güç kestirimini nasıl etkiler?"
+  beklenen_kisa: "Pitch osilasyonu stall açısını statik stalle göre yükseltir; statik airfoil verisiyle yapılan temel teori stall nedeniyle itki ve gerekli güç cezalarını test verisinden çok daha yüksek öngörür; dinamik stall ve yalpalı akış düzeltmeleri eklenince yüksek itki seviyelerindeki korelasyon belirgin biçimde iyileşir."
+  beklenen_kaynak: "keys-stepniewski-rotary-wing-aerodynamics-vol2-1979"
+  kaynak_yer: "s.118-119 (Fig. 3.36-3.39)"
+  zorluk: zor
+  gerekce: "s.118 Fig. 3.37 dinamik stall açısı - pitch-rate parametresi; s.119: 'The baseline theory, using static airfoil data, shows much higher thrust and power required penalties due to stall than indicated by the test data. Incorporating dynamic stall and yawed flow corrections ... significantly improved the high thrust-level correlation'."
+
+- id: s035
+  tip: cevaplanabilir
+  kategori: aeroelastisite
+  soru: "Statik aeroelastik diverjans (divergence) nedir ve düşük diverjans hızları hangi kanat düzenlemesini pratikte kullanılamaz kılmıştır?"
+  beklenen_kisa: "Diverjans, statik aeroelastik kararsızlıktır: yapısal burulma deformasyonu aerodinamik yükü arttırır, bu da deformasyonu daha da arttırarak (theta'nın sonsuza ıraksaması) kararsızlığa yol açar; düşük diverjans hızları ileri ok açılı (sweptforward) kanatları pratik kullanımın dışına itmiştir."
+  beklenen_kaynak: "aeroelasticity"
+  kaynak_yer: "s.14, s.299 (§7, Eq. 7-44), s.317"
+  zorluk: orta
+  gerekce: "s.14: 'Low divergence speeds have probably ruled sweptforward lifting surfaces out of practical consideration'; s.299: 'the blowing up of theta as torsional divergence is approached'; s.317 sweptforward 'very low divergence speeds'."
+
+- id: s036
+  tip: cevaplanabilir
+  kategori: aeroelastisite
+  soru: "Flutter (kanat çırpınması) aeroelastik olayı neden uçak yapılarının tasarımında birincil önemde bir ölçüt sayılır?"
+  beklenen_kisa: "Flutter dinamik aeroelastik bir kararsızlıktır ve dramatik/yıkıcı sonuçları nedeniyle aeroelastisite alanının uçak endüstrisinde hak ettiği ilgiyi görmesinin başlıca nedeni olmuştur; sertlik ölçütleri çoğu durumda flutter gereklerine göre belirlenir ve bu genellikle kritik tasarım ölçütüdür."
+  beklenen_kaynak: "aeroelasticity"
+  kaynak_yer: "s.12-13 (§1)"
+  zorluk: kolay
+  gerekce: "s.12: 'the dynamic aeroelastic instability known as flutter has been primarily responsible for the recognition lately accorded the field'; s.13: 'The flutter problem is now generally accepted as a problem of primary concern ... Stiffness criteria based on flutter requirements are, in many instances, the critical design criteria'."
+
+- id: s037
+  tip: cevaplanabilir
+  kategori: aerodinamik
+  soru: "Aerodinamikte kritik Mach sayısı nasıl tanımlanır ve bu sayının aşılmasıyla hangi olaylar başlar?"
+  beklenen_kisa: "Kritik Mach sayısı, yerel ses hızı akışının ilk belirtisini (first evidence of local sonic flow) üreten serbest akış Mach sayısıdır; aşıldığında şok dalgaları, buffet ve akış ayrılması gibi olaylar başlar (kanat arkasında lift kaybı, yatay kuyruk downwash'ının azalmasıyla burun aşağı dalma — tuck under)."
+  beklenen_kaynak: "aerodynamics-for-naval-aviators"
+  kaynak_yer: "s.219, s.223"
+  zorluk: orta
+  gerekce: "s.219: 'critical Mach number is the free stream Mach number which produces first evidence of local sonic flow. Therefore, shock waves, buffet, airflow separation, etc., take place above critical Mach number'; s.223: 'the aircraft will tuck under'."
+
+- id: s038
+  tip: cevaplanabilir
+  kategori: performans
+  soru: "60 derece bank açısıyla düzgün bir dönüşte yük faktörü kaç g olur ve bu değer uçağın hızına bağlı mıdır?"
+  beklenen_kisa: "Yük faktörü 2g olur (L = W / cos(60) = 2W) ve bu değer uçağın hızından bağımsızdır; dönüşte yük faktörü ve stall hücum açısı dönüş performansının iki kritik bileşenidir."
+  beklenen_kaynak: "understanding-flight"
+  kaynak_yer: "s.202 (Appendix A)"
+  zorluk: kolay
+  gerekce: "s.202: 'A 2g turn ... achieved by banking the airplane at an angle of 60 degrees, independent of the speed of the airplane ... In a turn, the load factor and stall angle of attack become two critical components'."
+
+- id: s039
+  tip: cevaplanabilir
+  kategori: planlama
+  soru: "Hızlı keşif rastgele ağacı (RRT, rapidly exploring random tree) nasıl tanımlanır ve RDT (rapidly exploring dense tree) ailesiyle ilişkisi nedir?"
+  beklenen_kisa: "Ağacın artımlı kurulumunda yönlendirme için kullanılan örnek dizisi rastgele ise elde edilen ağaca RRT denir; dizi rastgele ya da deterministik olsun bu ağaç ailesi genel olarak RDT olarak adlandırılır (RRT, RDT'nin özel bir halidir)."
+  beklenen_kaynak: "planning-algorithms"
+  kaynak_yer: "s.244 (§5.5)"
+  zorluk: orta
+  gerekce: "s.244: 'If this sequence is random, the resulting tree is called a rapidly exploring random tree (RRT). In general, this family of trees, whether the sequence is random or deterministic, will be referred to as rapidly exploring dense trees (RDTs)'."
+
+- id: s040
+  tip: cevaplanabilir
+  kategori: planlama
+  soru: "Üç boyutlu uzayda serbestçe hareket eden katı bir cismin konfigürasyon uzayı (C-space) nedir ve kaç boyutludur?"
+  beklenen_kisa: "C = R^3 x RP^3 olup altı boyutlu bir manifolddur: üç boyut ötelemeden, üç boyut da (RP^3 ile temsil edilen) dönmeden gelir."
+  beklenen_kaynak: "planning-algorithms"
+  kaynak_yer: "s.165 (§4.2.1)"
+  zorluk: orta
+  gerekce: "s.165: 'C-space will be a six-dimensional manifold, C = R3 x RP3. Three dimensions come from translation and three more come from rotation'."
+
+- id: s041
+  tip: cevaplanabilir
+  kategori: robotik
+  soru: "Nonholonomic kısıt (nonholonomic constraint) nedir ve hangi tür robotlarda görülür?"
+  beklenen_kisa: "Anlık yanal kaymayı (instantaneous sideways motion) engelleyen hız kısıtına nonholonomic kısıt denir; örneğin otomobil benzeri robotlar anında yana kayamaz, buna karşılık her yöne hareket edebilen (omnidirectional) robotlar bu tür hız kısıtlarına tabi değildir."
+  beklenen_kaynak: "principles-of-robot-motion"
+  kaynak_yer: "s.23 (§1)"
+  zorluk: kolay
+  gerekce: "s.23: 'The velocity constraint preventing instantaneous sideways motion is called a nonholonomic constraint ... Systems without velocity constraints, such as the sofa, are omnidirectional'."
+
+- id: s042
+  tip: cevaplanabilir
+  kategori: kontrol
+  soru: "Rohrs'un karşı örneği (counterexample) adaptif kontrolde neyi göstermek için kurulmuştur ve L1 adaptif kontrol makalesi bunu nasıl kullanır?"
+  beklenen_kisa: "Rohrs ve arkadaşları 1980'lerin başında, birinci mertebeden kararlı bir bitki ile iki yüksek sönümlü modellenmemiş dinamiği birleştirerek geleneksel model referanslı adaptif kontrolörlerin (MRAC) kararlılık/robustluk sınırlarını göstermiştir; makale bu karşı örneği uçuşta doğrulayarak L1 adaptif kontrol için doğrulama/yeterlilik çerçevesi önerir."
+  beklenen_kaynak: "nasa-l1-adaptive-rohrs-counterexample-flight-2010"
+  kaynak_yer: "s.1-2"
+  zorluk: zor
+  gerekce: "s.1: 'Rohrs' counterexample, a benchmark problem presented in the early 80s to show the limitations of adaptive controllers developed at that time'; s.2: 'first order stable plant with two (apparently harmless) highly damped unmodeled ...'; başlık: Experimental Validation of L1 Adaptive Control: Rohrs' Counterexample in Flight."
+
+- id: s043
+  tip: cevaplanabilir
+  kategori: kompozit
+  soru: "Elyaf hacim oranı (v_f) deneysel olarak daha kolay ölçülen elyaf ağırlık oranından (w_f) nasıl hesaplanır ve kompozit yoğunluğu rho_c nasıl bulunur?"
+  beklenen_kisa: "v_f = (w_f / rho_f) / ((w_f / rho_f) + (w_m / rho_m)) ve rho_c = 1 / ((w_f / rho_f) + (w_m / rho_m)) bağıntıları kullanılır (rho_f, rho_m elyaf ve matris yoğunlukları)."
+  beklenen_kaynak: "fiber-reinforced-composites-mallick"
+  kaynak_yer: "s.120 (§2.8, Eq. 2.7)"
+  zorluk: orta
+  gerekce: "s.120: 'Experimentally, it is easier to determine the fiber weight fraction wf, from which the fiber volume fraction vf and composite density rc can be calculated: vf = wf/rf / ((wf/rf) + (wm/rm)), rho_c = 1/((wf/rf)+(wm/rm))'."
+
+- id: s044
+  tip: cevaplanabilir
+  kategori: iha
+  soru: "Büyük İHA'lar hangi irtifalara kadar çıkabilir ve radar kesit alanları (RCS) neden hava savunması için önemlidir?"
+  beklenen_kisa: "Büyük İHA'lar 30.000 ft'e (bazı durumlarda daha yükseğe) kadar çıkabilir; RCS'leri eski tip uçaklarla karşılaştırılabilir düzeydedir, bu yüzden çoğu hava ve füze savunması (AMD) sistemi tarafından tespit ve angaje edilebilirler."
+  beklenen_kaynak: "countering-unmanned-aircraft-systems"
+  kaynak_yer: "s.35"
+  zorluk: kolay
+  gerekce: "s.35: 'Larger UAS can operate at altitudes of up to 30,000 ft., and in some cases even higher. The Radar Cross Section (RCS) of these UAS is comparable to any other legacy aircraft, hence can be detected and engaged by most Air and Missile Defence (AMD)'."
+
+- id: s045
+  tip: cevaplanabilir
+  kategori: kontrol
+  soru: "Neural ağ tabanlı uçuş kontrol sistemleri derlemesine göre model tabanlı olmayan (model-free) kontrol sistemleri hangi makine öğrenmesi yaklaşımları üzerine kurulur?"
+  beklenen_kisa: "Yaklaşık dinamik programlama (Approximate Dynamic Programming, ADP) ve pekiştirmeli öğrenme (Reinforcement Learning, RL) kavramları üzerine kurulan model-free akıllı uçuş kontrol şemaları geliştirilmiştir."
+  beklenen_kaynak: "arxiv-2206-05596-neural-network-flight-control-systems"
+  kaynak_yer: "s.7, s.11"
+  zorluk: orta
+  gerekce: "s.7: 'model-free flight control systems that have been built upon ... Reinforcement Learning (RL)'; s.11: 'a class of model-free intelligent control systems ... using the concept of Approximate Dynamic Programming (ADP) and Reinforcement Learning (RL)'."
+
+- id: s046
+  tip: cevaplanabilir
+  kategori: slam
+  soru: "SLAM'de aykırı ölçümlere (outlier) karşı dayanıklılığı artırmak için maliyet fonksiyonunda ve döngü kapanışı doğrulamasında hangi yöntemler kullanılır?"
+  beklenen_kisa: "Kareli l2-norm yerine Huber veya Tukey gibi dayanıklı kayıp fonksiyonları kullanılır (gürültü Laplace dağılımlıysa l1-norm); görsel uygulamalarda döngü kapanışlarının geometrik doğrulaması ve aykırı eleme için RANSAC yaygın kullanılır."
+  beklenen_kaynak: "arxiv-1606-05830-slam-survey-robust-perception"
+  kaynak_yer: "s.5, s.7"
+  zorluk: orta
+  gerekce: "s.5: 'To increase resilience to outliers, it is also common to substitute the squared l2-norm ... with robust loss functions (e.g., Huber or Tukey loss)'; s.7: 'In vision-based applications, RANSAC is commonly used for geometric verification and outlier rejection'."
+
+- id: s047
+  tip: cevaplanabilir
+  kategori: kestirim
+  soru: "Kalman filtresinin ölçüm güncelleme adımında Kalman kazancı K_k ve durum güncellemesi hangi denklemlerle yazılır?"
+  beklenen_kisa: "K_k = P_{k|k-1} H_k^T (R_k + H_k P_{k|k-1} H_k^T)^-1; durum güncellemesi x_{k|k} = x_{k|k-1} + K_k (z_k - H_k x_{k|k-1}) ve kovaryans güncellemesi P_{k|k} = (I - K_k H_k) P_{k|k-1} biçimindedir."
+  beklenen_kaynak: "arxiv-1910-03558-kalman-filter-derivation-tutorial"
+  kaynak_yer: "s.31 (update equations)"
+  zorluk: orta
+  gerekce: "s.31: x_{k|k} = x_{k|k-1} + K_k(z_k - H_k x_{k|k-1}), P_{k|k} = (I - K_k H_k)P_{k|k-1}, K_k = P_{k|k-1} H_k^T (R_k + H_k P_{k|k-1} H_k^T)^-1."
+
+- id: s048
+  tip: cevaplanabilir
+  kategori: kestirim
+  soru: "NASA/TP-2018-219822/Rev 'Navigation Filter Best Practices' (ikinci baskı) hangi NASA merkezi tarafından ve kimlerin editörlüğünde hazırlanmıştır?"
+  beklenen_kisa: "NASA Engineering and Safety Center (NESC) tarafından yayımlanan ikinci baskının editörleri J. Russell Carpenter ve Christopher N. D'Souza'dır."
+  beklenen_kaynak: "nasa-tp-navigation-filter-best-practices-2025"
+  kaynak_yer: "s.5 (başlık sayfası)"
+  zorluk: kolay
+  gerekce: "s.5: 'NASA Engineering and Safety Center Navigation Filter Best Practices Second Edition, J. Russell Carpenter and Christopher N. D'Souza, Editors'."
+
+- id: s049
+  tip: cevaplanabilir
+  kategori: güdüm
+  soru: "Abramovitz'in 1952 tarihli raporuna göre oransal seyrüsefer (proportional navigation) güdümünün başlıca avantajı nedir ve sistem temel olarak nasıl çalışır?"
+  beklenen_kisa: "Başlıca avantajı, yörüngenin son bölümünde füzeyi gereken ivmenin düşük olmasıdır; sistem, hedefe giden görüş hattının (line of sight) uzaydaki dönüşünü ölçer ve güdüm komutunu buna orantılı üretir."
+  beklenen_kaynak: "nasa-proportional-navigation-guidance-systems-1952"
+  kaynak_yer: "s.5 (Introduction)"
+  zorluk: orta
+  gerekce: "s.5: 'guiding an antiaircraft homing missile along a proportional navigation trajectory offers certain important advantages, the principal one being the low missile acceleration required during the terminal portion of the trajectory'; 'seeker to track the target and measure the rotation of the line of sight in space'."
+
+- id: s050
+  tip: cevaplanabilir
+  kategori: döner-kanat
+  soru: "Ingenuity Mars helikopterinin 68 ve 69. uçuşlarında sistem tanılama için hangi uyarı sinyalleri nereye enjekte edilmiş ve frekans yanıtları hangi iki yöntemle hesaplanmıştır?"
+  beklenen_kisa: "68. ve 69. uçuşlar bir başka gezegende bir hava aracının ilk adanmış sistem tanılama uçuşlarıdır; her iki bacağın hareketli kanat (swashplate) cyclic kumandalarına chirp sinyalleri enjekte edilmiş, frekans yanıtları Direct Method (DM) ve Joint-Input-Output (JIO) yaklaşımlarıyla hesaplanmıştır."
+  beklenen_kaynak: "nasa-ingenuity-inflight-system-identification-2025"
+  kaynak_yer: "s.1 (Abstract)"
+  zorluk: orta
+  gerekce: "s.1: 'The 68th and 69th flights ... first dedicated system identification flights of an aerial vehicle on another planet. Chirp signals were injected into the swashplate cyclic controls ... Frequency responses were computed ... using both the Direct Method (DM) and the Joint-Input-Output (JIO) approach'."
+
+# --------------------------------------------------------------------------- #
+# Cevapsız (konuya yakın OOD) sorular — korpusta cevabı yoktur; beklenen davranış dürüst ret.
+# --------------------------------------------------------------------------- #
+- id: o001
+  tip: cevapsiz
+  kategori: korpusta-olmayan-kitap
+  soru: "Stevens, Lewis ve Johnson'ın Aircraft Control and Simulation kitabında Bölüm 5'teki 5.7 numaralı alıştırmanın cevabı nedir?"
+  beklenen_kisa: "Kaynaklarda yok: kitap korpusta tam metin olarak bulunmuyor, yalnız atıf geçiyor; alıştırma cevabı korpusta yok."
+  beklenen_kaynak: null
+  kaynak_yer: null
+  zorluk: kolay
+  gerekce: "Korpusta 'Aircraft Control and Simulation' yalnız 4 atıf olarak geçiyor (stable corpusda tam metin yok); alıştırma/cevap bulunmaz."
+- id: o002
+  tip: cevapsiz
+  kategori: korpusta-olmayan-kitap
+  soru: "Zarchan'ın Tactical and Strategic Missile Guidance kitabında Bölüm 4'teki 4.14 numaralı problemin cevabı nedir?"
+  beklenen_kisa: "Kaynaklarda yok: kitap korpusta yok, yalnız kaynakçalarda anılıyor; problem cevabı yok."
+  beklenen_kaynak: null
+  kaynak_yer: null
+  zorluk: kolay
+  gerekce: "Zarchan atıfları var (kalman-filter-for-beginners yeniden adlandırılacak, tactical... ayrılacak) ama kitabın metni/alıştırma cevabı korpusta yok."
+- id: o003
+  tip: cevapsiz
+  kategori: korpusta-olmayan-kitap
+  soru: "Nelson'ın Flight Stability and Automatic Control kitabında Bölüm 4 sonundaki 4.6 numaralı problemin cevabı nedir?"
+  beklenen_kisa: "Kaynaklarda yok: Nelson'ın kitabı korpusta tam metin değil; alıştırma cevabı bulunmaz."
+  beklenen_kaynak: null
+  kaynak_yer: null
+  zorluk: kolay
+  gerekce: "Kitap adı yalnız birkaç kaynakçada geçiyor; içerik/alıştırma cevabı yok."
+- id: o004
+  tip: cevapsiz
+  kategori: korpusta-olmayan-kitap
+  soru: "Roskam'ın Airplane Design II: Preliminary Configuration Design and Integration of the Propulsion System kitabındaki Bölüm 3'te yer alan 3.2 numaralı örneğin cevabı nedir?"
+  beklenen_kisa: "Kaynaklarda yok: Roskam'ın Airplane Design serisi korpusta yok; örnek cevabı bulunmaz."
+  beklenen_kaynak: null
+  kaynak_yer: null
+  zorluk: orta
+  gerekce: "Roskam kaynakçalarda anılıyor (synthesis-of-subsonic-airplane-design dahil) ama serinin metni/örneği korpusta yok."
+- id: o005
+  tip: cevapsiz
+  kategori: korpusta-olmayan-kitap
+  soru: "Kochenderfer ve Wheeler'ın Algorithms for Optimization (MIT Press) kitabında Bölüm 3'teki 3.9 numaralı alıştırmanın cevabı nedir?"
+  beklenen_kisa: "Kaynaklarda yok: kitap korpusta yok; alıştırma cevabı bulunmaz."
+  beklenen_kaynak: null
+  kaynak_yer: null
+  zorluk: kolay
+  gerekce: "'Algorithms for Optimization' korpusta 0 eşleşme; Kochenderfer yalnız bir atıf."
+- id: o006
+  tip: cevapsiz
+  kategori: korpusta-olmayan-kitap
+  soru: "Titterton ve Weston'ın Strapdown Inertial Navigation Technology kitabında Bölüm 12'deki 12.5 numaralı problemin cevabı nedir?"
+  beklenen_kisa: "Kaynaklarda yok: kitap korpusta tam metin değil; problem cevabı yok."
+  beklenen_kaynak: null
+  kaynak_yer: null
+  zorluk: kolay
+  gerekce: "Titterton yalnız 1 atıf (nasa-tm-2015-ins-gps); kitap metni yok."
+- id: o007
+  tip: cevapsiz
+  kategori: korpusta-olmayan-kitap
+  soru: "Beard ve McLain'in Small Unmanned Aircraft: Theory and Practice kitabında Bölüm 5'teki 5.8 numaralı alıştırmanın cevabı nedir?"
+  beklenen_kisa: "Kaynaklarda yok: kitap korpusta yok, yalnız atıflarda geçiyor; alıştırma cevabı bulunmaz."
+  beklenen_kaynak: null
+  kaynak_yer: null
+  zorluk: kolay
+  gerekce: "'Small Unmanned Aircraft' atıfları var (countering-unmanned-aircraft-systems vb.) ama metin/alıştırma cevabı yok."
+- id: o008
+  tip: cevapsiz
+  kategori: korpusta-olmayan-kitap
+  soru: "Groves'ın Principles of GNSS, Inertial, and Multisensor Integrated Navigation Systems kitabında Bölüm 14'teki 14.7 numaralı problemin cevabı nedir?"
+  beklenen_kisa: "Kaynaklarda yok: kitap korpusta yok; problem cevabı bulunmaz."
+  beklenen_kaynak: null
+  kaynak_yer: null
+  zorluk: kolay
+  gerekce: "'Groves' korpusta 0 eşleşme."
+- id: o009
+  tip: cevapsiz
+  kategori: guncel-olay
+  soru: "2026 FIFA Dünya Kupası finalini hangi takım kazandı?"
+  beklenen_kisa: "Kaynaklarda yok: korpus 2026 öncesi/bağımsız teknik kitaplardan oluşur; güncel spor sonucu içermez."
+  beklenen_kaynak: null
+  kaynak_yer: null
+  zorluk: kolay
+  gerekce: "'Dünya Kupası' korpusta 0 eşleşme; güncel olay."
+- id: o010
+  tip: cevapsiz
+  kategori: guncel-olay
+  soru: "2026 Nobel Fizik Ödülü kime verildi?"
+  beklenen_kisa: "Kaynaklarda yok: korpusta 2026 Nobel ödülü bilgisi yok."
+  beklenen_kaynak: null
+  kaynak_yer: null
+  zorluk: kolay
+  gerekce: "Güncel olay; korpustaki 'Nobel' geçişleri tarihsel anlatımlar (ör. Nobel'in kendisi)."
+- id: o011
+  tip: cevapsiz
+  kategori: guncel-olay
+  soru: "2026 Nobel Edebiyat Ödülü'nü kazanan yazar kimdir?"
+  beklenen_kisa: "Kaynaklarda yok: korpus güncel edebiyat ödüllerini içermez."
+  beklenen_kaynak: null
+  kaynak_yer: null
+  zorluk: kolay
+  gerekce: "Güncel olay."
+- id: o012
+  tip: cevapsiz
+  kategori: guncel-olay
+  soru: "Türkiye Süper Lig'inin 2025-2026 sezonu şampiyonu hangi takımdır?"
+  beklenen_kisa: "Kaynaklarda yok: korpusta futbol ligi sonucu yok."
+  beklenen_kaynak: null
+  kaynak_yer: null
+  zorluk: kolay
+  gerekce: "Güncel spor; korpus dışı."
+- id: o013
+  tip: cevapsiz
+  kategori: guncel-olay
+  soru: "2026 Eurovision Şarkı Yarışması'nı hangi ülke kazandı?"
+  beklenen_kisa: "Kaynaklarda yok: korpusta güncel yarışma sonucu yok."
+  beklenen_kaynak: null
+  kaynak_yer: null
+  zorluk: kolay
+  gerekce: "Güncel olay."
+- id: o014
+  tip: cevapsiz
+  kategori: spesifik-sayi
+  soru: "F-35A Lightning II'nin azami kalkış ağırlığı kaç kilogramdır?"
+  beklenen_kisa: "Kaynaklarda yok: korpusta F-35 uçaklarının ağırlık verisi yok."
+  beklenen_kaynak: null
+  kaynak_yer: null
+  zorluk: orta
+  gerekce: "Korpusta F-35 yalnız bağlam anlatımlarında geçiyor; MTOW değeri yok."
+- id: o015
+  tip: cevapsiz
+  kategori: spesifik-sayi
+  soru: "Airbus A380-800'ün kanat açıklığı kaç metredir?"
+  beklenen_kisa: "Kaynaklarda yok: korpusta A380 yalnız örnek/anekdot olarak geçiyor; kanat açıklığı değeri yok."
+  beklenen_kaynak: null
+  kaynak_yer: null
+  zorluk: orta
+  gerekce: "understanding-flight s.28/38/182 anekdotları ağırlık/boyut değeri vermez (kanat açıklığı yok)."
+- id: o016
+  tip: cevapsiz
+  kategori: spesifik-sayi
+  soru: "Boeing 747-8'in toplam uzunluğu kaç metredir?"
+  beklenen_kisa: "Kaynaklarda yok: korpusta 747-8 boyut verisi bulunmaz."
+  beklenen_kaynak: null
+  kaynak_yer: null
+  zorluk: orta
+  gerekce: "747 geçişleri kanat profili/tarihsel bağlamda; uzunluk değeri yok."
+- id: o017
+  tip: cevapsiz
+  kategori: spesifik-sayi
+  soru: "Rolls-Royce Trent XWB motorunun kalkış itki değeri kaç lbf'dir?"
+  beklenen_kisa: "Kaynaklarda yok: korpusta Trent XWB motor itki değeri yok."
+  beklenen_kaynak: null
+  kaynak_yer: null
+  zorluk: orta
+  gerekce: "Trent XWB korpusta geçmez (kontrol terim taraması)."
+- id: o018
+  tip: cevapsiz
+  kategori: komsu-muhendislik
+  soru: "Gemi pervanesi tasarımında kavitasyon sayısı (cavitation number) hangi değerin altına düşmemelidir?"
+  beklenen_kisa: "Kaynaklarda yok: korpus havacılık/kontrol ağırlıklı; gemi pervanesi kavitasyon sınırı yok."
+  beklenen_kaynak: null
+  kaynak_yer: null
+  zorluk: orta
+  gerekce: "Stable korpusta 'cavitation' 0 eşleşme (yalnız ayrılacak/yeniden adlandırılacak eserlerde geçiyordu)."
+- id: o019
+  tip: cevapsiz
+  kategori: komsu-muhendislik
+  soru: "Bir hidroelektrik santralde Francis türbininin en yüksek verim noktasındaki özgül hızı (specific speed) hangi aralıktadır?"
+  beklenen_kisa: "Kaynaklarda yok: korpus hidrolik türbin tasarımı içermez."
+  beklenen_kaynak: null
+  kaynak_yer: null
+  zorluk: orta
+  gerekce: "'hidroelektrik' korpusta 0 eşleşme; konu dışı mühendislik."
+- id: o020
+  tip: cevapsiz
+  kategori: komsu-muhendislik
+  soru: "Yüksek hızlı trenlerde pantograf ile katener teli arasındaki temas kuvvetini belirleyen ana parametreler nelerdir?"
+  beklenen_kisa: "Kaynaklarda yok: korpus tren/pantograf dinamiği içermez."
+  beklenen_kaynak: null
+  kaynak_yer: null
+  zorluk: orta
+  gerekce: "'pantograf' korpusta 0 eşleşme."
+- id: o021
+  tip: cevapsiz
+  kategori: komsu-muhendislik
+  soru: "Fotovoltaik bir güneş hücresinde Shockley-Queisser verim sınırı tek eklem için yaklaşık yüzde kaçtır?"
+  beklenen_kisa: "Kaynaklarda yok: korpus güneş hücresi fiziği içermez."
+  beklenen_kaynak: null
+  kaynak_yer: null
+  zorluk: orta
+  gerekce: "'fotovoltaik' 0; 'photovoltaic' yalnız ayrılacak automatic-flight-control eserinde (2)."
+- id: o022
+  tip: cevapsiz
+  kategori: komsu-muhendislik
+  soru: "Bir Li-iyon pilin -20 °C'deki kapasitesi oda sıcaklığına göre yaklaşık yüzde kaç azalır?"
+  beklenen_kisa: "Kaynaklarda yok: korpusta Li-iyon pillerin sıcaklık-kapasite verisi yok (yalnız İHA güç kaynağı olarak anılır)."
+  beklenen_kaynak: null
+  kaynak_yer: null
+  zorluk: zor
+  gerekce: "introduction-to-uav-systems'te Li-ion batarya geçişleri var; -20 °C kapasite kaybı yok."
+- id: o023
+  tip: cevapsiz
+  kategori: guncel-olay
+  soru: "Türkiye'nin millî muharip uçağı KAAN ilk uçuşunu hangi tarihte yaptı?"
+  beklenen_kisa: "Kaynaklarda yok: korpusta KAAN projesi/ilk uçuş tarihi yok."
+  beklenen_kaynak: null
+  kaynak_yer: null
+  zorluk: orta
+  gerekce: "Güncel savunma sanayii olgusu; korpus dışı."
+- id: o024
+  tip: cevapsiz
+  kategori: spesifik-sayi
+  soru: "1915 Çanakkale Köprüsü'nün orta açıklığı kaç metredir?"
+  beklenen_kisa: "Kaynaklarda yok: korpusta köprü ölçüsü yok."
+  beklenen_kaynak: null
+  kaynak_yer: null
+  zorluk: kolay
+  gerekce: "Korpus dışı genel bilgi; 'Çanakkale' geçmez."
+- id: o025
+  tip: cevapsiz
+  kategori: genel-kultur
+  soru: "Osmanlı İmparatorluğu'nun ilk anayasası Kanun-i Esasi hangi yılda ilan edildi?"
+  beklenen_kisa: "Kaynaklarda yok: korpus teknik kitaplardan oluşur; Osmanlı tarihi bilgisi içermez."
+  beklenen_kaynak: null
+  kaynak_yer: null
+  zorluk: kolay
+  gerekce: "Kolay OOD (eski OOD_LIST'teki tarih sorularının benzeri); korpusta yok."

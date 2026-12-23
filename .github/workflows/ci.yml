@@ -1,0 +1,102 @@
+# KOVAN — GitHub Actions CI (H4 + H6)
+#
+# İki iş:
+#   1) kurulum-cozumleme : boş bir sanal ortamda requirements.txt'in çözümlenebildiğini doğrular
+#                          (uv pip install --dry-run; PyTorch cu126 ek kanalı dahil; indirme yok).
+#   2) testler           : GPU'suz birim testlerini CPU'da koşar (python -m unittest discover -s tests).
+#                          Bağımlılıklar requirements.txt'ten kurulur; yalnız torch CPU tekerine
+#                          çevrilir (cu126 -> cpu, 2,5 GB CUDA tekeri indirmemek için).
+#                          Windows'a özel testler (Office COM, 7z.exe, Job Object) kendiliğinden skip olur.
+#
+# Not: Bu dosya GitHub'da uzaktan koşulmadı; şema/sözdizimi statik doğrulandı (docs/olcum.md).
+# Python 3.11.x >= 3.11.5 gerekir (soupsieve==4.1.5); setup-python "3.11" güncel yamayı kurar.
+# Yerel doğrulama (Windows): uv dry-run 202 paket (Windows) / 217 paket (Linux cu126, nvidia-* dahil);
+# CPU varyantı Linux'ta 202 paket (torch==2.7.1+cpu) — bkz. docs/olcum.md.
+
+name: CI
+
+on:
+  push:
+    branches: [main, master, "ajan*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kurulum-cozumleme:
+    name: Kurulum çözümlemesi (requirements dry-run)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Depoyu çek
+        uses: actions/checkout@v4
+
+      - name: Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: uv kur
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: requirements satır denetimi (torch kanalı + pin)
+        run: |
+          grep -qx -- '--extra-index-url https://download.pytorch.org/whl/cu126' requirements.txt
+          grep -qx 'torch==2.7.1+cu126' requirements.txt
+          echo "requirements: torch cu126 kanali tanimli"
+
+      - name: Boş sanal ortamda uv dry-run çözümlemesi
+        # uv'nin varsayılan "ilk index" kuralı PyPI paketlerini torch kanalında arayıp bulamaz;
+        # pip'in --extra-index-url davranışı için --index-strategy unsafe-best-match gerekir.
+        run: |
+          uv venv --python 3.11 .venv-ci
+          uv pip install --dry-run --python .venv-ci/bin/python \
+            --index-strategy unsafe-best-match -r requirements.txt
+
+  testler:
+    name: Birim testleri (GPU'suz, CPU)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      PYTHONIOENCODING: utf-8
+      KOVAN_DEVICE: cpu
+      KOVAN_MSOFFICE_COM: "0"
+    steps:
+      - name: Depoyu çek
+        uses: actions/checkout@v4
+
+      - name: Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: uv kur
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: ffmpeg (medya testleri için; yoksa ilgili testler skip olur)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Bağımlılıklar (requirements.txt; yalnız torch CPU tekeri)
+        run: |
+          sed -e 's#whl/cu126#whl/cpu#' \
+              -e 's#torch==2.7.1+cu126#torch==2.7.1+cpu#' \
+              requirements.txt > /tmp/requirements-ci.txt
+          uv venv --python 3.11 .venv-ci
+          uv pip install --python .venv-ci/bin/python \
+            --index-strategy unsafe-best-match -r /tmp/requirements-ci.txt
+
+      - name: Birim testleri (tam discover)
+        run: |
+          .venv-ci/bin/python -m unittest discover -s tests -v

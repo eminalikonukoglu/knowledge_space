@@ -53,18 +53,20 @@ Tüm scriptler kök, model ve cihaz kararlarını `scripts/kovan_paths.py` üzer
 makineye özel gömülü yol yoktur. Komutlar Windows ve Linux'ta aynıdır.
 
 ```bash
-# 1) Ortam (CUDA'lı torch ayrıca kurulur; bkz. .env.example)
+# 1) Ortam (Python 3.11/3.12; torch==2.7.1+cu126 ve PyTorch cu126 kanalı requirements.txt İÇİNDEDİR)
 python -m venv .venv
 # Windows: .venv\Scripts\activate        Linux/macOS: source .venv/bin/activate
 pip install -r requirements.txt
-# GPU (opsiyonel): pip install torch --index-url https://download.pytorch.org/whl/cu126
+# uv ile: uv pip install --index-strategy unsafe-best-match -r requirements.txt   (uv'nin "ilk index" kuralı için)
+# CPU-only makinede: requirements.txt'teki cu126 kanalını cpu ve torch pinini +cpu yapın (docs/olcum.md)
+# Çözümlemeyi indirmeden doğrula: python scripts/kur_kovan.py --kur --kuru
 
 # 2) Yapılandırma ve modeller
 python scripts/kur_kovan.py --env       # runtime/.env yoksa .env.example'dan kopyalar
 python scripts/kur_kovan.py --models    # eksik bge-m3 + bge-reranker-v2-m3'ü indirir
 python scripts/kur_kovan.py --check     # Python, paketler, GPU/CPU, modeller, .env, petek -> PASS/WARN/FAIL
 
-# 3) Testler (torch gerektirmez)
+# 3) Testler (708 test; GPU'sız koşar; Windows'a özel COM/7z testleri diğer platformda skip; CI: .github/workflows/ci.yml)
 python -m unittest discover -s tests -v
 ```
 
@@ -102,12 +104,19 @@ embedding/reranker CPU'da çalışır (yavaş ama çalışır); `marker_runner` 
 `TORCH_DEVICE` ile alt sürece geçirir.
 
 **LLM kanalı:** `.env` içindeki `KOVAN_GATEWAY_URL` / `KOVAN_GATEWAY_USER` /
-`KOVAN_GATEWAY_PASSWORD` (ivmeX harness Basic auth; örn. Desktop `server_start.bat` →
-`ivme serve --port 4096`, şifre `test123`). Adres cevapsız kalır veya 401/403 dönerse
-`kovan_llm.KovanLLM` `~/.local/state/ivmex/service.json` (`{"url","password"}`) gibi
-ivmeX servis dosyalarından çalışan gateway'i **otomatik keşfeder** (özel yol:
+`KOVAN_GATEWAY_PASSWORD` (ivmeX harness Basic auth; şifre **yalnız ortam değişkeniyle** verilir,
+sabit/varsayılan şifre bu repoda yazılmaz — `server_start.bat` → `ivme serve --port 4096` için
+şifreyi kendiniz belirleyip `KOVAN_GATEWAY_PASSWORD`'a yazın). Adres cevapsız kalır veya
+401/403 dönerse `kovan_llm.KovanLLM` `~/.local/state/ivmex/service.json` (`{"url","password"}`)
+gibi ivmeX servis dosyalarından çalışan gateway'i **otomatik keşfeder** (özel yol:
 `KOVAN_IVME_SERVICE_JSON`). Model, harness'ın varsayılan modelidir
 (2026-12-21: `genel/deepseek`; KovanLLM model seçmez).
+
+**Gizlilik — metinler dış LLM'e gider:** Cevap üretirken soruyla birlikte seçilen korpus
+parçaları (kitap metinleri) ve graf bilgi kartları yukarıdaki **harici** LLM kanalına
+(ivmeX harness → model sağlayıcısı) gönderilir; cevaplar yerel bir modelle üretilmez. Yerel
+olarak yalnız embedding/rerank (bge-m3, bge-reranker-v2-m3) çalışır. Korpusa kişisel/hassas
+belge koymadan önce bunu dikkate alın; gizli adlar/anahtarlar `gizlilik_tara.py` ile ayıklanır.
 
 **Kaynak / RAM limiti (parametrik):** `KOVAN_RAM_LIMIT_GB=4` (`.env`'de tanımlı) her KOVAN sürecine
 RAM bütçesi koyar: ağır işler öncesi `ram_uygun()` kontrolü (taranmış PDF OCR'ı gerekli ~RAM
@@ -165,6 +174,9 @@ python scripts/space_explore.py spaces/aero-control search "phugoid mode" --kind
 
 # 9) Panel — hafif yerel arayüz (kuyruk + kaynaklar + çıktılar + her tür yükleme; stdlib HTTP)
 python scripts/kovan_panel.py --space spaces/aero-control --port 8090   # http://127.0.0.1:8090/
+#    H11: yalnız 127.0.0.1/localhost Host+Origin (yabancı → 403); /api/* oturum anahtarı ister (HTML'e
+#    gömülü; X-Kovan-Anahtar başlığı / ?anahtar= / çerez; yoksa 401); varsayılan 200 MB yükleme sınırı
+#    (--max-boyut MB / KOVAN_PANEL_MAX_BOYUT_MB → 413); yarım gelen yükleme 400 + dosya silinir (docs/panel.md)
 ```
 
 **Devir teslim:** Space klasörünü (en az `cleaned/`, `index/` meta+jsonl+kartlar, `outputs/logs/graph_*_clean.jsonl`,
@@ -213,8 +225,12 @@ knowledge_space/
 │   ├── ram_analizi.py    # sistem RAM anlık görüntüsü + kaynak bazlı dağılım (psutil)
 │   ├── space_pack.py     # space paketi v2 (manifest kovan-space/2, harita, TOC, varlık indeksi, rehber)
 │   ├── space_explore.py  # GPU'suz agent gezgini (overview/search/read/card/entity/table/slide/symbol/repo…)
-│   └── kovan_panel.py    # hafif yerel arayüz (stdlib HTTP: kuyruk + kaynaklar + çıktılar + yükleme)
-├── tests/          # unittest (torch gerektirmez): portabilite, düzeltmeler, öğütücü
+│   ├── kovan_panel.py    # hafif yerel arayüz (stdlib HTTP: kuyruk + kaynaklar + çıktılar + yükleme; H11 güvenlik)
+│   ├── sinav_eval.py     # H6 sınav seti ölçücüsü: doğru kaynak + sadakat + doğru ret (ham cevaplarla JSON/MD)
+│   └── hakem_puanla.py   # H6 hakem (ikinci model/istem) sadakat puanı 0-5
+├── eval/           # ayar_seti.yaml (eşik ayarı) · sinav_seti.yaml (ölçüm; Dalga 3) · questions.yaml (eski 30, gerileme)
+├── tests/          # unittest — 708 test (GPU'sız koşar; Windows'a özel COM/7z testleri diğer platformda skip)
+├── .github/workflows/ci.yml  # CI: kurulum çözümlemesi (uv dry-run) + GPU'suz birim testleri
 ├── templates/      # yeni petek şablonları + SPACE_GUIDE.template.md
 ├── docs/           # kanıt raporları + operasyon rehberi
 ├── README.md       # bu dosya
@@ -254,7 +270,9 @@ knowledge_space/
 | [`docs/korpus_ogutme_2_2026-12-22.md`](docs/korpus_ogutme_2_2026-12-22.md) | 2. dalga öğütme: 12 PDF → 60 → **72 kitap**, aşama süreleri, retry'lar, naval OCR notu |
 | [`docs/grinder.md`](docs/grinder.md) | Öğütücü (`kovan_grind.py`): aşamalar, çoklu format, gizlilik/makro kontrolleri, repo intake, kilit, `--watch`, hata izolasyonu; **8. tur + C2 + C2-ek:** `.tar/.tar.gz/.tgz/.tar.bz2/.tbz2/.tbz/.tar.xz/.txz/.gz/.bz2/.xz/.7z/.rar` + iç içe 3 seviye + arşiv içi belge yönlendirme (`sources/raw/<slug>__…`) + medya adımı |
 | [`docs/space_paketi.md`](docs/space_paketi.md) | Space paketi v2 + agent gezgini: şemalar, taşıma, token bütçesi, `table/slide/symbol/repo` komutları; **8. tur:** `read --parca N`, `books` tam tür adı, `stats` lexical satırı |
-| [`docs/panel.md`](docs/panel.md) | **KOVAN Panel** (`scripts/kovan_panel.py`): hafif yerel arayüz — kuyruk, kaynaklar, çıktılar, her tür yükleme |
+| [`docs/panel.md`](docs/panel.md) | **KOVAN Panel** (`scripts/kovan_panel.py`): hafif yerel arayüz — kuyruk, kaynaklar, çıktılar, her tür yükleme; **H11 güvenlik:** Host/Origin denetimi (403), oturum anahtarı (401; HTML'e gömülü `X-Kovan-Anahtar`), 200 MB boyut sınırı (413), yarım yükleme reddi (400 + sil), dosya adı sertleştirme |
+| [`docs/olcum.md`](docs/olcum.md) | **H6 ölçüm düzeni:** ayar seti ↔ sınav seti ayrımı, üç puan (doğru kaynak · sadakat · doğru ret), hakem (ikinci model/istem), `sinav_eval.py` / `hakem_puanla.py`, CI, uzman kontrolü (≥20 cevap — insan, açık iş); H4/H11/H14/H6 kabul çıktıları |
+| [`docs/sinav_seti.md`](docs/sinav_seti.md) | **Sınav seti (`eval/sinav_seti.yaml`):** 50 cevaplanabilir + 25 cevapsiz, 32 eser, kalıcı slug kuralı, nasıl üretildi, sayılar; **ayar seti (`eval/ayar_seti.yaml`)** 28 + 22 |
 | [`docs/kapasite_uygulama_plani_5ajan.md`](docs/kapasite_uygulama_plani_5ajan.md) | 6. tur kapasite uygulama planı (5 ajan, P0-1…P0-4) + kütüphane araştırması (D26) |
 | [`docs/kapasite_uygulama_kaydi.md`](docs/kapasite_uygulama_kaydi.md) | 6. tur uygulama kaydı: ajan teslimleri, şemalar, veri hattı, sınırlar |
 | [`docs/ofis_donustur.md`](docs/ofis_donustur.md) | Ofis dönüştürücüleri: xlsx/pptx/csv/tsv/html/epub/ipynb (stdlib A + kütüphane B); **8. tur:** yorum BUG, grafik, gömülü görsel+tasvir, kırpma raporu, satır sınırından bölme, merged başlık, `.ods` formülü; **C1:** veri doğrulama, koşullu biçim, sütun genişliği, TR sayı biçimleri, pivot özeti, chartEx, SmartArt, ODS→Excel formül; **C4 (§15):** `.ppt` + `.xls` COM-first (formüller dahil; Office yoksa calamine + dürüst not) |
@@ -294,6 +312,8 @@ knowledge_space/
 - [x] **Hibrit eşik otomatik kalibrasyonu:** `esik_kalibrasyon.py` (in-domain 30 + OOD 25 sorgu) → öneri **0.12**, güvenli aralık [0.0569, 0.2551]; `hybrid_ask` etkin eşiği `env > kalibrasyon json > 0.15` önceliğiyle okur; 21 test
 - [x] **`kaynak_yer` doğrulaması:** 24 OK · 6 düzeltildi · 0 açık (ac002, xtra2, xtra3 yeni 14 kitapla çözüldü)
 - [ ] `kaynak_yer` insan onayı (otomatik doğrulama tamam; insan onayı sütunu boş) · eval setini 30→50 soruya büyütme
+- [x] **H4/H11/H14/H6 (Dalga 1, 2026-12-23):** `requirements.txt` `--extra-index-url https://download.pytorch.org/whl/cu126` + eksik ofis/medya pinleri (temiz dry-run: 202 paket; `kur_kovan.py --kur --kuru`) · panel güvenliği (Host/Origin 403, oturum anahtarı 401, 200 MB 413, yarım yükleme 400+sil; 29 test) · `test_medya` süre eşitliği yok (3/3 koşu OK) · `eval/ayar_seti.yaml` (28+22; eşik ayarı) + `eval/sinav_seti.yaml` (50+25; ölçüm; 32 eser) · `scripts/sinav_eval.py` (üç puan) + `scripts/hakem_puanla.py` · `.github/workflows/ci.yml` (`docs/olcum.md`, `docs/sinav_seti.md`)
+- [ ] **Dalga 3 ölçümü:** sınav seti gerçek LLM ile (`sinav_eval.py` + hakem) → ham cevaplar + `docs/olcum.md` sonuçları; ≥20 cevabın uzman (insan) kontrolü — açık iş
 - [x] **Naval OCR tamamlandı:** `marker_dilimli.py` (dilimli OCR) → 420 sayfa, 944 KB md, **362 chunk**; graf 2.333 varlık / 2.365 ilişki (`docs/naval_ocr.md`)
 - [ ] *(ertelendi — karar günlüğü D17-D20)* Kaldıraç 2/4, GraphRAG yarışı, LightRAG külliyat genişletme
 
