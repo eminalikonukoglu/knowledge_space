@@ -25,8 +25,11 @@ Akis (her satir icin):
     ilk sayfalardan baslik/yazar kimligi (Ajan 1'in `scripts/kimlik.py` modulu varsa
     `kimlik.kimlik_karari`, yoksa kaynak_veri.basit_kimlik_karari). Reddedilen dosya
     `gelen/_red/<id>__<neden>.pdf` altina tasinir (SILME YOK), durum=basarisiz.
- 7. Kopya eleme: kabul edilmis bir eserle SHA-256 ayni ya da ilk ~5 sayfa kelime
-    Jaccard'i >= 0.9 ise durum=kopya, dosya `gelen/_red/<id>__kopya-<diger>.pdf`.
+ 7. Kopya eleme: kabul edilmis bir eserle SHA-256 ayni ya da metin parmak izi (ilk ~5
+    sayfa + govdeden ornek sayfalar: %25/%50/%75/%90) kelime Jaccard'i >= 0.9 ise
+    durum=kopya, dosya `gelen/_red/<id>__kopya-<diger>.pdf`. Govde ornekleri, ayni
+    onsozu paylasan ayri ciltlerin (orn. ESA GNSS cilt 1 ve 2) yanlislikla kopya
+    sayilmasini onler.
  8. `kaynak_listesi.csv` her satirdan sonra atomik guncellenir (durum, sha256, sayfa,
     dosya_adi, not); ozet ve istenirse --rapor <json> yazilir.
 
@@ -79,7 +82,7 @@ ZAMAN_ASIMI = 45.0          # okuma zaman asimi (sn)
 BEKLEME = 0.5               # denemeler arasi bekleme carpani (sn)
 PARCALAR = 1 << 16          # akis parca boyu (64 KB)
 MAKS_BAYT = 500 * 1024 * 1024   # tek dosya ust siniri (en buyuk planli eser ~288 MB)
-KOPYA_ESIK = 0.9            # ilk ~5 sayfa kelime Jaccard kopya esigi
+KOPYA_ESIK = 0.9            # parmak izi (ilk ~5 sayfa + govde ornekleri) kelime Jaccard esigi
 RED_KLASORU = "_red"
 YENIDEN_DENENEBILIR_HTTP = (408, 425, 429, 500, 502, 503, 504)
 
@@ -131,7 +134,7 @@ class HostKapisi:
 
 
 class KopyaDenetimi:
-    """Kabul edilmis eserlerin SHA-256 + ilk ~5 sayfa kelime kumesi kaydi (thread-safe).
+    """Kabul edilmis eserlerin SHA-256 + parmak izi (ilk ~5 sayfa + govde ornekleri) kaydi.
 
     Kopya olan aday kaydedilmez; boylece ucuncu bir eser yalniz gercek kabul edilmis
     eserlerle kiyaslanir.
@@ -151,7 +154,7 @@ class KopyaDenetimi:
     def _kelimeler(self, kayit):
         if kayit["kelimeler"] is None and kayit["dosya"] is not None:
             try:
-                kayit["kelimeler"] = kv.pdf_bilgi(kayit["dosya"])["kelimeler5"]
+                kayit["kelimeler"] = kv.pdf_bilgi(kayit["dosya"])["parmak_izi"]
             except Exception:
                 kayit["kelimeler"] = frozenset()
         return kayit["kelimeler"] or frozenset()
@@ -229,15 +232,15 @@ def _pdf_dogrula(row, yol, kimlik_fn=None):
     sayfa = int(bilgi["sayfa"])
     beklenen = int(row["beklenen_sayfa"])
     if sayfa != beklenen:
-        return {"karar": "sayfa", "sayfa": sayfa, "sha": sha, "kelimeler": bilgi["kelimeler5"],
+        return {"karar": "sayfa", "sayfa": sayfa, "sha": sha, "kelimeler": bilgi["parmak_izi"],
                 "not": "sayfa sayısı %d, beklenen %d" % (sayfa, beklenen)}
     karar, kaynak = kimlik_karari(row["baslik"], row.get("yazar", ""), bilgi["ilk3"],
                                   bilgi["ilk8"], kimlik_fn)
     if karar != "dogrulandi":
-        return {"karar": "kimlik", "sayfa": sayfa, "sha": sha, "kelimeler": bilgi["kelimeler5"],
+        return {"karar": "kimlik", "sayfa": sayfa, "sha": sha, "kelimeler": bilgi["parmak_izi"],
                 "kimlik": karar, "kimlik_kaynak": kaynak,
                 "not": "kimlik %s (%s): başlık/yazar ilk sayfalarda doğrulanamadı" % (karar, kaynak)}
-    return {"karar": "ok", "sayfa": sayfa, "sha": sha, "kelimeler": bilgi["kelimeler5"],
+    return {"karar": "ok", "sayfa": sayfa, "sha": sha, "kelimeler": bilgi["parmak_izi"],
             "kimlik": karar, "kimlik_kaynak": kaynak, "not": ""}
 
 
@@ -387,7 +390,7 @@ def _indir(url, part, ayar, kapi):
 
 def _tasi(kaynak, hedef):
     hedef.parent.mkdir(parents=True, exist_ok=True)
-    os.replace(str(kaynak), str(hedef))
+    kv.replace_dayanikli(kaynak, hedef)   # Windows'ta gecici kilit icin kisa retry
 
 
 def _red_yolu(gelen, ad):
@@ -502,7 +505,7 @@ def _bir_hedef_isle(row, ayar, kapi, kopya_denetimi):
         return _sonuc(row, "basarisiz", "basarisiz",
                       not_="%s; dosya _red/%s" % (dog["not"], tasinan))
 
-    # 4) Kopya eleme (SHA veya ilk ~5 sayfa kelime Jaccard'i >= 0.9)
+    # 4) Kopya eleme (SHA ayni veya parmak izi kelime Jaccard'i >= 0.9)
     kopya = kopya_denetimi.bul_ve_ekle(rid, dog["sha"], dog["kelimeler"])
     if kopya:
         diger, tur, oran = kopya
@@ -513,7 +516,7 @@ def _bir_hedef_isle(row, ayar, kapi, kopya_denetimi):
 
     # 5) Kabul: .part -> <id>.pdf
     try:
-        os.replace(str(part), str(hedef))
+        kv.replace_dayanikli(part, hedef)
     except OSError as e:
         return _sonuc(row, "basarisiz", "basarisiz", not_="dosya taşınamadı: %s" % _kisa(e))
     not_ = "indirildi ve doğrulandı"

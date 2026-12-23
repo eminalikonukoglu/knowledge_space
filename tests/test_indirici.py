@@ -335,6 +335,31 @@ class TestKaynakVeri(unittest.TestCase):
         self.assertEqual(geri, rows)
         self.assertEqual([p.name for p in self.tmp.iterdir()], ["k.csv"])
 
+    def test_atomik_yazim_gecici_kilit_retry(self):
+        """Windows: antivirüs/dizinleyici kaynak_listesi.csv'yi kisa sure kilitleyebilir."""
+        yol = self.tmp / "k.csv"
+        rows = [satir("a", url="http://ornek.test/a.pdf")]
+        gercek = os.replace
+        cagri = {"n": 0}
+
+        def sahte(src, dst):
+            cagri["n"] += 1
+            if cagri["n"] <= 2:
+                raise PermissionError(13, "geçici kilit", dst)
+            return gercek(src, dst)
+
+        with mock.patch.object(kv.os, "replace", side_effect=sahte):
+            kv.yaz_atomik(yol, rows, araliklar=(0, 0, 0))
+        self.assertEqual(cagri["n"], 3)
+        self.assertEqual(kv.oku(yol), rows)
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["k.csv"])
+        # kalici kilit: denemeler bitince hata yukari gider, gecici dosya birakilmaz
+        with mock.patch.object(kv.os, "replace", side_effect=PermissionError(13, "hep kilit", "x")) as sahte2:
+            with self.assertRaises(PermissionError):
+                kv.yaz_atomik(yol, rows, araliklar=(0, 0, 0))
+        self.assertEqual(sahte2.call_count, 3)
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["k.csv"])
+
     def test_repo_kaynak_listesi_csv(self):
         """Plan tablolari: 55 planli eser (12+14+14+7+8), 16.687 sayfa, 6 elle satir."""
         yol = RUNTIME / "kaynak_listesi.csv"
@@ -706,6 +731,28 @@ class TestTemelAkis(IndiriciTemel):
         self.assertFalse((self.gelen / "ikinci.pdf").exists())
         self.assertIn("ikinci__kopya-birinci.pdf", self.red_dosyalari())
         self.assertEqual(rapor["ozet"]["kopya"], 1)
+
+
+    def test_ayni_onsoz_farkli_govde_kopya_degil(self):
+        """Ayni serinin iki cildi (orn. ESA GNSS cilt 1 ve 2) ilk 5 sayfada ayni onsozu
+        tasiyabilir; govde sayfalari farkliysa kopya SAYILMAZ (parmak izi govdeden de
+        ornek sayfa alir)."""
+        s = self.sunucu()
+        onsoz = ["Kovan Deney Serisi\nAhmet Yilmaz"] + ["ortak onsoz metni burada yer alir kovan deney serisi"] * 4
+        a_pdf = pdf_uret(onsoz + ["alfa%d icerik%d ozel%d not%d veri%d satir%d" % ((p,) * 6) for p in range(5, 12)])
+        b_pdf = pdf_uret(onsoz + ["beta%d icerik%d ozel%d not%d veri%d satir%d" % ((p,) * 6) for p in range(5, 12)])
+        s.koy("/c1.pdf", a_pdf)
+        s.koy("/c2.pdf", b_pdf)
+        kuyruk_yaz(self.kuyruk, [
+            satir("cilt1", url=s.url("/c1.pdf"), baslik="Kovan Deney Serisi", yazar="Ahmet Yilmaz", beklenen=12),
+            satir("cilt2", url=s.url("/c2.pdf"), baslik="Kovan Deney Serisi", yazar="Ahmet Yilmaz", beklenen=12),
+        ])
+        rapor = self.kos(isci=1)
+        rows = self.oku()
+        self.assertEqual(rows["cilt1"]["durum"], "dogrulandi")
+        self.assertEqual(rows["cilt2"]["durum"], "dogrulandi", rows["cilt2"]["not"])
+        self.assertEqual(rapor["ozet"]["kopya"], 0)
+        self.assertEqual(self.red_dosyalari(), [])
 
 
 class TestSecimKuruRapor(IndiriciTemel):

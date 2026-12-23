@@ -22,6 +22,7 @@ import logging
 import os
 import re
 import tempfile
+import time
 import unicodedata
 from pathlib import Path
 
@@ -58,7 +59,11 @@ URL_DESENI = re.compile(r"^https?://[^\s]+$", re.I)
 KIMLIK_ESIK = 0.8           # baslik ayirt edici kelime orani alt siniri
 KIMLIK_SAYFA = 3            # birincil pencere: ilk 3 sayfa
 KIMLIK_GENIS_SAYFA = 8      # kapanmayan karar icin genis pencere (4-8. sayfalar dahil)
-KOPYA_SAYFA = 5             # kopya eleme: ilk ~5 sayfa kelime Jaccard'i
+KOPYA_SAYFA = 5             # kopya eleme: parmak izinin ilk ~5 sayfasi
+# Ayni serinin ciltleri (orn. ESA GNSS cilt 1 ve 2) ilk 5 sayfada ayni onsozu/kunye
+# listesini tasiyabildiginden parmak izi govdeden de ornek sayfa alir (ilk 5 sayfa +
+# %25, %50, %75, %90 konumlarindaki sayfalar). Gercek kopya tum sayfalarda ortusur.
+KOPYA_ORNEK_ORANLAR = (0.25, 0.5, 0.75, 0.9)
 
 
 class ListeHatasi(ValueError):
@@ -82,7 +87,27 @@ def oku(yol):
     return satirlar
 
 
-def yaz_atomik(yol, rows):
+# os.replace Windows'ta hedef dosya antivirus/dizinleyici tarafindan kisa sure tutuldugunda
+# PermissionError (WinError 5/32/33) verebilir; kisa araliklarla yeniden denenir (~2,7 sn).
+DENEME_ARALIKLARI = (0.0, 0.02, 0.05, 0.1, 0.2, 0.3, 0.5, 0.5, 0.5, 0.5)
+
+
+def replace_dayanikli(kaynak, hedef, araliklar=None):
+    """os.replace; gecici PermissionError'da kisa araliklarla yeniden dener."""
+    araliklar = DENEME_ARALIKLARI if araliklar is None else tuple(araliklar)
+    son = None
+    for i, bekle in enumerate(araliklar):
+        try:
+            os.replace(str(kaynak), str(hedef))
+            return
+        except PermissionError as e:
+            son = e
+            if i < len(araliklar) - 1 and bekle:
+                time.sleep(bekle)
+    raise son
+
+
+def yaz_atomik(yol, rows, araliklar=None):
     """CSV'yi ayni klasorde gecici dosyaya yazip os.replace ile atomik degistirir."""
     yol = Path(yol)
     yol.parent.mkdir(parents=True, exist_ok=True)
@@ -95,7 +120,7 @@ def yaz_atomik(yol, rows):
                 w.writerow({k: (r.get(k) or "") for k in KOLONLAR})
             f.flush()
             os.fsync(f.fileno())
-        os.replace(gecici, yol)
+        replace_dayanikli(gecici, yol, araliklar)
     except BaseException:
         try:
             os.unlink(gecici)
@@ -331,9 +356,12 @@ def pdf_basligi_gecerli(yol):
         return False
 
 
-def pdf_bilgi(yol, genis_sayfa=KIMLIK_GENIS_SAYFA, kopya_sayfa=KOPYA_SAYFA):
-    """pypdf ile: sayfa sayisi, ilk 3 / ilk 8 sayfa metni, ilk ~5 sayfa kelime kumesi.
+def pdf_bilgi(yol, genis_sayfa=KIMLIK_GENIS_SAYFA, kopya_sayfa=KOPYA_SAYFA,
+              ornek_oranlar=KOPYA_ORNEK_ORANLAR):
+    """pypdf ile: sayfa sayisi, ilk 3 / ilk 8 sayfa metni, kopya parmak izi kelime kumesi.
 
+    `parmak_izi`: ilk ~5 sayfa + govdeden ornek sayfalar (%25, %50, %75, %90) kelime kumesi.
+    `ilk3` / `ilk8`: kimlik kontrolu icin ilk 3 ve ilk 8 sayfa metni.
     PDF bozuksa pypdf istisnasi yukari gider (cagiran yakalar).
     """
     from pypdf import PdfReader
@@ -342,12 +370,19 @@ def pdf_bilgi(yol, genis_sayfa=KIMLIK_GENIS_SAYFA, kopya_sayfa=KOPYA_SAYFA):
     okuyucu = PdfReader(str(yol), strict=False)
     try:
         n = len(okuyucu.pages)
-        metinler = []
-        for i in range(min(genis_sayfa, n)):
+        ilk = list(range(min(kopya_sayfa, n)))
+        ornek = []
+        for oran in ornek_oranlar:
+            i = min(n - 1, int(n * oran)) if n else 0
+            if i not in ilk and i not in ornek:
+                ornek.append(i)
+        gerek = sorted(set(range(min(genis_sayfa, n))) | set(ornek))
+        metin = {}
+        for i in gerek:
             try:
-                metinler.append(okuyucu.pages[i].extract_text() or "")
+                metin[i] = okuyucu.pages[i].extract_text() or ""
             except Exception:
-                metinler.append("")
+                metin[i] = ""
     finally:
         try:  # Windows: dosya taniticiyi kapat ki os.replace/move basarili olsun
             okuyucu.close()
@@ -355,7 +390,7 @@ def pdf_bilgi(yol, genis_sayfa=KIMLIK_GENIS_SAYFA, kopya_sayfa=KOPYA_SAYFA):
             pass
     return {
         "sayfa": n,
-        "ilk3": " ".join(metinler[:KIMLIK_SAYFA]),
-        "ilk8": " ".join(metinler[:genis_sayfa]),
-        "kelimeler5": kelime_kumesi(" ".join(metinler[:kopya_sayfa])),
+        "ilk3": " ".join(metin.get(i, "") for i in range(min(KIMLIK_SAYFA, n))),
+        "ilk8": " ".join(metin.get(i, "") for i in range(min(genis_sayfa, n))),
+        "parmak_izi": kelime_kumesi(" ".join(metin.get(i, "") for i in ilk + ornek)),
     }
