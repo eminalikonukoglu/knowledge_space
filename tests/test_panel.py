@@ -203,6 +203,7 @@ class HttpTestleri(unittest.TestCase):
         self.sp = _sentetik_space(Path(self._tmp.name))
         kp._CACHE.clear()
         self.srv = kp.sunucu_kur(self.sp, "127.0.0.1", 0)
+        self.anahtar = self.srv.anahtar
         self.port = self.srv.server_address[1]
         self.thread = threading.Thread(target=self.srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         self.thread.start()
@@ -219,39 +220,432 @@ class HttpTestleri(unittest.TestCase):
     def _url(self, yol):
         return f"http://127.0.0.1:{self.port}{yol}"
 
+    def _istek(self, yol, veri=None, basliklar=None, anahtar=True, yontem=None):
+        """(durum, govde baytlari) — HTTPError de yakalanir."""
+        h = {}
+        if anahtar:
+            h[kp.ANAHTAR_BASLIK] = self.anahtar
+        if basliklar:
+            h.update(basliklar)
+        req = urllib.request.Request(self._url(yol), data=veri, headers=h, method=yontem)
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+
+    def _ham(self, istek: bytes, bekle=8192) -> bytes:
+        """Ham TCP: verilen baytları gönderir, yanıtı okur (tek istek)."""
+        import socket
+        s = socket.create_connection(("127.0.0.1", self.port), timeout=15)
+        try:
+            s.sendall(istek)
+            parcalar = []
+            while True:
+                try:
+                    p = s.recv(bekle)
+                except socket.timeout:
+                    break
+                if not p:
+                    break
+                parcalar.append(p)
+            return b"".join(parcalar)
+        finally:
+            s.close()
+
+    def _inbox_adlar(self):
+        return sorted(p.name for p in (self.sp / "inbox").iterdir())
+
     def test_sayfa_ve_saglik(self):
-        with urllib.request.urlopen(self._url("/"), timeout=5) as r:
-            html = r.read().decode("utf-8")
-            self.assertEqual(r.status, 200)
+        kod, html_b = self._istek("/", anahtar=False)
+        html = html_b.decode("utf-8")
+        self.assertEqual(kod, 200)
         self.assertIn("KOVAN Panel", html)
         self.assertIn("Kuyruğa ekle", html)
         self.assertIn("/api/durum", html)
         self.assertIn("Çıktılar", html)
-        with urllib.request.urlopen(self._url("/api/saglik"), timeout=5) as r:
-            self.assertEqual(json.loads(r.read())["ok"], True)
+        # oturum anahtarı HTML'e gömülü (meta + JS) ve API yanıtı anahtarla geliyor
+        self.assertIn('<meta name="kovan-anahtar" content="%s">' % self.anahtar, html)
+        self.assertIn(self.anahtar, html)
+        self.assertEqual(kod, 200)
+        kod, govde = self._istek("/api/saglik")
+        self.assertEqual(kod, 200)
+        self.assertEqual(json.loads(govde)["ok"], True)
 
     def test_durum_json(self):
-        with urllib.request.urlopen(self._url("/api/durum"), timeout=15) as r:
-            d = json.loads(r.read().decode("utf-8"))
+        kod, govde = self._istek("/api/durum")
+        self.assertEqual(kod, 200)
+        d = json.loads(govde.decode("utf-8"))
         self.assertEqual(d["space"]["ad"], "aero-test")
         self.assertEqual(d["kuyruk"]["inbox_bekleyen"], 3)
         self.assertEqual(d["ciktilar"]["counts"]["entities"], 10)
 
     def test_yukle_post(self):
         veri = b"merhaba kovan panel"
-        istek = urllib.request.Request(self._url("/api/yukle?ad=panel-testi.txt"), data=veri, method="POST")
-        with urllib.request.urlopen(istek, timeout=5) as r:
-            y = json.loads(r.read().decode("utf-8"))
+        kod, govde = self._istek("/api/yukle?ad=panel-testi.txt", veri, yontem="POST")
+        self.assertEqual(kod, 200)
+        y = json.loads(govde.decode("utf-8"))
         self.assertTrue(y["ok"])
         self.assertEqual(y["dosya"], "panel-testi.txt")
         self.assertEqual((self.sp / "inbox" / "panel-testi.txt").read_bytes(), veri)
 
     def test_bilinmeyen_yol_404(self):
+        kod, _ = self._istek("/olmayan", anahtar=False)
+        self.assertEqual(kod, 404)
+        kod, _ = self._istek("/api/olmayan", yontem="POST", veri=b"x")
+        self.assertEqual(kod, 404)
+
+
+class PanelGuvenlikTestleri(unittest.TestCase):
+    """H11: Host/Origin denetimi, oturum anahtarı, boyut sınırı, yarım yükleme."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.sp = _sentetik_space(Path(self._tmp.name))
+        kp._CACHE.clear()
+        self.srv = kp.sunucu_kur(self.sp, "127.0.0.1", 0, max_boyut=256)
+        self.anahtar = self.srv.anahtar
+        self.port = self.srv.server_address[1]
+        self.thread = threading.Thread(target=self.srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        self.thread.start()
+        time.sleep(0.1)
+
+    def tearDown(self):
         try:
-            urllib.request.urlopen(self._url("/olmayan"), timeout=5)
-            self.fail("404 bekleniyordu")
+            self.srv.shutdown()
+            self.srv.server_close()
+        finally:
+            self.thread.join(timeout=2)
+            self._tmp.cleanup()
+
+    def _url(self, yol):
+        return f"http://127.0.0.1:{self.port}{yol}"
+
+    def _istek(self, yol, veri=None, basliklar=None, anahtar=True, yontem=None):
+        h = {}
+        if anahtar:
+            h[kp.ANAHTAR_BASLIK] = self.anahtar
+        if basliklar:
+            h.update(basliklar)
+        req = urllib.request.Request(self._url(yol), data=veri, headers=h, method=yontem)
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                return r.status, r.read()
         except urllib.error.HTTPError as e:
-            self.assertEqual(e.code, 404)
+            return e.code, e.read()
+
+    def _inbox_adlar(self):
+        return sorted(p.name for p in (self.sp / "inbox").iterdir())
+
+    def _ham_yanit(self, istek: bytes, kapat=False, port=None) -> bytes:
+        import socket
+        s = socket.create_connection(("127.0.0.1", port or self.port), timeout=15)
+        try:
+            s.sendall(istek)
+            if kapat:  # istemci gövdeyi kesip yazma yönünü kapatır (yarım yükleme)
+                try:
+                    s.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass
+            parcalar = []
+            while True:
+                try:
+                    p = s.recv(8192)
+                except socket.timeout:
+                    break
+                if not p:
+                    break
+                parcalar.append(p)
+            return b"".join(parcalar)
+        finally:
+            s.close()
+
+    @staticmethod
+    def _durum(yanit: bytes) -> int:
+        return int(yanit.split(b"\r\n", 1)[0].split()[1])
+
+    @staticmethod
+    def _govde(yanit: bytes) -> bytes:
+        return yanit.split(b"\r\n\r\n", 1)[1] if b"\r\n\r\n" in yanit else b""
+
+    # ---- (a) Host / Origin ------------------------------------------------
+    def test_yabanci_origin_403_ayni_origin_200(self):
+        veri = b"yabanci siteden"
+        baslik = [("Origin", "http://evil.example")]
+        kod, _ = self._istek("/api/yukle?ad=zehir.txt", veri, {"Origin": "http://evil.example"}, yontem="POST")
+        self.assertEqual(kod, 403)
+        self.assertNotIn("zehir.txt", self._inbox_adlar())
+        kod, _ = self._istek("/api/durum", basliklar={"Origin": "http://evil.example"})
+        self.assertEqual(kod, 403)
+        # aynı origin (http://127.0.0.1:<port>) → 200
+        ayni = f"http://127.0.0.1:{self.port}"
+        kod, govde = self._istek("/api/yukle?ad=ayni-origin.txt", veri,
+                                 {"Origin": ayni}, yontem="POST")
+        self.assertEqual(kod, 200)
+        self.assertTrue(json.loads(govde)["ok"])
+        self.assertIn("ayni-origin.txt", self._inbox_adlar())
+        kod, _ = self._istek("/api/durum", basliklar={"Origin": ayni})
+        self.assertEqual(kod, 200)
+        kod, _ = self._istek("/api/durum", basliklar={"Origin": f"http://localhost:{self.port}"})
+        self.assertEqual(kod, 200)
+        # null origin / farklı port / şema → 403
+        for kotu in ("null", f"http://127.0.0.1:{self.port + 1}", "https://127.0.0.1.evil.example",
+                     f"http://127.0.0.1:{self.port}/yol"):
+            kod, _ = self._istek("/api/durum", basliklar={"Origin": kotu})
+            self.assertEqual(kod, 403, kotu)
+
+    def test_sec_fetch_site_cross_site_403(self):
+        kod, _ = self._istek("/api/durum", basliklar={"Sec-Fetch-Site": "cross-site"})
+        self.assertEqual(kod, 403)
+        kod, _ = self._istek("/api/durum", basliklar={"Sec-Fetch-Site": "same-origin"})
+        self.assertEqual(kod, 200)
+
+    def test_yabanci_host_403_izinli_host_200(self):
+        anahtar = self.anahtar.encode()
+        # ham TCP: Host: evil.example
+        yanit = self._ham_yanit(
+            b"GET /api/durum HTTP/1.1\r\nHost: evil.example\r\nX-Kovan-Anahtar: " + anahtar +
+            b"\r\nConnection: close\r\n\r\n")
+        self.assertEqual(self._durum(yanit), 403)
+        # Host: 127.0.0.1:<yanlış port> → 403
+        yanit = self._ham_yanit(
+            b"GET / HTTP/1.1\r\nHost: 127.0.0.1:1\r\nConnection: close\r\n\r\n")
+        self.assertEqual(self._durum(yanit), 403)
+        # Host: localhost:<port> → 200 (sayfa)
+        yanit = self._ham_yanit(
+            b"GET / HTTP/1.1\r\nHost: localhost:" + str(self.port).encode() + b"\r\nConnection: close\r\n\r\n")
+        self.assertEqual(self._durum(yanit), 200)
+        # Host: 127.0.0.1:<port> → 200
+        yanit = self._ham_yanit(
+            b"GET / HTTP/1.1\r\nHost: 127.0.0.1:" + str(self.port).encode() + b"\r\nConnection: close\r\n\r\n")
+        self.assertEqual(self._durum(yanit), 200)
+        # urllib ile özel Host başlığı
+        kod, _ = self._istek("/api/saglik", basliklar={"Host": f"127.0.0.1:{self.port}"})
+        self.assertEqual(kod, 200)
+        kod, _ = self._istek("/api/saglik", basliklar={"Host": f"evil.example:{self.port}"})
+        self.assertEqual(kod, 403)
+
+    # ---- (b) Oturum anahtarı ---------------------------------------------
+    def test_anahtarsiz_401_yanlis_anahtar_401(self):
+        kod, _ = self._istek("/api/durum", anahtar=False)
+        self.assertEqual(kod, 401)
+        kod, _ = self._istek("/api/saglik", anahtar=False)
+        self.assertEqual(kod, 401)
+        kod, _ = self._istek("/api/durum", basliklar={kp.ANAHTAR_BASLIK: "yanlis-anahtar"}, anahtar=False)
+        self.assertEqual(kod, 401)
+        # yükleme anahtarsız → 401 ve dosya yazılmaz
+        kod, _ = self._istek("/api/yukle?ad=anahtarsiz.txt", b"veri", anahtar=False, yontem="POST")
+        self.assertEqual(kod, 401)
+        self.assertNotIn("anahtarsiz.txt", self._inbox_adlar())
+
+    def test_anahtar_baslik_sorgu_cerez_ile_kabul(self):
+        kod, _ = self._istek("/api/durum", basliklar={kp.ANAHTAR_BASLIK: self.anahtar}, anahtar=False)
+        self.assertEqual(kod, 200)
+        # ?anahtar= sorgu parametresi
+        kod, _ = self._istek(f"/api/durum?anahtar={self.anahtar}", anahtar=False)
+        self.assertEqual(kod, 200)
+        # çerez
+        kod, _ = self._istek("/api/durum", basliklar={"Cookie": f"x=1; {kp.ANAHTAR_CEREZ}={self.anahtar}"},
+                             anahtar=False)
+        self.assertEqual(kod, 200)
+        # yanlış sorgu anahtarı → 401
+        kod, _ = self._istek("/api/durum?anahtar=yanlis", anahtar=False)
+        self.assertEqual(kod, 401)
+        # anahtarlı yükleme → 200
+        kod, govde = self._istek("/api/yukle?ad=anahtarli.txt", b"veri", yontem="POST")
+        self.assertEqual(kod, 200)
+        self.assertTrue(json.loads(govde)["ok"])
+        self.assertIn("anahtarli.txt", self._inbox_adlar())
+
+    def test_anahtar_rastgele_ve_env_ile_sabitlenebilir(self):
+        a1 = kp.sunucu_kur(self.sp, "127.0.0.1", 0)
+        a2 = kp.sunucu_kur(self.sp, "127.0.0.1", 0)
+        try:
+            self.assertGreaterEqual(len(a1.anahtar), 24)
+            self.assertNotEqual(a1.anahtar, a2.anahtar)
+            self.assertEqual(a1.max_boyut, kp.MAX_BOYUT_VARSAYILAN)
+        finally:
+            a1.server_close()
+            a2.server_close()
+        with mock.patch.dict("os.environ", {kp.ANAHTAR_ENV: "sabit-anahtar-123",
+                                             kp.MAX_BOYUT_ENV: "5"}, clear=False):
+            a3 = kp.sunucu_kur(self.sp, "127.0.0.1", 0)
+            try:
+                self.assertEqual(a3.anahtar, "sabit-anahtar-123")
+                self.assertEqual(a3.max_boyut, 5 * 1048576)
+            finally:
+                a3.server_close()
+        # açık parametre env'i ezer
+        a4 = kp.sunucu_kur(self.sp, "127.0.0.1", 0, anahtar="acik", max_boyut=1234)
+        try:
+            self.assertEqual(a4.anahtar, "acik")
+            self.assertEqual(a4.max_boyut, 1234)
+        finally:
+            a4.server_close()
+
+    def test_izinli_host_yapilandirilabilir(self):
+        srv = kp.sunucu_kur(self.sp, "127.0.0.1", 0, izinli_hostlar=["panel.local"])
+        th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        th.start()
+        try:
+            self.assertIn("panel.local", srv.izinli_hostlar)
+            self.assertIn("127.0.0.1", srv.izinli_hostlar)
+            import socket
+            s = socket.create_connection(("127.0.0.1", srv.server_address[1]), timeout=10)
+            try:
+                s.sendall(b"GET / HTTP/1.1\r\nHost: panel.local\r\nConnection: close\r\n\r\n")
+                veri = s.recv(4096)
+            finally:
+                s.close()
+            self.assertEqual(self._durum(veri), 200)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2)
+
+    # ---- (c) Boyut sınırı -------------------------------------------------
+    def test_boyut_siniri_asimi_413_yazmaz(self):
+        # sunucu sınırı 256 bayt; Contents-Length 300 → gövde okunmadan 413
+        kod, govde = self._istek("/api/yukle?ad=buyuk.bin", b"x" * 300, yontem="POST")
+        self.assertEqual(kod, 413)
+        y = json.loads(govde.decode("utf-8"))
+        self.assertFalse(y["ok"])
+        self.assertIn("boyut", y["hata"])
+        self.assertNotIn("buyuk.bin", self._inbox_adlar())
+        # sığan yükleme (256 bayt) → 200
+        kod, _ = self._istek("/api/yukle?ad=sigar.bin", b"x" * 256, yontem="POST")
+        self.assertEqual(kod, 200)
+        self.assertIn("sigar.bin", self._inbox_adlar())
+
+    def test_akis_sirasinda_boyut_asimi_keser_ve_siler(self):
+        # Content-Length sınıra uygun görünse de kayıt fonksiyonu akışta sınırı aşarsa kes + sil
+        inbox_on = self._inbox_adlar()
+        with self.assertRaises(kp.BoyutAsimi):
+            kp.yukle_kaydet(self.sp, "akim.bin", "", [b"a" * 10, b"b" * 10, b"c" * 10], max_boyut=25)
+        self.assertEqual(self._inbox_adlar(), inbox_on)  # ne dosya ne .panel_*.tmp kaldı
+        # sınır tam aşılmayan akış başarılı
+        s = kp.yukle_kaydet(self.sp, "akim-tam.bin", "", [b"a" * 10, b"b" * 10], max_boyut=20)
+        self.assertEqual(s["boyut"], 20)
+
+    # ---- (d) Eksik / yarım yükleme ---------------------------------------
+    def test_yarim_yukleme_400_dosya_yok(self):
+        # Varsayılan boyut sınırlı (200 MB) ayrı sunucu: Content-Length 1000, yalnız 5 bayt gelir
+        srv = kp.sunucu_kur(self.sp, "127.0.0.1", 0)
+        th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        th.start()
+        port = srv.server_address[1]
+        try:
+            inbox_on = self._inbox_adlar()
+            istek = (b"POST /api/yukle?ad=yarim.bin HTTP/1.1\r\n"
+                     b"Host: 127.0.0.1:" + str(port).encode() + b"\r\n"
+                     b"X-Kovan-Anahtar: " + srv.anahtar.encode() + b"\r\n"
+                     b"Content-Length: 1000\r\n"
+                     b"\r\n"
+                     b"12345")
+            yanit = self._ham_yanit(istek, kapat=True, port=port)
+            self.assertEqual(self._durum(yanit), 400)
+            y = json.loads(self._govde(yanit).decode("utf-8"))
+            self.assertFalse(y["ok"])
+            self.assertIn("eksik", y["hata"])
+            self.assertEqual(self._inbox_adlar(), inbox_on)  # dosya da .panel_*.tmp de yok
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2)
+        # Sınıf sunucusunda (256 bayt sınır) sınır içindeki yarım gövde de 400
+        istek = (b"POST /api/yukle?ad=yarim2.bin HTTP/1.1\r\n"
+                 b"Host: 127.0.0.1:" + str(self.port).encode() + b"\r\n"  # _ham_yanit self.port'a bağlanır
+                 b"X-Kovan-Anahtar: " + self.anahtar.encode() + b"\r\n"
+                 b"Content-Length: 200\r\n"
+                 b"\r\n"
+                 b"12345")
+        yanit = self._ham_yanit(istek, kapat=True)
+        self.assertEqual(self._durum(yanit), 400)
+        self.assertNotIn("yarim2.bin", self._inbox_adlar())
+
+    def test_content_length_yok_veya_chunked_411(self):
+        anahtar = self.anahtar.encode()
+        # Content-Length yok
+        yanit = self._ham_yanit(
+            b"POST /api/yukle?ad=cl-yok.txt HTTP/1.1\r\nHost: 127.0.0.1:" + str(self.port).encode() +
+            b"\r\nX-Kovan-Anahtar: " + anahtar + b"\r\nConnection: close\r\n\r\n")
+        self.assertEqual(self._durum(yanit), 411)
+        # chunked
+        yanit = self._ham_yanit(
+            b"POST /api/yukle?ad=chunked.txt HTTP/1.1\r\nHost: 127.0.0.1:" + str(self.port).encode() +
+            b"\r\nX-Kovan-Anahtar: " + anahtar + b"\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+            b"5\r\nmerha\r\n0\r\n\r\n")
+        self.assertEqual(self._durum(yanit), 411)
+        # geçersiz Content-Length
+        yanit = self._ham_yanit(
+            b"POST /api/yukle?ad=cl-gecersiz.txt HTTP/1.1\r\nHost: 127.0.0.1:" + str(self.port).encode() +
+            b"\r\nX-Kovan-Anahtar: " + anahtar + b"\r\nContent-Length: abc\r\nConnection: close\r\n\r\n")
+        self.assertEqual(self._durum(yanit), 400)
+        # sıfır gövde
+        kod, _ = self._istek("/api/yukle?ad=bos.txt", b"", yontem="POST")
+        self.assertEqual(kod, 400)
+        # hiçbiri inbox'a girmedi
+        for ad in ("cl-yok.txt", "chunked.txt", "cl-gecersiz.txt", "bos.txt"):
+            self.assertNotIn(ad, self._inbox_adlar())
+
+    # ---- (e) Dosya adı güvenliği (regresyon + sertleştirme) ---------------
+    def test_dosya_adi_guvenligi(self):
+        # mutlak yol / sürücü öneki → yalnız taban ad, inbox içinde
+        s = kp.yukle_kaydet(self.sp, "/etc/passwd", "", [b"x"])
+        self.assertEqual(s["dosya"], "passwd")
+        s = kp.yukle_kaydet(self.sp, "C:\\Windows\\System32\\evil.dll", "", [b"x"])
+        self.assertEqual(s["dosya"], "evil.dll")
+        self.assertFalse((Path(self._tmp.name) / "evil.dll").exists())
+        # .. ve derin gezinme
+        s = kp.yukle_kaydet(self.sp, "..\\..\\kacis.txt", "", [b"x"])
+        self.assertEqual(s["dosya"], "kacis.txt")
+        s = kp.yukle_kaydet(self.sp, "a.txt", "../../../disari/b.txt", [b"x"])
+        self.assertEqual(s["dosya"], "disari/b.txt")
+        self.assertTrue((self.sp / "inbox" / "disari" / "b.txt").is_file())
+        self.assertFalse((Path(self._tmp.name) / "disari").exists())
+        # NUL ve kontrol karakterleri temizlenir; Windows ayrılmış adı güvenli olur
+        s = kp.yukle_kaydet(self.sp, "a\x00b.txt", "", [b"x"])
+        self.assertEqual(s["dosya"], "a_b.txt")
+        s = kp.yukle_kaydet(self.sp, "CON.txt", "", [b"x"])
+        self.assertEqual(s["dosya"], "_CON.txt")
+        s = kp.yukle_kaydet(self.sp, "nul", "", [b"x"])
+        self.assertEqual(s["dosya"], "_nul")
+        # gizli ad gizli kalır (.env → env DEĞİL; gizlilik_tara yakalayabilir)
+        s = kp.yukle_kaydet(self.sp, ".env", "", [b"SECRET=1"])
+        self.assertEqual(s["dosya"], ".env")
+        self.assertTrue((self.sp / "inbox" / ".env").is_file())
+        self.assertFalse((self.sp / "inbox" / "env").exists())
+        # tüm dosyalar inbox içinde
+        inbox = (self.sp / "inbox").resolve()
+        for p in inbox.rglob("*"):
+            if p.is_file():
+                p.resolve().relative_to(inbox)
+        # geçersiz hedef yol (inbox dışına çözümlenirse) reddedilir: ad temizliği zaten engelliyor
+        self.assertEqual(kp._yol_temizle("../../x/y/z.txt"), ["x", "y", "z.txt"])
+        self.assertEqual(kp._ad_temizle(""), "dosya.bin")
+        self.assertEqual(kp._ad_temizle("..."), "dosya.bin")
+
+    def test_host_origin_saf_fonksiyonlar(self):
+        izinli = {"127.0.0.1", "localhost"}
+        for h in ("127.0.0.1:8090", "localhost:8090", "LOCALHOST:8090", "127.0.0.1", "localhost"):
+            self.assertTrue(kp.host_gecerli(h, izinli, 8090), h)
+        for h in ("evil.example:8090", "127.0.0.1:8091", "127.0.0.1.evil.example:8090", "", None,
+                  "127.0.0.1:abc", "127.0.0.1:8090, evil.example", "localhost.:8090"):
+            self.assertFalse(kp.host_gecerli(h, izinli, 8090), h)
+        self.assertTrue(kp.origin_gecerli(None, izinli, 8090))
+        self.assertTrue(kp.origin_gecerli("http://127.0.0.1:8090", izinli, 8090))
+        self.assertTrue(kp.origin_gecerli("http://localhost:8090/", izinli, 8090))
+        for o in ("http://evil.example:8090", "null", "http://127.0.0.1:8091", "file://",
+                  "http://127.0.0.1:8090/alt", "http://kullanici@127.0.0.1:8090"):
+            self.assertFalse(kp.origin_gecerli(o, izinli, 8090), o)
+        # sayfa şablonu anahtarı gömer
+        h = kp.sayfa_html_uret("a<b>&\"c")
+        self.assertIn("X-Kovan-Anahtar", h)
+        self.assertNotIn("__KOVAN_ANAHTAR__", h)
+        self.assertNotIn("__KOVAN_ANAHTAR_JSON__", h)
+        h2 = kp.sayfa_html_uret("normal-anahtar_123")
+        self.assertIn('content="normal-anahtar_123"', h2)
+        self.assertIn('const ANAHTAR = "normal-anahtar_123";', h2)
 
 
 class SpaceBulTestleri(unittest.TestCase):

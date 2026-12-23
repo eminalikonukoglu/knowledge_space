@@ -16,17 +16,35 @@ Ne yapar
 - Yalnız stdlib (+ isteğe bağlı `psutil`, `nvidia-smi`) kullanır; GPU/model yüklemez; space'e
   yalnız `inbox/` altına dosya yazar (HTTP yükleme yolu). Varsayılan bağlantı 127.0.0.1'dir.
 
+Güvenlik (H11 — bkz. docs/panel.md)
+-----------------------------------
+  * Host/Origin denetimi: yalnız `127.0.0.1:<port>` / `localhost:<port>` (ve --izinli-host /
+    KOVAN_PANEL_IZINLI_HOST ile yapılandırılmış adlar). Yabancı Host veya Origin → 403
+    (tarayıcı dışı istemcide Origin başlığı yoksa kabul edilir; Sec-Fetch-Site: cross-site → 403).
+  * Oturum anahtarı (CSRF): açılışta rastgele üretilir (`--anahtar` / KOVAN_PANEL_ANAHTAR sabitler),
+    HTML sayfasına gömülür; `/api/*` istekleri anahtarı `X-Kovan-Anahtar` başlığı, `?anahtar=`
+    sorgu parametresi veya `kovan_panel_anahtar` çereziyle taşımalıdır; yoksa/yanlışsa 401.
+  * Boyut sınırı: varsayılan 200 MB (`--max-boyut <MB>` / KOVAN_PANEL_MAX_BOYUT_MB). Content-Length
+    sınırı aşıyorsa yazmadan 413; akış sırasında aşılırsa kesilir ve geçici dosya silinir.
+  * Eksik yükleme: gövde Content-Length'ten kısa gelirse (istemci kesti) 400 + geçici dosya silinir;
+    Content-Length yok / chunked / geçersizse 411/400. Eksik gövdeye asla "başarılı" denmez.
+  * Dosya adı: `..`, mutlak yol, sürücü öneki, Windows'a özel karakterler ve ayrılmış adlar (CON,
+    NUL, COM1…) temizlenir; baştaki nokta korunur (`.env` gizli kalır; gizlilik_tara yakalar).
+
 Kullanım
 --------
   python scripts/kovan_panel.py [--space <space>] [--port 8090] [--host 127.0.0.1]
+       [--anahtar <metin>] [--max-boyut <MB>] [--izinli-host <ad> ...]
   (space verilmezse: KOVAN_SPACE → KOVAN_SPACES_DIR/ ilk config.yaml'lı klasör)
 """
 from __future__ import annotations
 
 import argparse
+import html as _html
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -36,11 +54,27 @@ import uuid
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
-SURUM = "kovan-panel/1"
+SURUM = "kovan-panel/2"
 ASAMA_SIRASI = ("intake", "verify", "convert", "vector", "graph", "norm", "cards", "pack")
 _YASAK_KAR = re.compile(r'[\x00-\x1f<>:"|?*]')
+_AYRILMIS_AD = re.compile(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$", re.I)
+ANAHTAR_BASLIK = "X-Kovan-Anahtar"
+ANAHTAR_CEREZ = "kovan_panel_anahtar"
+ANAHTAR_ENV = "KOVAN_PANEL_ANAHTAR"
+MAX_BOYUT_ENV = "KOVAN_PANEL_MAX_BOYUT_MB"
+IZINLI_HOST_ENV = "KOVAN_PANEL_IZINLI_HOST"
+MAX_BOYUT_VARSAYILAN = 200 * 1024 * 1024  # 200 MB
+IZINLI_HOST_VARSAYILAN = ("127.0.0.1", "localhost")
+
+
+class YarimYukleme(Exception):
+    """Gövde Content-Length'ten kısa geldi (istemci kesti / bağlantı kapandı)."""
+
+
+class BoyutAsimi(Exception):
+    """Akış sırasında yükleme boyutu sınırı aşıldı."""
 
 _CACHE: dict = {}
 _CACHE_KILIT = threading.Lock()
@@ -519,10 +553,17 @@ def durum_topla(space) -> dict:
 # Yükleme (inbox'a güvenli yazım)
 # --------------------------------------------------------------------------- #
 def _ad_temizle(ad, yedek: str = "dosya.bin") -> str:
+    """Tek dosya adı: yol ayırıcılarından yalnız taban ad, yasak karakterler '_', sondaki nokta/boşluk atılır.
+
+    Baştaki nokta KORUNUR ('.env' gizli kalır; 'env' olup gizlilik_tara'yı atlatmaz). Windows'un
+    ayrılmış aygıt adları (CON, NUL, COM1…) '_' önekiyle güvenli hale getirilir.
+    """
     ad = str(ad or "").replace("\\", "/").split("/")[-1].strip()
-    ad = _YASAK_KAR.sub("_", ad).strip(" .")
-    if not ad or ad in (".", ".."):
+    ad = _YASAK_KAR.sub("_", ad).rstrip(" .")
+    if ad in ("", ".", ".."):
         ad = yedek
+    if _AYRILMIS_AD.match(ad):
+        ad = "_" + ad
     if len(ad) > 180:
         kok, uz = os.path.splitext(ad)
         ad = kok[:180 - len(uz)] + uz
@@ -535,17 +576,22 @@ def _yol_temizle(goreli) -> list:
         x = x.strip()
         if x in ("", ".", ".."):
             continue
-        x = _YASAK_KAR.sub("_", x).strip(" .")
-        if x:
-            parcalar.append(x[:120])
+        x = _YASAK_KAR.sub("_", x).rstrip(" .")
+        if x in ("", ".", ".."):
+            continue
+        if _AYRILMIS_AD.match(x):
+            x = "_" + x
+        parcalar.append(x[:120])
     return parcalar[:8]
 
 
-def yukle_kaydet(space, ad, goreli_yol, parcalar) -> dict:
+def yukle_kaydet(space, ad, goreli_yol, parcalar, max_boyut=None) -> dict:
     """Dosyayı <space>/inbox altına yazar (her tür kabul; uzantı/İçerik denetimi yok).
 
     goreli_yol verildiyse (klasör yüklemesi: 'klasor/alt/dosya.ext') klasör yapısı korunur.
     Aynı ad varsa '-2', '-3'… eklenir; yazım geçici dosya + os.replace ile atomiktir.
+    max_boyut (bayt) verilirse akış sırasında aşılırsa BoyutAsimi fırlatılır, geçici dosya silinir.
+    parcalar üreteci hata fırlatırsa (ör. YarimYukleme) geçici dosya silinir, istisna yukarı gider.
     """
     space = Path(space)
     inbox = (space / "inbox").resolve()
@@ -575,6 +621,8 @@ def yukle_kaydet(space, ad, goreli_yol, parcalar) -> dict:
         with open(gecici, "wb") as w:
             for parca in parcalar:
                 if parca:
+                    if max_boyut is not None and yazilan + len(parca) > int(max_boyut):
+                        raise BoyutAsimi(f"boyut sınırı aşıldı ({yazilan + len(parca)} > {int(max_boyut)} bayt)")
                     w.write(parca)
                     yazilan += len(parca)
         os.replace(gecici, hedef)
@@ -592,88 +640,284 @@ def yukle_kaydet(space, ad, goreli_yol, parcalar) -> dict:
 
 
 # --------------------------------------------------------------------------- #
+# Güvenlik denetimleri (saf; test edilebilir)
+# --------------------------------------------------------------------------- #
+def izinli_hostlar_coz(host: str = "127.0.0.1", ek=None) -> set:
+    """İzinli Host adları (küçük harf): 127.0.0.1, localhost, --host (0.0.0.0/:: değilse),
+    ek liste ve KOVAN_PANEL_IZINLI_HOST (virgülle)."""
+    out = set(IZINLI_HOST_VARSAYILAN)
+    h = str(host or "").strip().lower()
+    if h and h not in ("0.0.0.0", "::", "*"):
+        out.add(h.strip("[]"))
+    for kaynak in (ek or [], os.environ.get(IZINLI_HOST_ENV, "").split(",")):
+        if isinstance(kaynak, str):
+            kaynak = [kaynak]
+        for x in kaynak:
+            x = str(x or "").strip().lower().strip("[]")
+            if x:
+                out.add(x)
+    return out
+
+
+def host_gecerli(host_basligi, izinli_hostlar, port=None) -> bool:
+    """Host başlığı izinli adlardan biri mi (ve verilmişse port dinlenen portla aynı mı)."""
+    if not host_basligi or not isinstance(host_basligi, str):
+        return False
+    h = host_basligi.strip().lower()
+    if not h or "," in h or " " in h:
+        return False
+    if h.startswith("["):
+        son = h.find("]")
+        if son < 0:
+            return False
+        ad, kalan = h[1:son], h[son + 1:]
+    else:
+        if ":" in h:
+            ad, _, p = h.rpartition(":")
+            kalan = ":" + p
+        else:
+            ad, kalan = h, ""
+    if ad not in izinli_hostlar:
+        return False
+    if kalan:
+        if not kalan.startswith(":"):
+            return False
+        try:
+            p = int(kalan[1:])
+        except ValueError:
+            return False
+        if port is not None and p != int(port):
+            return False
+    return True
+
+
+def origin_gecerli(origin, izinli_hostlar, port) -> bool:
+    """Origin başlığı: yok → True (tarayıcı dışı istemci); varsa http(s)://<izinli ad>:<port> olmalı."""
+    if origin is None:
+        return True
+    o = str(origin).strip().lower()
+    if not o or o == "null":
+        return False
+    u = urlparse(o)
+    if u.scheme not in ("http", "https") or u.username or u.password:
+        return False
+    ad = (u.hostname or "").lower()
+    if ad not in izinli_hostlar:
+        return False
+    try:
+        p = u.port
+    except ValueError:
+        return False
+    if p is None:
+        p = 443 if u.scheme == "https" else 80
+    if int(p) != int(port):
+        return False
+    return u.path in ("", "/")
+
+
+def sayfa_html_uret(anahtar) -> str:
+    """HTML'e oturum anahtarını gömer (meta etiketi + JS sabiti)."""
+    js = json.dumps(str(anahtar)).replace("</", "<\\/")
+    return (SAYFA_HTML.replace("__KOVAN_ANAHTAR_JSON__", js)
+            .replace("__KOVAN_ANAHTAR__", _html.escape(str(anahtar), quote=True)))
+
+
+# --------------------------------------------------------------------------- #
 # HTTP
 # --------------------------------------------------------------------------- #
 class PanelHandler(BaseHTTPRequestHandler):
-    server_version = "KovanPanel/1.0"
+    server_version = "KovanPanel/2.0"
     protocol_version = "HTTP/1.1"
+    timeout = 60  # yarım kalan istemci bağlantısı sonsuza kadar asılı kalmasın (H11)
 
     def log_message(self, fmt, *args):  # sessiz (konsol kirlenmesin)
         return
 
-    def _gonder(self, kod: int, govde: bytes, tur: str) -> None:
+    def _gonder(self, kod: int, govde: bytes, tur: str, kapat: bool = False) -> None:
         self.send_response(kod)
         self.send_header("Content-Type", tur)
         self.send_header("Content-Length", str(len(govde)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if kapat:
+            self.send_header("Connection", "close")
+            self.close_connection = True
         self.end_headers()
         try:
             self.wfile.write(govde)
         except OSError:
             pass
 
-    def _json_gonder(self, kod: int, nesne) -> None:
+    def _json_gonder(self, kod: int, nesne, kapat: bool = False) -> None:
         self._gonder(kod, json.dumps(nesne, ensure_ascii=False).encode("utf-8"),
-                     "application/json; charset=utf-8")
+                     "application/json; charset=utf-8", kapat=kapat)
+
+    def _sunucu_ayar(self):
+        s = self.server
+        return (getattr(s, "izinli_hostlar", set(IZINLI_HOST_VARSAYILAN)),
+                getattr(s, "anahtar", ""),
+                getattr(s, "max_boyut", MAX_BOYUT_VARSAYILAN))
+
+    def _kaynak_denetimi(self) -> bool:
+        """Host + Origin + Sec-Fetch-Site denetimi; başarısızsa 403 gönderir, False döner."""
+        izinli, _anahtar, _max = self._sunucu_ayar()
+        port = self.server.server_address[1] if self.server.server_address else None
+        if not host_gecerli(self.headers.get("Host"), izinli, port):
+            self._json_gonder(403, {"ok": False, "hata": "yasak host"}, kapat=True)
+            return False
+        if not origin_gecerli(self.headers.get("Origin"), izinli, port):
+            self._json_gonder(403, {"ok": False, "hata": "yasak origin"}, kapat=True)
+            return False
+        if (self.headers.get("Sec-Fetch-Site") or "").strip().lower() == "cross-site":
+            self._json_gonder(403, {"ok": False, "hata": "cross-site istek"}, kapat=True)
+            return False
+        return True
+
+    def _anahtar_denetimi(self) -> bool:
+        """Oturum anahtarı: X-Kovan-Anahtar başlığı | ?anahtar= | kovan_panel_anahtar çerezi."""
+        _izinli, anahtar, _max = self._sunucu_ayar()
+        verilen = self.headers.get(ANAHTAR_BASLIK)
+        if not verilen:
+            qs = parse_qs(urlparse(self.path).query)
+            verilen = (qs.get("anahtar") or [None])[0]
+        if not verilen:
+            for parca in (self.headers.get("Cookie") or "").split(";"):
+                k, _, v = parca.strip().partition("=")
+                if k.strip().lower() == ANAHTAR_CEREZ:
+                    verilen = unquote(v.strip().strip('"'))
+                    break
+        if not verilen or not anahtar or not secrets.compare_digest(str(verilen), str(anahtar)):
+            self._json_gonder(401, {"ok": False, "hata": "geçersiz veya eksik anahtar"}, kapat=True)
+            return False
+        return True
 
     def do_GET(self):
+        if not self._kaynak_denetimi():
+            return
         u = urlparse(self.path)
         if u.path in ("/", "/index.html"):
-            self._gonder(200, SAYFA_HTML.encode("utf-8"), "text/html; charset=utf-8")
-        elif u.path == "/api/durum":
-            try:
-                self._json_gonder(200, durum_topla(self.server.space))
-            except Exception as e:
-                self._json_gonder(500, {"hata": f"{type(e).__name__}: {e}"})
-        elif u.path == "/api/saglik":
-            self._json_gonder(200, {"ok": True, "panel": SURUM, "zaman": _simdi()})
-        else:
-            self._json_gonder(404, {"hata": "bulunamadi"})
+            _izinli, anahtar, _max = self._sunucu_ayar()
+            self._gonder(200, sayfa_html_uret(anahtar).encode("utf-8"), "text/html; charset=utf-8")
+            return
+        if u.path in ("/api/durum", "/api/saglik"):
+            if not self._anahtar_denetimi():
+                return
+            if u.path == "/api/durum":
+                try:
+                    self._json_gonder(200, durum_topla(self.server.space))
+                except Exception as e:
+                    self._json_gonder(500, {"hata": f"{type(e).__name__}: {e}"})
+            else:
+                self._json_gonder(200, {"ok": True, "panel": SURUM, "zaman": _simdi()})
+            return
+        self._json_gonder(404, {"hata": "bulunamadi"})
 
     def do_POST(self):
+        if not self._kaynak_denetimi():
+            return
         u = urlparse(self.path)
         if u.path != "/api/yukle":
             self._json_gonder(404, {"hata": "bulunamadi"})
             return
+        if not self._anahtar_denetimi():
+            return
+        _izinli, _anahtar, max_boyut = self._sunucu_ayar()
+        te = (self.headers.get("Transfer-Encoding") or "").strip().lower()
+        if te and te != "identity":
+            self._json_gonder(411, {"ok": False, "hata": "Transfer-Encoding desteklenmiyor; Content-Length gerekli"},
+                              kapat=True)
+            return
+        cl_list = self.headers.get_all("Content-Length") or []
+        if not cl_list:
+            self._json_gonder(411, {"ok": False, "hata": "Content-Length gerekli"}, kapat=True)
+            return
+        if len({str(x).strip() for x in cl_list}) > 1:
+            self._json_gonder(400, {"ok": False, "hata": "çelişkili Content-Length"}, kapat=True)
+            return
+        try:
+            uzunluk = int(str(cl_list[0]).strip())
+        except (TypeError, ValueError):
+            self._json_gonder(400, {"ok": False, "hata": "geçersiz Content-Length"}, kapat=True)
+            return
+        if uzunluk <= 0:
+            self._json_gonder(400, {"ok": False, "hata": "boş gövde"}, kapat=True)
+            return
+        if uzunluk > int(max_boyut):
+            # gövdeyi okumadan/Diske yazmadan reddet
+            self._json_gonder(413, {"ok": False,
+                                    "hata": f"boyut sınırı aşıldı: {uzunluk} > {int(max_boyut)} bayt"}, kapat=True)
+            return
         qs = parse_qs(u.query)
         ad = (qs.get("ad") or ["dosya.bin"])[0]
         yol = (qs.get("yol") or [""])[0]
-        try:
-            uzunluk = int(self.headers.get("Content-Length") or "0")
-        except ValueError:
-            uzunluk = 0
-        if uzunluk <= 0:
-            self._json_gonder(400, {"ok": False, "hata": "bos govde"})
-            return
 
         def parcalar():
             kalan = uzunluk
             while kalan > 0:
-                parca = self.rfile.read(min(1048576, kalan))
+                try:
+                    parca = self.rfile.read(min(1048576, kalan))
+                except OSError as e:
+                    raise YarimYukleme(f"eksik gövde: {uzunluk - kalan}/{uzunluk} bayt geldi ({type(e).__name__})")
                 if not parca:
-                    break
+                    raise YarimYukleme(f"eksik gövde: {uzunluk - kalan}/{uzunluk} bayt geldi")
                 kalan -= len(parca)
                 yield parca
 
         try:
-            sonuc = yukle_kaydet(self.server.space, ad, yol, parcalar())
+            sonuc = yukle_kaydet(self.server.space, ad, yol, parcalar(), max_boyut=max_boyut)
             self._json_gonder(200, sonuc)
+        except YarimYukleme as e:
+            self._json_gonder(400, {"ok": False, "hata": str(e)}, kapat=True)
+        except BoyutAsimi as e:
+            self._json_gonder(413, {"ok": False, "hata": str(e)}, kapat=True)
+        except ValueError as e:
+            self._json_gonder(400, {"ok": False, "hata": str(e)}, kapat=True)
         except Exception as e:
-            self._json_gonder(500, {"ok": False, "hata": f"{type(e).__name__}: {e}"})
+            self._json_gonder(500, {"ok": False, "hata": f"{type(e).__name__}: {e}"}, kapat=True)
+
+
+def anahtar_uret() -> str:
+    return secrets.token_urlsafe(24)
+
+
+def max_boyut_env() -> int:
+    """KOVAN_PANEL_MAX_BOYUT_MB (MB; ondalık kabul) → bayt; yoksa/geçersizse 200 MB."""
+    ham = os.environ.get(MAX_BOYUT_ENV, "").strip()
+    if not ham:
+        return MAX_BOYUT_VARSAYILAN
+    try:
+        mb = float(ham.replace(",", "."))
+    except ValueError:
+        return MAX_BOYUT_VARSAYILAN
+    if not (mb > 0) or mb != mb or mb == float("inf"):
+        return MAX_BOYUT_VARSAYILAN
+    return max(1, int(mb * 1048576))
 
 
 class PanelSunucu(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, adres, handler, space):
+    def __init__(self, adres, handler, space, anahtar=None, max_boyut=None, izinli_hostlar=None):
         self.space = Path(space)
+        self.anahtar = str(anahtar) if anahtar else anahtar_uret()
+        self.max_boyut = int(max_boyut) if max_boyut is not None else max_boyut_env()
+        self.izinli_hostlar = (set(x.lower() for x in izinli_hostlar) if izinli_hostlar is not None
+                               else izinli_hostlar_coz(adres[0]))
         super().__init__(adres, handler)
 
 
-def sunucu_kur(space, host: str = "127.0.0.1", port: int = 8090) -> PanelSunucu:
-    return PanelSunucu((host, int(port)), PanelHandler, space)
+def sunucu_kur(space, host: str = "127.0.0.1", port: int = 8090, anahtar=None,
+               max_boyut=None, izinli_hostlar=None) -> PanelSunucu:
+    """Panel sunucusu kurar. anahtar boşsa KOVAN_PANEL_ANAHTAR ya da rastgele üretilir;
+    max_boyut bayt (boşsa KOVAN_PANEL_MAX_BOYUT_MB / 200 MB); izinli_hostlar ek adlar."""
+    if anahtar is None:
+        anahtar = os.environ.get(ANAHTAR_ENV, "").strip() or None
+    izinli = izinli_hostlar_coz(host, izinli_hostlar)
+    return PanelSunucu((host, int(port)), PanelHandler, space, anahtar=anahtar,
+                       max_boyut=max_boyut, izinli_hostlar=izinli)
 
 
 def main(argv=None) -> int:
@@ -686,13 +930,28 @@ def main(argv=None) -> int:
     ap.add_argument("--space", default=None, help="petek kökü (boş: KOVAN_SPACE / KOVAN_SPACES_DIR)")
     ap.add_argument("--host", default="127.0.0.1", help="dinlenecek adres (varsayılan 127.0.0.1)")
     ap.add_argument("--port", type=int, default=8090, help="port (varsayılan 8090)")
+    ap.add_argument("--anahtar", default=None,
+                    help=f"oturum anahtarı (boş: {ANAHTAR_ENV} env değişkeni ya da rastgele üretilir)")
+    ap.add_argument("--max-boyut", type=float, default=None, metavar="MB",
+                    help=f"en fazla yükleme boyutu MB (varsayılan 200; {MAX_BOYUT_ENV})")
+    ap.add_argument("--izinli-host", action="append", default=None,
+                    help=f"ek izinli Host adı (tekrarlanabilir; {IZINLI_HOST_ENV} virgülle)")
     args = ap.parse_args(argv)
     space = space_bul(args.space)
     if not space.is_dir():
         print(f"HATA: space klasörü bulunamadı: {space}")
         return 2
-    srv = sunucu_kur(space, args.host, args.port)
+    max_boyut = None
+    if args.max_boyut is not None:
+        if not (args.max_boyut > 0):
+            print("HATA: --max-boyut pozitif olmalı (MB)")
+            return 2
+        max_boyut = max(1, int(args.max_boyut * 1048576))
+    srv = sunucu_kur(space, args.host, args.port, anahtar=args.anahtar, max_boyut=max_boyut,
+                     izinli_hostlar=args.izinli_host)
     print(f"KOVAN Panel: http://{args.host}:{args.port}/  ·  space: {space}", flush=True)
+    print(f"Oturum anahtarı: {srv.anahtar}  (HTML sayfasına gömülü; API istekleri {ANAHTAR_BASLIK} "
+          f"başlığı ya da ?anahtar= ister)", flush=True)
     print("Durdurmak için Ctrl+C", flush=True)
     try:
         srv.serve_forever(poll_interval=0.3)
@@ -714,6 +973,7 @@ SAYFA_HTML = r"""<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="kovan-anahtar" content="__KOVAN_ANAHTAR__">
 <title>KOVAN Panel</title>
 <style>
   :root{--bg:#f3f5f8;--kart:#ffffff;--cizgi:#e4e8ee;--yazi:#17212f;--soluk:#65758b;--mavi:#2563eb;--yesil:#16a34a;--sari:#d97706;--kirmizi:#dc2626;}
@@ -849,6 +1109,9 @@ SAYFA_HTML = r"""<!doctype html>
 
 <script>
 const $ = (id) => document.getElementById(id);
+// Oturum anahtarı (CSRF): sunucu HTML'e gömer; tüm /api/* istekleri X-Kovan-Anahtar başlığıyla gider.
+const ANAHTAR = __KOVAN_ANAHTAR_JSON__;
+function apiBaslik(ek){ const h = Object.assign({}, ek || {}); h['X-Kovan-Anahtar'] = ANAHTAR; return h; }
 function bicim(n){ return (n===null || n===undefined) ? '—' : Number(n).toLocaleString('tr-TR'); }
 function mbYaz(n){ return (Math.round(Number(n||0)*10)/10).toLocaleString('tr-TR') + ' MB'; }
 function bar(id, yuzde, renk){ const e=$(id); if(!e) return; const y=Math.max(0,Math.min(100, Number(yuzde)||0)); e.style.width=y+'%'; if(renk) e.style.background=renk; }
@@ -945,7 +1208,7 @@ $('eserAra').oninput = eserleriCiz;
 async function tekYukle(file){
   const yol = file.webkitRelativePath || '';
   const url = '/api/yukle?ad=' + encodeURIComponent(file.name) + '&yol=' + encodeURIComponent(yol);
-  const r = await fetch(url, {method:'POST', body: file});
+  const r = await fetch(url, {method:'POST', body: file, headers: apiBaslik()});
   let j = null; try { j = await r.json(); } catch(e) { j = {hata: 'yanıt okunamadı'}; }
   if (!r.ok) throw new Error(j.hata || ('HTTP ' + r.status));
   return j;
@@ -975,7 +1238,7 @@ $('btnMetin').onclick = async () => {
 
 async function yenile(){
   try {
-    const r = await fetch('/api/durum', {cache:'no-store'});
+    const r = await fetch('/api/durum', {cache:'no-store', headers: apiBaslik()});
     const d = await r.json();
     if (!r.ok) throw new Error(d.hata || 'hata');
     ciz(d);
