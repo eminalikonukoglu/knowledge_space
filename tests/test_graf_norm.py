@@ -292,6 +292,37 @@ class TestH16KarantinaVeOntoloji(GrafTestBase):
         self.assertEqual(rapor["state_den_dusen"], 0)
         self.assertEqual(rapor["yeniden_cikarilacak_hash"], 1)
         self.assertEqual(len(oku(self.logs / "graph_bozuk.jsonl")), 1)
+        self.assertFalse((self.logs / "graph_karantina_hashler.json").exists())
+
+    def test_karantina_hash_tekrar_dusurulmez_ve_zorla(self):
+        ents_ham = '{"h": "cccc00000001", "file": "kitap-b", "name": "Bozuk", "type": "OLGU_KOSUL",\n'
+        self.yaz(ents_ham=ents_ham, edges_ham="")
+        (self.logs / "extract_state.json").write_text(json.dumps({"cccc00000001": "ok"}), encoding="utf-8")
+        rapor1, _ = self.calistir()
+        self.assertEqual(rapor1["state_den_dusen"], 1)
+        self.assertEqual(rapor1["yeniden_cikarim_istenen"], 1)
+        self.assertEqual(json.loads((self.logs / "extract_state.json").read_text(encoding="utf-8")), {})
+        isaret = json.loads((self.logs / "graph_karantina_hashler.json").read_text(encoding="utf-8"))
+        self.assertEqual(isaret["hashler"], ["cccc00000001"])
+        # chunk yeniden çıkarıldı (state'e geri geldi) → sonraki graf_norm onu TEKRAR düşürmez
+        (self.logs / "extract_state.json").write_text(json.dumps({"cccc00000001": "ok"}), encoding="utf-8")
+        rapor2, _ = self.calistir()
+        self.assertEqual(rapor2["yeniden_cikarilacak_hash"], 1)
+        self.assertEqual(rapor2["yeniden_cikarim_istenen"], 0)
+        self.assertEqual(rapor2["state_den_dusen"], 0)
+        self.assertEqual(json.loads((self.logs / "extract_state.json").read_text(encoding="utf-8")),
+                         {"cccc00000001": "ok"})
+        # zorla → işarete bakmadan yeniden düşürür
+        rapor3, _ = self.calistir(zorla=True)
+        self.assertEqual(rapor3["state_den_dusen"], 1)
+        self.assertEqual(json.loads((self.logs / "extract_state.json").read_text(encoding="utf-8")), {})
+        # CLI --yeniden-cikar-zorla bayrağı kabul edilir
+        (self.logs / "extract_state.json").write_text(json.dumps({"cccc00000001": "ok"}), encoding="utf-8")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = GN.main(["--petek", str(self.space), "--yeniden-cikar-zorla"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads((self.logs / "extract_state.json").read_text(encoding="utf-8")), {})
 
     def test_ontoloji_disi_iliski_ayrilir_kanonikler_eslenir(self):
         edges = [

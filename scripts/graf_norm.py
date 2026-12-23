@@ -56,6 +56,7 @@ except Exception:  # pragma: no cover - PyYAML yoksa varsayılan ilişki tipleri
 BOZUK_DOSYA = "graph_bozuk.jsonl"
 ONTOLOJI_DISI_DOSYA = "graph_edges_ontoloji_disi.jsonl"
 RAPOR_DOSYA = "graph_norm_raporu.json"
+KARANTINA_HASH_DOSYA = "graph_karantina_hashler.json"   # yeniden çıkarımı bir kez istenmiş hash'ler
 TEMIZ_VARLIK_DOSYA = "graph_entities_clean.jsonl"
 TEMIZ_ILISKI_DOSYA = "graph_edges_clean.jsonl"
 ES_ANLAM_DOSYA = Path(__file__).resolve().with_name("es_anlam.json")
@@ -253,6 +254,30 @@ def ontology_oku(space_root):
     return set(VARSAYILAN_VARLIKLAR), set(VARSAYILAN_ILISKILER)
 
 
+def _karantina_hash_oku(logs_dir):
+    """graph_karantina_hashler.json → daha önce yeniden çıkarımı istenmiş hash kümesi."""
+    p = Path(logs_dir) / KARANTINA_HASH_DOSYA
+    if not p.is_file():
+        return set()
+    try:
+        veri = json.loads(p.read_text(encoding="utf-8"))
+    except Exception as e:
+        print(f"UYARI: {KARANTINA_HASH_DOSYA} okunamadi ({type(e).__name__}: {e}) -> bos sayildi", flush=True)
+        return set()
+    ham = veri.get("hashler") if isinstance(veri, dict) else veri
+    if not isinstance(ham, list):
+        return set()
+    return {str(h) for h in ham if str(h).strip()}
+
+
+def _karantina_hash_yaz(logs_dir, hashler):
+    """İşlenen karantina hash'lerini determinist sırada atomik yazar."""
+    _atomik_yaz_metin(Path(logs_dir) / KARANTINA_HASH_DOSYA,
+                      json.dumps({"aciklama": "Bu hash'ler icin yeniden cikarim bir kez istendi (graf_norm H16); "
+                                              "tekrar dusurulmez. Zorlamak icin: graf_norm.py --yeniden-cikar-zorla",
+                                  "hashler": sorted(hashler)}, ensure_ascii=False, indent=1) + "\n")
+
+
 def kimlik_haric_sluglar(space_root):
     """<petek>/kimlikler.json → kullanim 'kisisel' veya 'belirsiz' olan eser slug'ları (H18).
 
@@ -394,8 +419,15 @@ def state_hashleri_dus(logs_dir, hashes):
 # --------------------------------------------------------------------------- #
 # Normalizasyon (saf işlev: dosya yolları dışarıdan verilir)
 # --------------------------------------------------------------------------- #
-def normalize(logs_dir, space_root=None, yeniden_cikar=True, es_anlam_yolu=None):
-    """Ham grafı temizler ve rapor sözlüğünü döndürür (testler doğrudan çağırır)."""
+def normalize(logs_dir, space_root=None, yeniden_cikar=True, es_anlam_yolu=None, zorla=False):
+    """Ham grafı temizler ve rapor sözlüğünü döndürür (testler doğrudan çağırır).
+
+    H16 yeniden çıkarım işareti: bozuk satırlardan çıkarılan hash'ler bir kez
+    extract_state.json'dan düşürülür ve `graph_karantina_hashler.json` dosyasına yazılır;
+    sonraki koşularda aynı satırlar için tekrar düşürülmez (yeniden çıkarılan chunk'lar
+    state'e geri döndüğünde sonsuz yeniden çıkarım döngüsü olmaz). `zorla=True` işareti
+    yok sayar; `yeniden_cikar=False` state'e ve işarete hiç dokunmaz.
+    """
     logs = Path(logs_dir)
     space = Path(space_root) if space_root is not None else logs.parent.parent
     es_tablo = es_anlam_yukle(es_anlam_yolu)
@@ -409,8 +441,15 @@ def normalize(logs_dir, space_root=None, yeniden_cikar=True, es_anlam_yolu=None)
 
     yeniden_hashler = sorted({b["h"] for b in bozuk if b.get("h")})
     dusen_sayi, _dusen = (0, [])
+    istek_hashler = []
     if yeniden_cikar and yeniden_hashler:
-        dusen_sayi, _dusen = state_hashleri_dus(logs, yeniden_hashler)
+        isaretli = _karantina_hash_oku(logs)
+        istek_hashler = [h for h in yeniden_hashler if zorla or h not in isaretli]
+        if istek_hashler:
+            dusen_sayi, _dusen = state_hashleri_dus(logs, istek_hashler)
+        yeni_isaret = isaretli | set(yeniden_hashler)
+        if yeni_isaret != isaretli:
+            _karantina_hash_yaz(logs, yeni_isaret)
 
     # --- varlıklar: tekrarlı kayıtları kaynaklarıyla birleştir (H7)
     ents, seen = [], {}
@@ -528,6 +567,7 @@ def normalize(logs_dir, space_root=None, yeniden_cikar=True, es_anlam_yolu=None)
         "es_anlam_birlesen": es_birlesen,
         "bozuk_satir": {"varlik": len(ebad), "iliski": len(rbad), "toplam": len(bozuk), "dosya": BOZUK_DOSYA},
         "yeniden_cikarilacak_hash": len(yeniden_hashler),
+        "yeniden_cikarim_istenen": len(istek_hashler),
         "state_den_dusen": dusen_sayi,
         "ontoloji_disi_iliski": len(ont_disi),
         "ontoloji_disi_tipler": dict(ont_tipler.most_common(20)),
@@ -544,6 +584,7 @@ def normalize(logs_dir, space_root=None, yeniden_cikar=True, es_anlam_yolu=None)
     if bozuk:
         print(f"UYARI: bozuk satir -> karantina {BOZUK_DOSYA}: varlik {len(ebad)}, iliski {len(rbad)}"
               + (f" | yeniden cikarilacak chunk: {len(yeniden_hashler)}" if yeniden_hashler else "")
+              + (f" | yeni istek: {len(istek_hashler)}" if yeniden_cikar and yeniden_hashler else "")
               + (f" | state'ten dusen: {dusen_sayi}" if dusen_sayi else ""), flush=True)
     if ont_disi:
         print(f"ontoloji disi iliski: {len(ont_disi)} -> {ONTOLOJI_DISI_DOSYA}", flush=True)
@@ -567,13 +608,15 @@ def main(argv=None):
     ap.add_argument("--petek", default="", help="petek adı (boş: KOVAN_SPACE / varsayılan petek)")
     ap.add_argument("--yeniden-cikar-yok", action="store_true",
                     help="bozuk satırların chunk hash'lerini extract_state.json'dan DÜŞÜRME (varsayılan: düşür)")
+    ap.add_argument("--yeniden-cikar-zorla", action="store_true",
+                    help="daha önce yeniden çıkarımı istenmiş (graph_karantina_hashler.json) hash'leri de yeniden düşür")
     args = ap.parse_args(argv)
     kok = kp.space_root(args.petek or None)
     logs = Path(kok) / "outputs" / "logs"
     if not (logs / "graph_entities.jsonl").is_file() and not (logs / "graph_edges.jsonl").is_file():
         print(f"HATA: ham graf dosyalari yok: {logs}", flush=True)
         return 1
-    normalize(logs, kok, yeniden_cikar=not args.yeniden_cikar_yok)
+    normalize(logs, kok, yeniden_cikar=not args.yeniden_cikar_yok, zorla=args.yeniden_cikar_zorla)
     return 0
 
 
