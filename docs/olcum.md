@@ -184,8 +184,9 @@ Dalga 3 sonrasında kullanıcıya açık iş olarak kalır.
 - Sayfa kanıtı: tüm cevaplanabilir kayıtlarda `kaynak_yer` sayfa işareti cleaned md'de mevcut
   (Dalga 1 doğrulaması: eksik sayfa 0); setler arasında soru/eser+sayfa örtüşmesi 0.
 - `scripts/sinav_eval.py` + `scripts/hakem_puanla.py` + `esik_kalibrasyon.py` güncellemesi;
-  `tests/test_sinav.py`: **24 test OK** (sahte LLM/hakem; doğru kaynak, ret, uydurma→sadakatsiz,
-  `HATA-LLM`, ham cevap+kaynak saklama). `tests/test_esik_kalibrasyon.py` (mevcut 21 test) bozulmadı.
+  `tests/test_sinav.py`: **25 test OK** (sahte LLM/hakem; doğru kaynak, ret, uydurma→sadakatsiz,
+  `HATA-LLM`, ham cevap+kaynak saklama, sözlük/hits kaynak biçimleri). `tests/test_esik_kalibrasyon.py`
+  (mevcut 21 test) bozulmadı; `tests/test_portability.py` (15 test) OK.
 
 ## 8. Açık işler
 

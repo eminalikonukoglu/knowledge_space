@@ -146,16 +146,43 @@ def kaynak_metinleri_r(r: dict, sinir: int = 4000) -> list:
     return []
 
 
+def kaynak_satiri(x) -> str:
+    """Kaynak öğesini tek satıra çevirir: metin olduğu gibi; sözlük ('book','p0','p1','rr') → 'book s.p0-p1 (rr=..)'."""
+    if isinstance(x, dict):
+        book = str(x.get("book") or x.get("kaynak") or x.get("slug") or "")
+        p0, p1 = x.get("p0"), x.get("p1")
+        s = f"{book} s.{p0}-{p1}" if p0 not in (None, "", 0) else book
+        rr = x.get("rr", x.get("score"))
+        if rr is not None:
+            try:
+                s += f" (rr={float(rr):.2f})"
+            except (TypeError, ValueError):
+                pass
+        return s
+    if isinstance(x, (list, tuple)) and len(x) == 2:
+        return f"{kaynak_satiri(x[0])} (rr={x[1]})" if not isinstance(x[1], dict) else kaynak_satiri(x[1])
+    return str(x)
+
+
 def cevabi_normalle(r) -> dict:
     r = dict(r or {})
+    ham_kaynak = r.get("sources")
+    if ham_kaynak is None:
+        ham_kaynak = r.get("kaynaklar")
+    sources = [kaynak_satiri(x) for x in (ham_kaynak or [])]
+    km = kaynak_metinleri_r(r)
+    if not sources and isinstance(r.get("hits"), list):
+        sources = [f"{k['kaynak']} (rr={h[1]:.2f})" if isinstance(h, (list, tuple)) and len(h) == 2
+                   and isinstance(h[1], (int, float)) else k["kaynak"]
+                   for h, k in zip(r["hits"], km)]
     return {
         "text": str(r.get("text") or ""),
         "motor": str(r.get("motor") or ""),
         "etiket": str(r.get("etiket") or ""),
         "best_rr": r.get("best_rr"),
         "ret_s": r.get("ret_s"), "gen_s": r.get("gen_s"), "wall_s": r.get("wall_s"),
-        "sources": [str(x) for x in (r.get("sources") or [])],
-        "kaynak_metinleri": kaynak_metinleri_r(r),
+        "sources": sources,
+        "kaynak_metinleri": km,
         "error": r.get("error") or r.get("hata"),
     }
 

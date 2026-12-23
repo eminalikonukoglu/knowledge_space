@@ -183,6 +183,26 @@ class SinavEvalTestleri(unittest.TestCase):
         self.assertFalse(se.kaynak_eslesme("kitap-a", "baskakitap-a s.1"))
         self.assertFalse(se.kaynak_eslesme("", "kitap-a s.1"))
 
+    def test_kaynak_satiri_sozluk_ve_hits_destegi(self):
+        # Ajan 3 sonrası olası biçimler: sözlük kaynak listesi ya da ham hits
+        self.assertEqual(se.kaynak_satiri({"book": "kitap-a", "p0": 2, "p1": 4, "rr": 0.8}),
+                         "kitap-a s.2-4 (rr=0.80)")
+        self.assertEqual(se.kaynak_satiri({"book": "kitap-a"}), "kitap-a")
+        self.assertEqual(se.kaynak_satiri("kitap-a s.1 (rr=0.5)"), "kitap-a s.1 (rr=0.5)")
+        c = se.cevabi_normalle({"text": "x", "motor": "KOVAN-native",
+                                "sources": [{"book": "kitap-b", "p0": 1, "p1": 2, "rr": 0.7}]})
+        self.assertEqual(c["sources"], ["kitap-b s.1-2 (rr=0.70)"])
+        self.assertTrue(se.kaynak_eslesme("kitap-b", c["sources"][0]))
+        # sources yok, hits var → kaynaklar hits'ten türetilir
+        c2 = se.cevabi_normalle({"text": "y", "hits": [[{"book": "kitap-a", "p0": 3, "p1": 4, "text": "m"}, 0.9]]})
+        self.assertEqual(len(c2["sources"]), 1)
+        self.assertIn("kitap-a", c2["sources"][0])
+        self.assertEqual(c2["kaynak_metinleri"][0]["metin"], "m")
+        # boş/eksik alanlar sorun çıkarmaz
+        c3 = se.cevabi_normalle({})
+        self.assertEqual(c3["text"], "")
+        self.assertEqual(c3["sources"], [])
+
     def test_ret_ve_hata_tespiti(self):
         self.assertTrue(se.ret_mi({"motor": "RED", "etiket": "[MOTOR: RED — kaynak yetersiz]", "text": "x"}))
         self.assertTrue(se.ret_mi({"motor": "KOVAN-native", "etiket": "[MOTOR: KOVAN-native]",
