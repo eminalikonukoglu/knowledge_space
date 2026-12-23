@@ -25,8 +25,14 @@ Petek koku: --petek adı -> <KOVAN_SPACES_DIR>/<ad>; verilmezse kovan_paths.spac
 LLM grafı türleri: varsayılan GRAF_KINDS binary hariç tüm içerik türleridir (book/docx/xlsx/pptx/
 csv/html/epub/ipynb/text/image/py/repo; 8. tur). Maliyet/geri dönüş için `KOVAN_GRAF_KINDS` env
 virgülle kind listesi alır (ör. `KOVAN_GRAF_KINDS=book` eski davranış; `book,py` yalnız ikisi).
+
+H18 kimlik filtresi: <petek>/kimlikler.json varsa `kullanim` alanı "kisisel" veya "belirsiz"
+olan eserler graf çıkarımına ALINMAZ (load_chunks atlar; main atlanan eser sayısını loglar;
+state budama da bu eserleri geçersiz sayar → eski state hash'leri temizlenir). Kimlikler.json
+yoksa eski davranış: kısıt yok. `--kitap <slug> --temizle` tür/kimlik filtresiz çalışır.
 """
 import argparse, concurrent.futures as cf, hashlib, json, os, re, shutil, sys, tempfile, threading, time
+import unicodedata
 from pathlib import Path
 
 import yaml
@@ -35,6 +41,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kovan_paths as kp
 
 PETEK_ROOT = kp.space_root()
+KAYNAK_DISI_KULLANIMLAR = ("kisisel", "belirsiz")   # H18: yalnız yerel vektör + kelime indeksine girer
 
 SYSTEM = ("Sen bir bilgi grafiği kurucusun. Verilen metin parçalarından varlık ve "
           "ilişki çıkarımı yapacaksın. SADECE geçerli JSON döndür, başka hiçbir metin yazma.")
@@ -91,8 +98,52 @@ def _chunk_kind(md_path: Path) -> str:
     return kind.strip().lower()
 
 
+def _fold_kimlik(s):
+    """kimlikler.json kullanim değeri karşılaştırması için Türkçe-duyarlı fold (kişisel → kisisel)."""
+    s = (s or "").casefold()
+    tbl = {"ı": "i", "\u0307": None}
+    for ch in s:
+        if ord(ch) >= 0xC0:
+            base = "".join(c for c in unicodedata.normalize("NFD", ch) if not unicodedata.combining(c))
+            if base != ch and base.isascii() and base.isalpha():
+                tbl[ch] = base
+    return s.translate(str.maketrans(tbl))
+
+
+def kimlik_haric_sluglar(space=None):
+    """<petek>/kimlikler.json → graf dışı (kisisel/belirsiz) eser slug kümesi (H18).
+
+    Dosya yoksa eski davranış: boş küme. Bozuk dosyada uyarı basılır ve kısıt uygulanmaz.
+    Sözleşme: {"eserler": {"<slug>": {"kullanim": "mevcut"|"acik"|"kisisel"|"belirsiz", ...}}}.
+    """
+    kok = Path(space) if space is not None else Path(PETEK_ROOT)
+    p = kok / "kimlikler.json"
+    if not p.is_file():
+        return set()
+    try:
+        veri = json.loads(p.read_text(encoding="utf-8"))
+    except Exception as e:
+        print(f"UYARI: kimlikler.json okunamadi ({type(e).__name__}: {e}) -> kimlik filtresi yok", flush=True)
+        return set()
+    eserler = veri.get("eserler") if isinstance(veri, dict) else None
+    ciftler = []
+    if isinstance(eserler, dict):
+        ciftler = [(str(slug), rec) for slug, rec in eserler.items()]
+    elif isinstance(eserler, list):
+        ciftler = [(str(rec.get("slug") or ""), rec) for rec in eserler if isinstance(rec, dict)]
+    haric = set()
+    for slug, rec in ciftler:
+        if not isinstance(rec, dict):
+            continue
+        if _fold_kimlik(str(rec.get("kullanim") or "").strip()) in KAYNAK_DISI_KULLANIMLAR:
+            ad = str(rec.get("slug") or slug).strip()
+            if ad:
+                haric.add(ad)
+    return haric
+
+
 def _load_chunks_raw(book=None):
-    """Tür filtresi olmadan tüm cleaned md chunk'ları (kitap temizliği için)."""
+    """Tür ve kimlik filtresi olmadan tüm cleaned md chunk'ları (kitap temizliği için)."""
     out = []
     for f in sorted((PETEK_ROOT / "cleaned").rglob("*.md")):
         if book and f.parent.name != book:
@@ -108,11 +159,15 @@ def load_chunks(book=None):
     `KOVAN_GRAF_KINDS` env ile tür listesi değiştirilebilir (ör. `book` = eski davranış).
     `binary` varsayılan olarak graf dışıdır (katalog sayfası içerik taşımaz). State budama da
     aynı kümeyi geçerli sayar; `--kitap <slug> --temizle` tür filtresi olmadan (`_load_chunks_raw`) çalışır.
+    H18: kimlikler.json'da `kullanim` "kisisel"/"belirsiz" olan eserler atlanır (dosya yoksa kısıt yok).
     """
     izinli = aktif_graf_kinds()
+    haric = kimlik_haric_sluglar()
     out = []
     for f in sorted((PETEK_ROOT / "cleaned").rglob("*.md")):
         if book and f.parent.name != book:
+            continue
+        if f.parent.name in haric:
             continue
         if _chunk_kind(f) not in izinli:
             continue
@@ -374,6 +429,16 @@ def main(argv=None, llm=None):
             print(f"HATA: {e}", file=sys.stderr, flush=True)
             return 1
         return 0
+
+    # H18: kimlikler.json'daki kisisel/belirsiz eserler graf cikarimina alinmaz (atlanan sayisi loglanir).
+    haric = kimlik_haric_sluglar()
+    if haric:
+        cleaned_klasor = PETEK_ROOT / "cleaned"
+        mevcut_sluglar = ({f.parent.name for f in cleaned_klasor.rglob("*.md")}
+                          if cleaned_klasor.is_dir() else set())
+        atlanan = sorted(haric & mevcut_sluglar)
+        print(f"kimlik: {len(atlanan)} eser paylasim disi (kisisel/belirsiz) -> graf cikarimi atlandi"
+              + (f": {', '.join(atlanan)}" if atlanan else ""), flush=True)
 
     if llm is None:
         from kovan_llm import KovanLLM
