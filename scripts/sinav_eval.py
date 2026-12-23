@@ -591,18 +591,49 @@ def _kaynak_metinleri_sec(hits, sources) -> list:
     return kaynak_metinleri_r({"hits": tek})
 
 
+def _kart_girdileri(kartlar, sinir: int = 2500) -> list:
+    """Yakalanan graf bilgi kartlarını (cd, skor) / cd listesinden hakem kaynağına çevirir (ada göre tekil)."""
+    out, gor = [], set()
+    for item in kartlar or []:
+        cd = item
+        if isinstance(item, (list, tuple)) and len(item) == 2 and isinstance(item[0], dict):
+            cd = item[0]
+        elif isinstance(item, (list, tuple)) and item and isinstance(item[0], dict):
+            cd = item[0]
+        if not isinstance(cd, dict):
+            continue
+        ad = str(cd.get("name") or "").strip()
+        if not ad or ad.lower() in gor:
+            continue
+        gor.add(ad.lower())
+        out.append({"kaynak": f"G-kart: {ad} ({cd.get('type') or ''})",
+                    "metin": str(cd.get("text") or "")[:sinir]})
+    return out
+
+
 def _gercek_ask(soru):
-    """hybrid_ask.ask_hibrit'i çağırır; cevaba giren hits (kovan_cevap çağrısı) ve ilk tur
-    hits'leri (retrieve_kovan) sarmalanarak kaynak METİNLERİ yakalanır (hakem için)."""
+    """hybrid_ask.ask_hibrit'i çağırır; cevaba giren hits (kovan_cevap çağrısı), ilk tur
+    hits'leri (retrieve_kovan) ve graf bilgi kartları (ask_kovan.retrieve_cards + ek_kartlar)
+    sarmalanarak kaynak METİNLERİ yakalanır (hakem için: K chunk'ları + G-kartları)."""
     import hybrid_ask as ha
-    cevap_hits, ilk_hits = [], []
+    cevap_hits, ilk_hits, kartlar = [], [], []
     orij_cevap = getattr(ha, "kovan_cevap", None)
     orij_ret = getattr(ha, "retrieve_kovan", None)
+    ak = None
+    orij_rc = None
+    try:
+        import ask_kovan as ak
+        orij_rc = getattr(ak, "retrieve_cards", None)
+    except Exception:
+        ak = None
     if callable(orij_cevap):
         def _sarmal_cevap(*a, **k):
             try:
                 h = a[1] if len(a) > 1 else k.get("hits")
                 cevap_hits.extend(list(h or []))
+                ek = a[3] if len(a) > 3 else k.get("ek_kartlar")
+                if ek:
+                    kartlar.extend(list(ek))
             except Exception:
                 pass
             return orij_cevap(*a, **k)
@@ -616,6 +647,15 @@ def _gercek_ask(soru):
                 pass
             return hits, sn
         ha.retrieve_kovan = _sarmal_ret
+    if ak is not None and callable(orij_rc):
+        def _sarmal_rc(*a, **k):
+            r_ = orij_rc(*a, **k)
+            try:
+                kartlar.extend(list(r_ or []))
+            except Exception:
+                pass
+            return r_
+        ak.retrieve_cards = _sarmal_rc
     try:
         r = ha.ask_hibrit(soru)
     finally:
@@ -623,6 +663,8 @@ def _gercek_ask(soru):
             ha.kovan_cevap = orij_cevap
         if callable(orij_ret):
             ha.retrieve_kovan = orij_ret
+        if ak is not None and callable(orij_rc):
+            ak.retrieve_cards = orij_rc
     r = dict(r or {})
     if not r.get("kaynak_metinleri"):
         if r.get("hits"):
@@ -631,6 +673,11 @@ def _gercek_ask(soru):
             r["kaynak_metinleri"] = _kaynak_metinleri_sec(cevap_hits, r.get("sources"))
         elif ilk_hits:
             r["kaynak_metinleri"] = _kaynak_metinleri_sec(ilk_hits, r.get("sources"))
+    kg = _kart_girdileri(kartlar)
+    if kg:
+        mevcut = [k for k in (r.get("kaynak_metinleri") or [])
+                  if not str(k.get("kaynak", "")).startswith("G-kart:")]
+        r["kaynak_metinleri"] = mevcut + kg
     return r
 
 

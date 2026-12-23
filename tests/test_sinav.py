@@ -183,6 +183,21 @@ class SinavEvalTestleri(unittest.TestCase):
         self.assertFalse(se.kaynak_eslesme("kitap-a", "baskakitap-a s.1"))
         self.assertFalse(se.kaynak_eslesme("", "kitap-a s.1"))
 
+    def test_kart_girdileri_g_kart_etiketi_ve_tekil(self):
+        kartlar = [({"name": "Phugoid", "type": "OLGU", "text": "kart metni"}, 0.55),
+                   ({"name": "Phugoid", "type": "OLGU", "text": "kart metni"}, 0.40),
+                   {"name": "Uçak", "type": "UCUS_ARACI", "text": "ikinci kart"}]
+        g = se._kart_girdileri(kartlar)
+        self.assertEqual(len(g), 2)
+        self.assertEqual(g[0]["kaynak"], "G-kart: Phugoid (OLGU)")
+        self.assertEqual(g[0]["metin"], "kart metni")
+        self.assertEqual(g[1]["kaynak"], "G-kart: Uçak (UCUS_ARACI)")
+        self.assertEqual(se._kart_girdileri([]), [])
+        # hakem istemi G-kartlarını bağlamın parçası sayar
+        self.assertIn("G-kart", hp.SISTEM_ISTEMI)
+        blok = hp.kaynaklari_hazirla(g)
+        self.assertIn("G-kart: Phugoid", blok)
+
     def test_kaynak_satiri_sozluk_ve_hits_destegi(self):
         # Ajan 3 sonrası olası biçimler: sözlük kaynak listesi ya da ham hits
         self.assertEqual(se.kaynak_satiri({"book": "kitap-a", "p0": 2, "p1": 4, "rr": 0.8}),
