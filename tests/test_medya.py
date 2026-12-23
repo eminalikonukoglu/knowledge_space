@@ -762,7 +762,9 @@ class GercekSmokeTestleri(unittest.TestCase):
         self.assertGreaterEqual(r["segment_sayisi"], 0)
         self.assertAlmostEqual(r["sure_sn"], 1.2, delta=0.3)
         self.assertIsInstance(r["vad"], bool)
+        # H14: gecen_sn gercek olcumdur; esitlik degil yalniz tip + negatif olmama araligi
         self.assertIsInstance(r["gecen_sn"], float)
+        self.assertGreaterEqual(r["gecen_sn"], 0.0)
 
 
 if __name__ == "__main__":
