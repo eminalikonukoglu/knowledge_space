@@ -1,5 +1,7 @@
 # KOVAN 2.0 — "Her Şey Tüm Her Şeyiyle İşleniyor mu?" İçerik Bütünlüğü Analizi (2026-12-23)
 
+> **8. tur güncellemesi (2026-12-23):** Bu rapordaki açıkların çoğu aynı gün düzeltildi; bağımsız doğrulama: docs/duzeltme_dogrulama_8_2026-12-23.md.
+
 **Soru (kullanıcı):** *"peki her şey gerçekten tüm her şeyi ile işlenebiliyor mu? analiz et"*
 **Taban:** HEAD `54c1b1c` (7. tur sonu) · **Yöntem:** 2 bağımsız denetçi ajan, temp space'lerde gerçek dosya üretip dönüştürme + indeks + katman deneyleri (gerçek space'e yazılmadı, kod değiştirilmedi). Ham raporlar: `k8_analiz_A.md`, `k8_analiz_B.md` (deney artefaktları `Temp\ivmex\k8_A`, `k8_B`).
 

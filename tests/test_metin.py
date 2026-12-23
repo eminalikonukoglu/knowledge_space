@@ -330,15 +330,18 @@ PNG_BAYT = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x0
 
 class KodlamaIntakeMetaTestleri(MetinTestBase):
     def test_desteklenen_ofis_uzantilari(self):
-        for ext in (".txt", ".md", ".docx", ".xlsx", ".xlsm", ".xls", ".ods", ".pptx", ".csv",
-                    ".tsv", ".html", ".htm", ".epub", ".ipynb"):
+        for ext in (".txt", ".md", ".docx", ".doc", ".xlsx", ".xlsm", ".xls", ".ods", ".pptx",
+                    ".ppt", ".csv", ".tsv", ".html", ".htm", ".epub", ".ipynb"):
             self.assertIn(ext, self.mod.DESTEKLENEN)
+        # .doc bu modulde ele alinir (COM'lu docx hatti / ikili katalog); .ppt ofis hattinda.
+        self.assertNotIn(".doc", self.mod.OFIS_UZANTILARI)
+        self.assertIn(".ppt", self.mod.OFIS_UZANTILARI)
         self.assertEqual(tuple(self.mod.ofis_donustur.DESTEKLENEN),
-                         (".xlsx", ".xlsm", ".xls", ".ods", ".pptx", ".csv", ".tsv", ".html",
-                          ".htm", ".epub", ".ipynb"))
+                         (".xlsx", ".xlsm", ".xls", ".ods", ".pptx", ".ppt", ".csv", ".tsv",
+                          ".html", ".htm", ".epub", ".ipynb"))
         self.assertEqual(tuple(self.mod.OFIS_UZANTILARI),
-                         (".xlsx", ".xlsm", ".xls", ".ods", ".pptx", ".csv", ".tsv", ".html",
-                          ".htm", ".epub", ".ipynb"))
+                         (".xlsx", ".xlsm", ".xls", ".ods", ".pptx", ".ppt", ".csv", ".tsv",
+                          ".html", ".htm", ".epub", ".ipynb"))
         for ext in (".json", ".jsonl", ".yaml", ".toml", ".ini", ".log", ".xml", ".sql", ".js",
                     ".ts", ".c", ".h", ".cpp", ".java", ".go", ".rs", ".sh", ".ps1", ".bat",
                     ".tex", ".rst", ".graphql", ".proto", ".svg", ".rtf", ".mdx", ".diff"):
@@ -443,11 +446,15 @@ class KodlamaIntakeMetaTestleri(MetinTestBase):
         n = self.mod.isle(self.space, sessiz=True)
         self.assertEqual(n, {"islenen": 3, "atlanan": 0, "hatali": 0})
         m_txt = json.loads((self.cleaned / "not" / "_meta.json").read_text(encoding="utf-8"))
-        self.assertEqual(m_txt, {"kind": "book", "redacted": 0, "ext": ".txt"})
+        self.assertEqual(m_txt, {"kind": "book", "redacted": 0, "ext": ".txt", "sayfa": 1})
         m_md = json.loads((self.cleaned / "belge" / "_meta.json").read_text(encoding="utf-8"))
-        self.assertEqual((m_md["kind"], m_md["redacted"], m_md["ext"]), ("book", 0, ".md"))
+        self.assertEqual((m_md["kind"], m_md["redacted"], m_md["ext"], m_md["sayfa"]),
+                         ("book", 0, ".md", 1))
         m_docx = json.loads((self.cleaned / "rapor" / "_meta.json").read_text(encoding="utf-8"))
-        self.assertEqual((m_docx["kind"], m_docx["redacted"], m_docx["ext"]), ("docx", 0, ".docx"))
+        self.assertEqual((m_docx["kind"], m_docx["redacted"], m_docx["ext"], m_docx["sayfa"]),
+                         ("docx", 0, ".docx", 1))
+        self.assertEqual(m_docx["gorseller"], 0)
+        self.assertIn(m_docx["engine"], ("mammoth+python-docx", "python-docx+xml", "stdlib"))
 
     def test_redaksiyon_hooku_metin_ve_docx(self):
         import types
@@ -488,6 +495,8 @@ class KodlamaIntakeMetaTestleri(MetinTestBase):
         make_docx(self.raw / "belge.docx", paragraphs=[("Giriş", "Heading1"), ("Gövde", None)])
         (self.raw / "tablo.xlsx").write_bytes(b"PK\x03\x04 sahte")
         env = {k: v for k, v in os.environ.items() if k.upper() != "PYTHONPATH"}
+        # Türkçe çıktı konsol kodlamasından (cp1252/cp857) bağımsız UTF-8 yazılsın
+        env["PYTHONIOENCODING"] = "utf-8"
         proc = subprocess.run([sys.executable, str(fake / "metin_donustur.py"), str(self.space)],
                               capture_output=True, text=True, encoding="utf-8", cwd=str(fake), env=env)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -497,7 +506,8 @@ class KodlamaIntakeMetaTestleri(MetinTestBase):
         self.assertIn("# Giriş", (self.cleaned / "belge" / "belge.md").read_text(encoding="utf-8"))
         self.assertFalse((self.cleaned / "tablo" / "tablo.md").exists())
         self.assertEqual(json.loads((self.cleaned / "belge" / "_meta.json").read_text(encoding="utf-8")),
-                         {"kind": "docx", "redacted": 0, "ext": ".docx"})
+                         {"kind": "docx", "redacted": 0, "ext": ".docx", "engine": "stdlib",
+                          "gorseller": 0, "sayfa": 1})
         kod = ("import sys; sys.path.insert(0, r'%s'); import metin_donustur as m; "
                "print(m.ofis_donustur); print(m.intake_dogrula(__import__('pathlib').Path(r'%s')))"
                % (fake, self.raw / "tablo.xlsx"))
@@ -548,6 +558,154 @@ class KodlamaIntakeMetaTestleri(MetinTestBase):
 
 
 # --------------------------------------------------------------------------- #
+# 9. tur (C4): eski Office .doc/.ppt — COM yok/hatali geri donus (ikili katalog) testleri
+# --------------------------------------------------------------------------- #
+class EskiOfficeFallbackTestleri(MetinTestBase):
+    """COM cagrilmaz: ms-office-com kapali ya da mock'la hata veren yollar dogrulanir."""
+
+    OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 64
+
+    def _oku(self, slug):
+        return (self.cleaned / slug / f"{slug}.md").read_text(encoding="utf-8")
+
+    def _meta(self, slug):
+        return json.loads((self.cleaned / slug / "_meta.json").read_text(encoding="utf-8"))
+
+    def test_listeler_intake_ole_imzasi(self):
+        self.assertIn(".doc", self.mod.DESTEKLENEN)
+        self.assertNotIn(".doc", self.mod.OFIS_UZANTILARI)
+        self.assertIn(".ppt", self.mod.DESTEKLENEN)
+        self.assertIn(".ppt", self.mod.OFIS_UZANTILARI)
+        self.assertIn(".ppt", self.mod.ofis_donustur.DESTEKLENEN)
+        self.assertEqual(self.mod.ofis_donustur.kind_algila(Path("a.ppt")), "pptx")
+        # .doc: tam OLE imzasi -> (True, "ok"); OLE degil -> eski davranis (True, "")
+        (self.raw / "eski.doc").write_bytes(self.OLE)
+        self.assertEqual(self.mod.intake_dogrula(self.raw / "eski.doc"), (True, "ok"))
+        (self.raw / "duz.doc").write_bytes(b"bu bir doc degil")
+        self.assertEqual(self.mod.intake_dogrula(self.raw / "duz.doc"), (True, ""))
+        (self.raw / "bos.doc").write_bytes(b"")
+        self.assertFalse(self.mod.intake_dogrula(self.raw / "bos.doc")[0])
+        # .ppt: tam OLE -> ok; yarim/yanlis imza -> red (ofis_donustur karari)
+        (self.raw / "eski.ppt").write_bytes(self.OLE)
+        self.assertEqual(self.mod.intake_dogrula(self.raw / "eski.ppt"), (True, "ok"))
+        (self.raw / "yarim.ppt").write_bytes(b"\xd0\xcf\x11\xe0\x00\x00\x00\x00" + b"\x00" * 64)
+        k, neden = self.mod.intake_dogrula(self.raw / "yarim.ppt")
+        self.assertFalse(k)
+        self.assertIn("OLE", neden)
+        (self.raw / "metin.ppt").write_text("ppt degil", encoding="utf-8")
+        k, neden = self.mod.intake_dogrula(self.raw / "metin.ppt")
+        self.assertFalse(k)
+        self.assertIn("OLE imzasi yok", neden)
+        (self.raw / "bos.ppt").write_bytes(b"")
+        self.assertFalse(self.mod.intake_dogrula(self.raw / "bos.ppt")[0])
+
+    def test_doc_com_kapali_ikili_katalog(self):
+        (self.raw / "eski.doc").write_bytes(self.OLE)
+        with mock.patch.dict(os.environ, {"KOVAN_MSOFFICE_COM": "0"}):
+            n = self.mod.isle(self.space, sessiz=True)
+        self.assertEqual(n, {"islenen": 1, "atlanan": 0, "hatali": 0})
+        md = self._oku("eski")
+        self.assertIn("# eski.doc", md)
+        self.assertIn("eski Office ikili biçimi (OLE)", md)
+        self.assertIn("ms-office-com kapalı", md)
+        self.assertEqual(self._meta("eski"),
+                         {"kind": "binary", "ext": ".doc", "redacted": 0,
+                          "kaynak_bicim": ".doc", "ceviri": "yok"})
+        csv_text = (self.space / "outputs" / "logs" / "metin_donustur.csv").read_text(encoding="utf-8")
+        self.assertIn("eski.doc,eski,ok,ikili katalog", csv_text)
+
+    def test_doc_com_hatasi_ikili_katalog_ve_ceviri_hata(self):
+        mso = self.mod._ms_office_mod()
+        if mso is None:
+            self.skipTest("ms_office_com modülü yok")
+        sahte = mock.Mock()
+        sahte.komut_acik.return_value = True
+        sahte.cevir_gecici.side_effect = mso.MsOfficeHata("COM patladi (test)")
+        (self.raw / "bozuk_eski.doc").write_bytes(self.OLE)
+        with mock.patch.object(self.mod, "_ms_office_mod", return_value=sahte):
+            n = self.mod.isle(self.space, sessiz=True)
+        self.assertEqual(n, {"islenen": 1, "atlanan": 0, "hatali": 0})
+        meta = self._meta("bozuk-eski")
+        self.assertEqual((meta["kind"], meta["ext"], meta["ceviri"]), ("binary", ".doc", "yok"))
+        self.assertEqual(meta["kaynak_bicim"], ".doc")
+        self.assertIn("COM patladi", meta["ceviri_hata"])
+        md = self._oku("bozuk-eski")
+        self.assertIn("eski Office ikili biçimi (OLE)", md)
+        self.assertIn("COM patladi", md)
+        sahte.cevir_gecici.assert_called_once()
+
+    def test_doc_ceviri_sonrasi_docx_hatasi_katalog_ve_temizlik(self):
+        mso = self.mod._ms_office_mod()
+        if mso is None:
+            self.skipTest("ms_office_com modülü yok")
+        # cevir_gecici gecici dizin + bozuk docx dondurur -> docx hatti hata -> ikili katalog;
+        # gecici dizin her durumda silinir.
+        td = tempfile.mkdtemp(prefix="kovan_com_", dir=str(self.tmp))
+        yalan_docx = Path(td) / "eski.docx"
+        yalan_docx.write_bytes(b"PK\x03\x04 bozuk")
+        sahte = mock.Mock()
+        sahte.komut_acik.return_value = True
+        sahte.cevir_gecici.return_value = (yalan_docx, td)
+        (self.raw / "eski.doc").write_bytes(self.OLE)
+        with mock.patch.object(self.mod, "_ms_office_mod", return_value=sahte):
+            n = self.mod.isle(self.space, sessiz=True)
+        self.assertEqual(n, {"islenen": 1, "atlanan": 0, "hatali": 0})
+        self.assertFalse(Path(td).exists())
+        meta = self._meta("eski")
+        self.assertEqual((meta["kind"], meta["ext"], meta["ceviri"]), ("binary", ".doc", "yok"))
+        self.assertEqual(meta["kaynak_bicim"], ".doc")
+        self.assertIn("ceviri_hata", meta)
+
+    def test_ppt_com_kapali_ikili_katalog_ve_hata_sayaci(self):
+        (self.raw / "eski.ppt").write_bytes(self.OLE)
+        with mock.patch.dict(os.environ, {"KOVAN_MSOFFICE_COM": "0"}):
+            n = self.mod.isle(self.space, sessiz=True)
+        self.assertEqual(n, {"islenen": 0, "atlanan": 0, "hatali": 1})
+        md = self._oku("eski")
+        self.assertIn("# eski.ppt", md)
+        self.assertIn("- tür: ikili dosya (içerik çıkarılamadı)", md)
+        self.assertIn("eski Office ikili biçimi (OLE)", md)
+        self.assertIn("ms-office-com", md)
+        meta = self._meta("eski")
+        self.assertEqual((meta["kind"], meta["ext"]), ("binary", ".ppt"))
+        self.assertEqual((meta["kaynak_bicim"], meta["ceviri"]), (".ppt", "yok"))
+        self.assertIn("PPT: ms-office-com yok", meta["ceviri_hata"])
+        csv_text = (self.space / "outputs" / "logs" / "metin_donustur.csv").read_text(encoding="utf-8")
+        hata_satiri = [ln for ln in csv_text.splitlines() if ln.startswith("eski.ppt,")][0]
+        self.assertIn(",hata,", hata_satiri)
+        self.assertIn("PPT: ms-office-com yok", hata_satiri)
+        ofis_log = (self.space / "outputs" / "logs" / "ofis_donustur.csv").read_text(encoding="utf-8")
+        self.assertIn("eski.ppt,eski,pptx,hata", ofis_log)
+
+    def test_ppt_com_hatasi_mock_ve_intake_reddi_katalog(self):
+        mso = self.mod._ms_office_mod()
+        if mso is None:
+            self.skipTest("ms_office_com modülü yok")
+        sahte = mock.Mock()
+        sahte.komut_acik.return_value = True
+        sahte.cevir_gecici.side_effect = mso.MsOfficeHata("PowerPoint patladi (test)")
+        (self.raw / "eski.ppt").write_bytes(self.OLE)
+        (self.raw / "bozuk.ppt").write_text("ppt degil", encoding="utf-8")
+        ofis_mod = self.mod.ofis_donustur
+        with mock.patch.object(self.mod, "_ms_office_mod", return_value=sahte), \
+                mock.patch.object(ofis_mod, "_ms_office", return_value=sahte):
+            n = self.mod.isle(self.space, sessiz=True)
+        self.assertEqual(n, {"islenen": 0, "atlanan": 0, "hatali": 2})
+        meta = self._meta("eski")
+        self.assertEqual((meta["kind"], meta["ext"], meta["ceviri"]), ("binary", ".ppt", "yok"))
+        self.assertIn("PowerPoint patladi", meta["ceviri_hata"])
+        self.assertIn("eski Office ikili biçimi (OLE)", self._oku("eski"))
+        # intake reddi (OLE degil): dosya yine kataloglanir (kaybolmaz), hata sayilir
+        md_b = self._oku("bozuk")
+        self.assertIn("# bozuk.ppt", md_b)
+        self.assertIn("ikili dosya", md_b)
+        mb = self._meta("bozuk")
+        self.assertEqual((mb["kind"], mb["ext"], mb["ceviri"]), ("binary", ".ppt", "yok"))
+        self.assertIn("intake red", mb["ceviri_hata"])
+        self.assertIn("OLE imzasi yok", mb["ceviri_hata"])
+
+
+# --------------------------------------------------------------------------- #
 # 7. tur: genel metin ailesi (.json/.yaml/.js/.c/.log/Makefile/.rtf/.svg ...) + ikili katalog
 # --------------------------------------------------------------------------- #
 PNG_1X1_HEX = ("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
@@ -583,7 +741,8 @@ class GenelMetinKatalogTestleri(MetinTestBase):
                 self.assertIn("<!-- s.1 -->", md)
                 self.assertIn(icerik.splitlines()[0].strip(), md)
                 meta = self._meta(slug)
-                self.assertEqual(meta, {"kind": "text", "ext": ext_beklenen, "redacted": 0})
+                self.assertEqual(meta, {"kind": "text", "ext": ext_beklenen, "redacted": 0,
+                                        "sayfa": 1})
         self.assertIn("port: 8080", self._oku("config"))
 
     def test_rtf_ve_svg_ve_bozuk_rtf(self):
@@ -605,11 +764,13 @@ class GenelMetinKatalogTestleri(MetinTestBase):
         self.assertIn("ok\tson", md)
         self.assertNotIn("fonttbl", md)
         self.assertNotIn("Arial", md)
-        self.assertEqual(self._meta("not"), {"kind": "text", "ext": ".rtf", "redacted": 0})
+        self.assertEqual(self._meta("not"), {"kind": "text", "ext": ".rtf", "redacted": 0,
+                                             "sayfa": 1})
         svg = self._oku("sema")
         self.assertIn("<svg", svg)
         self.assertIn("Kanat profili", svg)
-        self.assertEqual(self._meta("sema"), {"kind": "text", "ext": ".svg", "redacted": 0})
+        self.assertEqual(self._meta("sema"), {"kind": "text", "ext": ".svg", "redacted": 0,
+                                              "sayfa": 1})
         self.assertIn("bu bir rtf degil, ham metin", self._oku("ham"))
         self.assertFalse((self.cleaned / "bos" / "bos.md").exists())
         self.assertIn("bos.rtf,bos,hata", (self.space / "outputs" / "logs" / "metin_donustur.csv").read_text(encoding="utf-8"))
@@ -643,7 +804,8 @@ class GenelMetinKatalogTestleri(MetinTestBase):
         n = self.mod.isle(self.space, sessiz=True)
         self.assertEqual(n, {"islenen": 1, "atlanan": 0, "hatali": 1})
         self.assertFalse((self.cleaned / "bozuk" / "bozuk.md").exists())
-        self.assertEqual(self._meta("saglam"), {"kind": "text", "ext": ".yaml", "redacted": 0})
+        self.assertEqual(self._meta("saglam"), {"kind": "text", "ext": ".yaml", "redacted": 0,
+                                                "sayfa": 1})
 
     def test_genel_metin_redaksiyon(self):
         import types
@@ -669,7 +831,7 @@ class GenelMetinKatalogTestleri(MetinTestBase):
             self.assertIn("[REDACTED:TEST]", md)
             self.assertNotIn(gizli_deger, md)
             meta = self._meta("gizli")
-            self.assertEqual(meta, {"kind": "text", "ext": ".yaml", "redacted": 1})
+            self.assertEqual(meta, {"kind": "text", "ext": ".yaml", "redacted": 1, "sayfa": 1})
         finally:
             if vardi:
                 sys.modules["gizlilik_tara"] = eski
@@ -686,9 +848,11 @@ class GenelMetinKatalogTestleri(MetinTestBase):
         (self.raw / "tuhaf.xyz").write_text("taninmayan uzanti metni burada", encoding="utf-8")
         with zipfile.ZipFile(self.raw / "arsiv.zip", "w") as z:
             z.writestr("ic.txt", "zip icerigi")
-        # gorsel_donustur yokmus gibi: PNG eski ikili katalog davranisina duser
-        with mock.patch.object(self.mod, "_gorsel", return_value=None):
-            for ad, beklenen in (("resim.png", ""), ("eski.doc", ""), ("veri.bin", ""),
+        # gorsel_donustur yokmus gibi: PNG eski ikili katalog davranisina duser;
+        # ms-office-com KAPALI: .doc COM denenmeden eski ikili katalog yoluna gider.
+        with mock.patch.object(self.mod, "_gorsel", return_value=None), \
+                mock.patch.dict(os.environ, {"KOVAN_MSOFFICE_COM": "0"}):
+            for ad, beklenen in (("resim.png", ""), ("eski.doc", "ok"), ("veri.bin", ""),
                                  ("tuhaf.xyz", ""), ("arsiv.zip", "")):
                 with self.subTest(intake=ad):
                     self.assertEqual(self.mod.intake_dogrula(self.raw / ad), (True, beklenen))
@@ -709,14 +873,15 @@ class GenelMetinKatalogTestleri(MetinTestBase):
             self.assertIn("- görsel: PNG 1×1", md)
         except ImportError:
             self.assertIn("- görsel:", md)
-        # OLE .doc katalogu
+        # OLE .doc katalogu (COM kapali: eski davranis korunur + kaynak_bicim/ceviri alanlari)
         doc_md = self._oku("eski")
         self.assertIn("# eski.doc", doc_md)
         self.assertIn("eski Office ikili biçimi (OLE)", doc_md)
         self.assertIn("metin çıkarılamadı", doc_md)
         self.assertIn("- uzantı: .doc", doc_md)
         self.assertIn(f"- sha256: {hashlib.sha256(ole).hexdigest()}", doc_md)
-        self.assertEqual(self._meta("eski"), {"kind": "binary", "ext": ".doc", "redacted": 0})
+        self.assertEqual(self._meta("eski"), {"kind": "binary", "ext": ".doc", "redacted": 0,
+                                              "kaynak_bicim": ".doc", "ceviri": "yok"})
         # .bin ve bilinmeyen uzanti: icerik degil kimlik
         bin_md = self._oku("veri")
         bin_sha = hashlib.sha256(b"\x01\x02\x00\xff" * 10).hexdigest()
@@ -818,6 +983,352 @@ class GenelMetinKatalogTestleri(MetinTestBase):
         k, neden = self.mod.intake_dogrula(self.raw / "kod.py")
         self.assertFalse(k)
         self.assertIn("kod_donustur", neden)
+
+
+# --------------------------------------------------------------------------- #
+# 8. tur: <=2400 kar blok kurali (txt/md/genel metin/docx), genel uzanti boslugu, medya atlama
+# --------------------------------------------------------------------------- #
+def _icerik_ozu(s: str) -> str:
+    """Bosluk normalizasyonu disinda icerik: tum bosluk karakterlerini at."""
+    return re.sub(r"\s+", "", s or "")
+
+
+class Blok2400Testleri(MetinTestBase):
+    def _oku(self, slug):
+        return (self.cleaned / slug / f"{slug}.md").read_text(encoding="utf-8")
+
+    def _meta(self, slug):
+        return json.loads((self.cleaned / slug / "_meta.json").read_text(encoding="utf-8"))
+
+    def test_sayfala_md_kur_kisa_metin_eski_davranis(self):
+        sf = self.mod.sayfala
+        self.assertEqual(sf("tek sayfa"), ["tek sayfa"])
+        self.assertEqual(sf("a\fb\fc\f"), ["a", "b", "c"])
+        self.assertEqual(sf("a\r\nb\fc"), ["a\nb", "c"])
+        self.assertEqual(sf("a\f\f"), ["a"])
+        self.assertEqual(sf("a\f\fb"), ["a", "", "b"])
+        md = self.mod.md_kur("kitap", ["Sayfa bir", "Sayfa iki"])
+        self.assertEqual(page_markers(md), [(1, "Sayfa bir"), (2, "Sayfa iki")])
+        # kisa metin: tek blok, sayfa numarasi 1
+        self.assertEqual(page_markers(md)[0][0], 1)
+
+    def test_7000_kar_tek_satir_en_az_3_blok_hepsi_2400_alti(self):
+        kaynak = "".join(chr(65 + (i % 26)) for i in range(7000))  # bosluksuz tek satir
+        (self.raw / "uzun-tek-satir.txt").write_text(kaynak, encoding="utf-8")
+        n = self.mod.isle(self.space, sessiz=True)
+        self.assertEqual(n, {"islenen": 1, "atlanan": 0, "hatali": 0})
+        md = self._oku("uzun-tek-satir")
+        bloklar = page_markers(md)
+        self.assertGreaterEqual(len(bloklar), 3)
+        self.assertEqual([no for no, _ in bloklar], list(range(1, len(bloklar) + 1)))
+        for _no, b in bloklar:
+            self.assertLessEqual(len(b), 2400)
+        # icerik kaybi yok: bosluk disinda birebir; bu girdide hic bosluk yok -> tam esit
+        self.assertEqual("".join(b for _no, b in bloklar), kaynak)
+        self.assertEqual(self._meta("uzun-tek-satir")["sayfa"], len(bloklar))
+        self.assertEqual(self._meta("uzun-tek-satir")["kind"], "book")
+
+    def test_60690_kar_dosya_yaklasik_26_blok(self):
+        parcalar, kalan, i = [], 60690, 0
+        while kalan > 0:
+            onek = f"L{i:03d} "
+            ayirici = 1 if parcalar else 0   # satirlar arasi '\n'
+            uz = min(kalan - ayirici, 151)
+            if uz <= 0:
+                break
+            parca = (onek + "a" * uz)[:uz]
+            parcalar.append(parca)
+            kalan -= len(parca) + ayirici
+            i += 1
+        kaynak = "\n".join(parcalar)
+        self.assertEqual(len(kaynak), 60690)
+        (self.raw / "buyuk.txt").write_text(kaynak, encoding="utf-8")
+        n = self.mod.isle(self.space, sessiz=True)
+        self.assertEqual(n, {"islenen": 1, "atlanan": 0, "hatali": 0})
+        md = self._oku("buyuk")
+        bloklar = page_markers(md)
+        self.assertTrue(24 <= len(bloklar) <= 28, f"blok sayisi ~26 beklenir: {len(bloklar)}")
+        self.assertEqual([no for no, _ in bloklar], list(range(1, len(bloklar) + 1)))
+        for _no, b in bloklar:
+            self.assertLessEqual(len(b), 2400)
+        self.assertEqual(_icerik_ozu("".join(b for _no, b in bloklar)), _icerik_ozu(kaynak))
+        self.assertEqual(self._meta("buyuk")["sayfa"], len(bloklar))
+
+    def test_formfeed_3_sayfa_korunur_ve_uzun_sayfa_blogu_artar(self):
+        (self.raw / "uc-sayfa.txt").write_text("Birinci sayfa\fİkinci sayfa\fÜçüncü sayfa\f",
+                                               encoding="utf-8")
+        n = self.mod.isle(self.space, sessiz=True)
+        self.assertEqual(n, {"islenen": 1, "atlanan": 0, "hatali": 0})
+        md = self._oku("uc-sayfa")
+        self.assertEqual(page_markers(md), [(1, "Birinci sayfa"), (2, "İkinci sayfa"),
+                                            (3, "Üçüncü sayfa")])
+        self.assertEqual(self._meta("uc-sayfa")["sayfa"], 3)
+        # bir sayfasi 5000+ kar olan 3 sayfa: \f sayfalari sirali bloklara yayilir
+        uzun = " ".join(f"kelime{i}" for i in range(900))
+        self.assertGreater(len(uzun), 5000)
+        (self.raw / "karisik.txt").write_text(f"Kısa giriş\f{uzun}\fSon sayfa\f", encoding="utf-8")
+        n2 = self.mod.isle(self.space, redo=True, sessiz=True)
+        self.assertEqual(n2["islenen"], 2)
+        md2 = self._oku("karisik")
+        bloklar = page_markers(md2)
+        self.assertGreaterEqual(len(bloklar), 4)
+        self.assertEqual([no for no, _ in bloklar], list(range(1, len(bloklar) + 1)))
+        for _no, b in bloklar:
+            self.assertLessEqual(len(b), 2400)
+        self.assertEqual(bloklar[0][1], "Kısa giriş")
+        self.assertEqual(bloklar[-1][1], "Son sayfa")
+        self.assertEqual(_icerik_ozu("".join(b for _no, b in bloklar)),
+                         _icerik_ozu("Kısa giriş" + uzun + "Son sayfa"))
+        self.assertEqual(self._meta("karisik")["sayfa"], len(bloklar))
+
+    def test_md_kur_ve_sayfala_uzun_sayfayi_kendisi_boler(self):
+        md = self.mod.md_kur("x", ["a" * 5000, "kısa"])
+        bloklar = page_markers(md)
+        self.assertEqual([no for no, _ in bloklar], [1, 2, 3, 4])
+        self.assertEqual(bloklar[-1][1], "kısa")
+        for _no, b in bloklar[:-1]:
+            self.assertLessEqual(len(b), 2400)
+        self.assertEqual(_icerik_ozu("".join(b for _no, b in bloklar[:-1])), "a" * 5000)
+        # sayfala dogrudan: uzun sayfa birden cok blok, bos sayfa korunur
+        sf = self.mod.sayfala("kısa\f" + "b" * 4800 + "\f\fson")
+        self.assertEqual(sf[0], "kısa")
+        self.assertTrue(all(len(x) <= 2400 for x in sf))
+        self.assertIn("", sf)
+        self.assertEqual(sf[-1], "son")
+        self.assertEqual(_icerik_ozu("".join(sf)), "kısa" + "b" * 4800 + "son")
+
+    def test_uzun_paragraf_cumle_ve_kelime_sinirindan_bolunur(self):
+        cumle = "Bu bir deneme cümlesidir ve yeterince uzundur. "
+        paragraf = (cumle * 120).strip()  # ~5500 kar, tek paragraf, cumle siniri var
+        bloklar = self.mod.bloklara_bol(paragraf)
+        self.assertGreaterEqual(len(bloklar), 3)
+        for b in bloklar:
+            self.assertLessEqual(len(b), 2400)
+            self.assertTrue(b.endswith("."), b[-20:])  # cumle sinirindan bolunmus
+        self.assertEqual(_icerik_ozu("".join(bloklar)), _icerik_ozu(paragraf))
+        # bosluklu tek uzun cumle (nokta yok): kelime sinirindan
+        kelimeler = " ".join(f"k{i:04d}" for i in range(1200))  # ~7200 kar, bosluklu
+        bloklar2 = self.mod.bloklara_bol(kelimeler)
+        self.assertGreaterEqual(len(bloklar2), 3)
+        for b in bloklar2:
+            self.assertLessEqual(len(b), 2400)
+            self.assertFalse(b.startswith(" ") or b.endswith(" "))
+        self.assertEqual(bloklar2[0].split(" ")[0], "k0000")
+        self.assertEqual(bloklar2[-1].split(" ")[-1], "k1199")
+        self.assertEqual(_icerik_ozu("".join(bloklar2)), _icerik_ozu(kelimeler))
+
+    def test_json_uzun_tek_satir_da_bloklara_bolunur(self):
+        kaynak = '{"kayit": [' + ",".join(f'{{"i": {i}}}' for i in range(3000)) + "]}"
+        self.assertGreater(len(kaynak), 20000)
+        (self.raw / "veri.json").write_text(kaynak, encoding="utf-8")
+        n = self.mod.isle(self.space, sessiz=True)
+        self.assertEqual(n, {"islenen": 1, "atlanan": 0, "hatali": 0})
+        md = self._oku("veri")
+        bloklar = page_markers(md)
+        self.assertGreater(len(bloklar), 5)
+        for _no, b in bloklar:
+            self.assertLessEqual(len(b), 2400)
+        self.assertEqual(_icerik_ozu("".join(b for _no, b in bloklar)), _icerik_ozu(kaynak))
+        meta = self._meta("veri")
+        self.assertEqual((meta["kind"], meta["ext"], meta["sayfa"]),
+                         ("text", ".json", len(bloklar)))
+
+
+class GenelUzantiMedyaTestleri(MetinTestBase):
+    def _oku(self, slug):
+        return (self.cleaned / slug / f"{slug}.md").read_text(encoding="utf-8")
+
+    def _meta(self, slug):
+        return json.loads((self.cleaned / slug / "_meta.json").read_text(encoding="utf-8"))
+
+    def test_eksik_genel_metin_uzantilari_artik_text_kind(self):
+        beklenen = (".css", ".scss", ".less", ".plist", ".pyw", ".markdown", ".text", ".cls",
+                    ".asciidoc")
+        for ext in beklenen:
+            with self.subTest(ext=ext):
+                self.assertIn(ext, self.mod.GENEL_METIN_UZANTILARI)
+                self.assertIn(ext, self.mod.DESTEKLENEN)
+                self.assertNotIn(ext, self.mod.OFIS_UZANTILARI)
+                self.assertNotIn(ext, self.mod.BASKA_HAT_UZANTILARI)
+                self.assertNotIn(ext, self.mod.MEDYA_UZANTILARI)
+        ornekler = {"stil.css": "body { color: red; }\n", "tema.scss": "$renk: #abc;\n",
+                    "tema2.less": "@renk: #abc;\n", "ayar.plist": "<plist><dict/></plist>\n",
+                    "betik.pyw": "print('merhaba')\n", "notlar.markdown": "# Not\n\nmetin\n",
+                    "duz.text": "düz metin içeriği\n", "makale.cls": "\\NeedsTeXFormat{LaTeX2e}\n",
+                    "belge.asciidoc": "= Başlık\n\nparagraf\n"}
+        for ad, icerik in ornekler.items():
+            (self.raw / ad).write_text(icerik, encoding="utf-8")
+        n = self.mod.isle(self.space, sessiz=True)
+        self.assertEqual(n, {"islenen": len(ornekler), "atlanan": 0, "hatali": 0})
+        for ad in ornekler:
+            slug = self.mod.slugify(Path(ad).stem)
+            with self.subTest(ad=ad):
+                md = self._oku(slug)
+                self.assertIn(ornekler[ad].splitlines()[0].strip()[:12], md)
+                self.assertNotIn("ikili dosya", md)
+                meta = self._meta(slug)
+                self.assertEqual(meta["kind"], "text")
+                self.assertEqual(meta["ext"], Path(ad).suffix.lower())
+                self.assertEqual(meta["sayfa"], 1)
+                # intake: metin olarak gecerli
+                self.assertEqual(self.mod.intake_dogrula(self.raw / ad), (True, "ok"))
+
+    def test_genel_uzantilar_repo_donustur_ile_senkron(self):
+        """repo_donustur.METIN_UZANTILAR anahtarlari (baska hatlarda olanlar haric) genel listede."""
+        import repo_donustur
+        baska = {".csv", ".tsv", ".html", ".htm", ".ipynb", ".md", ".txt"}
+        eksik = (set(repo_donustur.METIN_UZANTILAR) - set(self.mod.GENEL_METIN_UZANTILARI)
+                 - baska)
+        self.assertEqual(eksik, set())
+
+    def test_medya_uzantilari_atlanir_ve_intake_boyut_yeterli(self):
+        ses = (".mp3", ".wav", ".m4a", ".flac", ".ogg", ".oga", ".aac", ".opus", ".wma",
+               ".aiff", ".aif")
+        video = (".mp4", ".mkv", ".mov", ".avi", ".webm", ".wmv", ".mpg", ".mpeg", ".m4v",
+                 ".3gp", ".ogv", ".flv")
+        self.assertEqual(set(self.mod.MEDYA_UZANTILARI), set(ses) | set(video))
+        self.assertNotIn(".ts", self.mod.MEDYA_UZANTILARI)
+        self.assertNotIn(".ts", self.mod.BASKA_HAT_UZANTILARI)
+        self.assertIn(".ts", self.mod.GENEL_METIN_UZANTILARI)
+        for ext in ses + video:
+            with self.subTest(ext=ext):
+                self.assertIn(ext, self.mod.BASKA_HAT_UZANTILARI)
+                self.assertNotIn(ext, self.mod.DESTEKLENEN)
+                p = self.tmp / f"ornek{ext}"
+                p.write_bytes(b"sahte medya baytlari")
+                self.assertEqual(self.mod.intake_dogrula(p), (True, ""))
+                bos = self.tmp / f"bos{ext}"
+                bos.write_bytes(b"")
+                k, neden = self.mod.intake_dogrula(bos)
+                self.assertFalse(k)
+                self.assertIn("bos", neden)
+        # isle: medya dosyalari atlanir (katalog yazilmaz), diger metin islenir
+        for ext in (".mp3", ".wav", ".mp4", ".mkv", ".flac"):
+            (self.raw / f"klip{ext}").write_bytes(b"ID3 sahte medya" * 3)
+        (self.raw / "not.txt").write_text("normal metin", encoding="utf-8")
+        n = self.mod.isle(self.space, sessiz=True)
+        self.assertEqual(n, {"islenen": 1, "atlanan": 0, "hatali": 0})
+        for ext in (".mp3", ".wav", ".mp4", ".mkv", ".flac"):
+            self.assertFalse((self.cleaned / f"klip{ext.lstrip('.')}").exists())
+
+
+# --------------------------------------------------------------------------- #
+# M15 (B5): RTF vurgu (kalin/italik/alti cizili) + tablo yapisi
+# --------------------------------------------------------------------------- #
+class RtfYapiTestleri(MetinTestBase):
+    def _rtf(self, govde: str) -> str:
+        return self.mod._rtf_metin("{\\rtf1\\ansi" + govde + "}")
+
+    def test_kalin_italik_birlikte_ve_bosluk_kirpma(self):
+        self.assertEqual(self._rtf("\\b Kalin\\b0  ve metin\\par"), "**Kalin** ve metin")
+        self.assertEqual(self._rtf("\\i italik\\i0  ve metin\\par"), "*italik* ve metin")
+        self.assertEqual(self._rtf("\\b\\i Her Ikisi\\i0\\b0\\par"), "***Her Ikisi***")
+        # markor cevresindeki bosluklar disarida kalir; yalniz bosluk -> markorsuz
+        self.assertEqual(self._rtf("\\b  Kalin  \\b0 x\\par"), "**Kalin**  x")
+        self.assertEqual(self._rtf("\\b   \\b0 x\\par"), "x")
+        self.assertEqual(self._rtf("{\\b }x\\par"), "x")
+        # alti cizili (istege bagli destek) ve uc vurgu birlikte
+        self.assertEqual(self._rtf("\\ul\\b x\\b0\\ulnone y\\par"), "<u>**x**</u>y")
+        self.assertEqual(self._rtf("\\b\\i\\ul x\\ulnone\\i0\\b0\\par"), "<u>***x***</u>")
+        self.assertEqual(self._rtf("\\ul alti\\ul0  duz\\par"), "<u>alti</u> duz")
+
+    def test_grup_kapsami_plain_pard_ve_skip(self):
+        self.assertEqual(self._rtf("{\\b x} y\\par"), "**x** y")
+        self.assertEqual(self._rtf("{\\b x y} z\\par"), "**x y** z")
+        self.assertEqual(self._rtf("\\b a\\plain b\\par"), "**a**b")
+        self.assertEqual(self._rtf("\\b a\\pard b\\par"), "**a**b")
+        # ic ice farkli tur: kalin icinde italik; grup kapaninca vurgu kapanir
+        self.assertEqual(self._rtf("\\b Kalin \\i italic\\i0  devam\\b0\\par"),
+                         "**Kalin *italic* devam**")
+        self.assertEqual(self._rtf("{\\b dis {\\i ic} dis2} son\\par"), "**dis *ic* dis2** son")
+        # skip edilen hedeflerde vurgu degisimleri yok sayilir / cikti yok
+        self.assertEqual(self._rtf("{\\fonttbl{\\f0\\b Arial;}}Merhaba\\par"), "Merhaba")
+        self.assertEqual(self._rtf("{\\*\\generator \\b X;}\\b Kalin\\b0\\par"), "**Kalin**")
+        self.assertEqual(self._rtf("{\\pict\\b abc}A\\par"), "A")
+
+    def test_ardisik_vurgular_birlesir_veya_ayrilir(self):
+        # ayni tur ardisik (bosluksuz) -> birlesir
+        self.assertEqual(self._rtf("{\\b a}{\\b b}\\par"), "**ab**")
+        self.assertEqual(self._rtf("\\b a\\b0\\b b\\b0\\par"), "**ab**")
+        # arada gercek bosluk varsa ayri kalir
+        self.assertEqual(self._rtf("{\\b a} {\\b b}\\par"), "**a** **b**")
+        self.assertEqual(self._rtf("\\b a\\b0  \\b b\\b0\\par"), "**a** **b**")
+        self.assertEqual(self._rtf("{\\b a} {\\i b}\\par"), "**a** *b*")
+        self.assertEqual(self._rtf("{\\b a}{\\i b}\\par"), "**a***b*")
+
+    def test_gercek_ornek_vurgu_ve_tablo(self):
+        rtf = ("{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Arial;}}Ad\\tab Deger\\par\\b Kalin\\b0\\par"
+               "{\\i italik} metin\\par\\trowd\\cellx2000\\cellx4000 Ad\\cell Deger\\cell\\row"
+               "\\trowd\\cellx2000\\cellx4000 lr\\cell 0.001\\cell\\row\\pard Son paragraf\\par}")
+        md = self.mod._rtf_metin(rtf)
+        self.assertIn("Ad\tDeger", md)
+        self.assertIn("**Kalin**", md)
+        self.assertIn("*italik* metin", md)
+        self.assertIn("| Ad | Deger |\n| --- | --- |\n| lr | 0.001 |", md)
+        self.assertIn("Son paragraf", md)
+        self.assertLess(md.index("*italik* metin"), md.index("| Ad | Deger |"))
+        self.assertLess(md.index("| lr | 0.001 |"), md.index("Son paragraf"))
+        self.assertNotIn("Arial", md)
+        self.assertNotIn("\\cell", md)
+
+    def test_tablo_2x2_turkce_kacisli_pipe_ve_esitleme(self):
+        rtf = ("{\\rtf1\\ansi\\ansicpg1254\\trowd\\cellx2000\\cellx4000\\pard\\intbl "
+               "Ba\\'fel\\'fdk\\cell De\\u287;er\\cell\\row\\trowd\\cellx2000\\cellx4000\\pard\\intbl "
+               "\\'c7ay\\cell 1|2\\cell\\row\\pard Son\\par}")
+        md = self.mod._rtf_metin(rtf)
+        self.assertIn("| Başlık | Değer |\n| --- | --- |\n| Çay | 1\\|2 |", md)
+        self.assertTrue(md.endswith("Son"))
+        # eksik hucreler bos ile esitlenir (en genis satir 3 sutun)
+        md2 = self._rtf("\\trowd\\cellx1000\\cellx2000 A\\cell B\\cell\\row"
+                        "\\trowd\\cellx1000\\cellx2000\\cellx3000 1\\cell 2\\cell 3\\cell\\row"
+                        "\\trowd\\cellx1000 X\\cell\\row\\pard son")
+        self.assertEqual(md2, "| A | B |  |\n| --- | --- | --- |\n| 1 | 2 | 3 |\n| X |  |  |\n\nson")
+
+    def test_tablo_hucre_ici_vurgu_satir_ve_bozuk_rtf(self):
+        md = self._rtf("\\trowd\\cellx1000\\cellx2000 \\b Kalin\\b0\\cell Ad\\par Soyad\\cell\\row\\pard son")
+        self.assertIn("| **Kalin** | Ad Soyad |\n| --- | --- |", md)
+        self.assertTrue(md.endswith("son"))
+        # \cell sonrasi \row gelmeden yeni \cell (bozuk RTF) yine hucre; \par \tab hucrede bosluk
+        self.assertEqual(self._rtf("\\trowd\\cellx1000 A\\cell B\\cell C\\cell\\row"),
+                         "| A | B | C |\n| --- | --- | --- |")
+        self.assertEqual(self._rtf("\\trowd\\cellx1000 A\\par B\\tab C\\cell\\row\\pard x"),
+                         "| A B C |\n| --- |\n\nx")
+        self.assertEqual(self._rtf("\\trowd\\cellx1000 A\\row"), "| A |\n| --- |")
+        # tek hucreli satir da tablodur
+        self.assertEqual(self._rtf("\\trowd\\cellx1000 Tek\\cell\\row"), "| Tek |\n| --- |")
+        # \pard disinda tablo disi metin/par tabloyu bos satirla kapatir
+        self.assertEqual(self._rtf("\\trowd\\cellx1000 A\\cell B\\cell\\row Son paragraf\\par"),
+                         "| A | B |\n| --- | --- |\n\nSon paragraf")
+        # \intbl hucre icinde satir sonu uretmez; ard arda \trowd onceki satiri kapatir
+        self.assertEqual(
+            self._rtf("\\trowd\\cellx1000\\cellx2000\\pard\\intbl A\\cell B\\cell\\trowd\\cellx1000 C\\cell D\\cell\\row\\pard s"),
+            "| A | B |\n| --- | --- |\n| C | D |\n\ns")
+
+    def test_isle_ile_rtf_clean_md_meta_ve_intake(self):
+        rtf = ("{\\rtf1\\ansi\\ansicpg1254\\deff0{\\fonttbl{\\f0 Arial;}}"
+               "\\b Kalin A7\\b0  ve {\\i italik A7} metin.\\par"
+               "\\trowd\\cellx2000\\cellx4000\\pard\\intbl Ad\\cell De\\u287;er\\cell\\row"
+               "\\trowd\\cellx2000\\cellx4000\\pard\\intbl lr\\cell 0.001\\cell\\row"
+               "\\pard Son\\par}")
+        (self.raw / "Yapi.rtf").write_text(rtf, encoding="utf-8")
+        self.assertEqual(self.mod.intake_dogrula(self.raw / "Yapi.rtf"), (True, "ok"))
+        n = self.mod.isle(self.space, sessiz=True)
+        self.assertEqual(n, {"islenen": 1, "atlanan": 0, "hatali": 0})
+        md = (self.cleaned / "yapi" / "yapi.md").read_text(encoding="utf-8")
+        self.assertTrue(md.startswith("# yapi\n"))
+        self.assertIn("<!-- s.1 -->", md)
+        self.assertIn("**Kalin A7** ve *italik A7* metin.", md)
+        self.assertIn("| Ad | Değer |\n| --- | --- |\n| lr | 0.001 |", md)
+        self.assertIn("Son", md)
+        self.assertNotIn("Arial", md)
+        self.assertNotIn("cellx", md)
+        meta = json.loads((self.cleaned / "yapi" / "_meta.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta, {"kind": "text", "ext": ".rtf", "redacted": 0, "sayfa": 1})
+        # yalniz vurgu kontrol kelimelerinden olusan RTF bos sayilir -> intake red
+        (self.tmp / "bos3.rtf").write_text("{\\rtf1\\ansi\\b \\b0 }", encoding="utf-8")
+        k, neden = self.mod.intake_dogrula(self.tmp / "bos3.rtf")
+        self.assertFalse(k)
+        self.assertIn("bos", neden)
 
 
 if __name__ == "__main__":

@@ -310,6 +310,11 @@ class PackV2Tam(unittest.TestCase):
         self.assertTrue(sm["notes"])
         self.assertIn("--max-tokens", " ".join(sm["notes"]))
         self.assertIn("[" + "K: kitap, s.Formuller!C2]", " ".join(sm["notes"]))
+        # C2: read --parca N ipucu (komut kullanımı + notlar + tips)
+        self.assertIn("--parca N", sm["komut_kullanim"]["read"])
+        self.assertIn("--parca N", " ".join(sm["notes"]))
+        self.assertIn("--parca N", " ".join(sm["tips"]))
+        self.assertIn("read <kitap> <sayfa> [--parca N]", sm["explore"]["commands"])
         # boyut hedefi < 200 KB
         size = (self.tmp / "index" / "space_map.json").stat().st_size
         self.assertLess(size, 200 * 1024)
@@ -340,6 +345,8 @@ class PackV2Tam(unittest.TestCase):
             "index/tables/tables.jsonl",
             "index/slides.jsonl",
             "index/repo_map.md",
+            "read <kitap> <sayfa> [--parca N]",
+            "--parca N",
         ):
             self.assertIn(s, g)
         self.assertLess(len(g), 8000, f"SPACE_GUIDE çok uzun: {len(g)} kar")

@@ -11,10 +11,16 @@ Kurallar:
     üst sembolün gövdesinde kalır.
   - Satır aralığı: line_start = dekoratörün ilk satırı (varsa), yoksa def/class satırı;
     line_end = ast `end_lineno` (gövdenin son satırı).
-  - `s.1` modül sayfası: `# <modül>` + docstring + import listesi + üst düzey sabit özeti.
-    Sonra her sembol: `## <tür> <ad> (Lx-Ly)` (metot: `## method Sınıf.metot (Lx-Ly)`) + imza +
-    docstring + ```python gövde. Sembol > 2400 kar ise ardışık `s.N, s.N+1…` bloklarına bölünür;
-    aynı `name` her blokta symbols.jsonl'de ayrı satırdır, `no` tekil artar.
+  - `s.1` modül özeti: `# <modül>` + docstring + import listesi + üst düzey sabit ÖZETİ (60 kar).
+    Hemen ardından `## Modül kodu` bloğu (8. tur): üst düzey `def`/`async def`/`class` gövdeleri ve
+    modül docstring'i dışındaki TÜM kaynak satırları orijinal haliyle kod çiti içinde — `if __name__
+    == "__main__":` gövdesi, top-level print/çağrılar, küçük harfli modül değişkenleri, importlar,
+    yorumlar ve ALL_CAPS sabitlerin TAM değeri (60 kar kırpma yok; ≤2400 kar bloklara bölünür).
+    Kod yoksa (boş/yalnız docstring'li dosya) bu blok yazılmaz. Sonra her sembol: `## <tür> <ad>
+    (Lx-Ly)` (metot: `## method Sınıf.metot (Lx-Ly)`) + imza + docstring + ```python gövde.
+    Sembol > 2400 kar ise ardışık `s.N, s.N+1…` bloklarına bölünür; aynı `name` her blokta
+    symbols.jsonl'de ayrı satırdır, `no` tekil artar (modül özeti + modül kodu bloklarından SONRA;
+    `no` = md'deki gerçek `s.N`, `read <kitap> <no>` ile birebir okunur).
   - `gizlilik_tara.redakte` import edilebiliyorsa md ve sembol doc/imzası yazılmadan önce redakte
     edilir, `meta["redacted"]` md'deki bulgu sayısıdır (modül yoksa no-op).
   - Resume: md + meta + symbols var, md mtime >= kaynak mtime ve `redo` değilse atlanır.
@@ -268,8 +274,101 @@ def _modul_icerigi(stem: str, tree: ast.Module, doc: str) -> str:
         parcalar.append("## Importlar\n" + "\n".join(f"- `{x}`" for x in imp))
     sabit = _sabit_ozeti(tree)
     if sabit:
-        parcalar.append("## Sabitler\n" + "\n".join(f"- `{x}`" for x in sabit))
+        parcalar.append("## Sabitler (özet; tam değerler: Modül kodu)\n"
+                        + "\n".join(f"- `{x}`" for x in sabit))
     return "\n\n".join(parcalar)
+
+
+# --------------------------------------------------------------------------- #
+# Modul kodu (8. tur): ust duzey calistirilabilir/atanmis ifadelerin tamami
+# --------------------------------------------------------------------------- #
+def _modul_kodu_metni_agac(tree: ast.Module, satirlar: list[str]) -> tuple[str, int]:
+    """Üst düzey `def`/`async def`/`class` gövdeleri ve modül docstring'i dışındaki TÜM kaynak satırları.
+
+    `if __name__ == "__main__":` gövdesi, top-level print/çağrılar, ALL_CAPS sabitlerin tam değeri,
+    küçük harfli modül değişkenleri, importlar, yorumlar ve docstring dışı tüm üst düzey ifadeler
+    orijinal satırlarıyla döner (yalnız boşluk/önemsiz satırlar kırpılır). Döndür: (kod, ifade_sayısı);
+    kod yoksa ("", 0). Sembol tanımları ayrıca kendi bloklarında kalır (bilinçli tekrar).
+    """
+    n_satir = len(satirlar)
+    doc_node = None
+    if tree.body and isinstance(tree.body[0], ast.Expr) and isinstance(tree.body[0].value, ast.Constant) \
+            and isinstance(tree.body[0].value.value, str):
+        doc_node = tree.body[0]
+    disla: list[tuple[int, int]] = []
+    if doc_node is not None:
+        ls = max(1, int(getattr(doc_node, "lineno", 1) or 1))
+        le = min(n_satir, int(getattr(doc_node, "end_lineno", ls) or ls))
+        disla.append((ls, le))
+    ifade = 0
+    for node in tree.body:
+        if node is doc_node:
+            continue
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            dec = getattr(node, "decorator_list", None) or []
+            ls = min([int(d.lineno) for d in dec] + [int(node.lineno)])
+            le = int(getattr(node, "end_lineno", node.lineno) or node.lineno)
+            # def/class'in hemen ustundeki bitisik yorum satirlari da tanima aittir
+            while ls > 1 and satirlar[ls - 2].lstrip().startswith("#"):
+                ls -= 1
+            disla.append((max(1, ls), min(n_satir, le)))
+        else:
+            ifade += 1
+    disla.sort()
+    birlesik: list[tuple[int, int]] = []
+    for ls, le in disla:
+        if birlesik and ls <= birlesik[-1][1] + 1:
+            birlesik[-1] = (birlesik[-1][0], max(birlesik[-1][1], le))
+        else:
+            birlesik.append((ls, le))
+    kept: list[str] = []
+    bosluk = False
+    i = 0
+    for no in range(1, n_satir + 1):
+        while i < len(birlesik) and no > birlesik[i][1]:
+            i += 1
+        if i < len(birlesik) and birlesik[i][0] <= no <= birlesik[i][1]:
+            bosluk = True
+            continue
+        satir = satirlar[no - 1]
+        if bosluk and kept and kept[-1].strip() and satir.strip():
+            kept.append("")
+        bosluk = False
+        kept.append(satir)
+    while kept and not kept[0].strip():
+        kept.pop(0)
+    while kept and not kept[-1].strip():
+        kept.pop()
+    if not any(l.strip() and not l.lstrip().startswith("#") for l in kept):
+        return "", 0
+    return "\n".join(kept), ifade
+
+
+def _modul_kodu_bloklari_agac(tree: ast.Module, satirlar: list[str], limit: int = MAX_KAR,
+                               baslik: str = "## Modül kodu", alt: str = "") -> list[str]:
+    """Modül kodunu (≤ limit) kod çiti bloklarına çevirir; kod yoksa []."""
+    kod, ifade = _modul_kodu_metni_agac(tree, satirlar)
+    if not kod:
+        return []
+    satir_say = kod.count("\n") + 1
+    aciklama = (f"_(üst düzey kod: {ifade} ifade, {satir_say} satır; tam sabit değerleri, "
+                f"`__main__` ve yorumlar dahil)_")
+    return _kod_bloklari(baslik, "", aciklama, kod, limit, alt=alt)
+
+
+def modul_kodu_bloklari(text: str, limit: int = MAX_KAR, baslik: str = "## Modül kodu",
+                        alt: str = "") -> list[str]:
+    """Metindeki üst düzey def/class dışı kodu ≤ limit'lik bloklara çevirir (repo_donustur kullanır).
+
+    Döndürülen bloklar `## Modül kodu` (veya verilen baslik) + açıklama + ```python gövde biçimindedir;
+    devam bloklarında başlık `· parça k` olur, kod çiti her blokta açılıp kapanır. Kod yoksa [].
+    """
+    metin = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    try:
+        tree = ast.parse(metin)
+    except (SyntaxError, ValueError):
+        return []
+    return _modul_kodu_bloklari_agac(tree, metin.split("\n"), limit, baslik, alt)
 
 
 # --------------------------------------------------------------------------- #
@@ -442,6 +541,8 @@ def _eser_kur(src: Path, text: str, tree: ast.Module, limit: int) -> tuple[str, 
     mod_doc = ast.get_docstring(tree, clean=True) or ""
     ozet = _modul_icerigi(src.stem, tree, mod_doc)
     bloklar.extend(_govde_bloklari(ozet, "", f"# {src.stem} (devam)", limit))
+    # 8. tur: modül düzeyi çalıştırılabilir/atanmış ifadeler (tam sabitler, __main__, yorumlar)
+    bloklar.extend(_modul_kodu_bloklari_agac(tree, satirlar, limit))
     for sym in _semboller_agac(tree, str(src)):
         ls, le = sym["line_start"], sym["line_end"]
         kod = "\n".join(satirlar[ls - 1: le])

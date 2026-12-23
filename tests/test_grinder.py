@@ -19,10 +19,15 @@ akisi, env) ve gercek CLI girisi ayri testlerde alt surecle dogrulanir.
 Not: Gercek asama scriptleri (korpus_zemin, marker_runner, ...) testte
 DOGRUDAN cagrilmaz; boylece Agent 1'in refactor'undan bagimsiz kalir.
 """
+import bz2
 import contextlib
+import gzip
 import importlib.util
+import lzma
 import io
 import json
+import tarfile
+import zipfile
 import os
 import re
 import shutil
@@ -32,6 +37,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 RUNTIME = Path(__file__).resolve().parent.parent
 GRIND = RUNTIME / "scripts" / "kovan_grind.py"
@@ -1175,6 +1181,7 @@ class YeniAkisTests(GrinderTestBase):
     YENI_SCRIPTS = {
         "kod_donustur.py": "print('fake kod ok')\n",
         "repo_donustur.py": "print('fake repo ok')\n",
+        "medya_donustur.py": "print('fake medya ok')\n",
         "kanit_sayfa.py": "print('fake kanit ok')\n",
         "kart_sayfa.py": "print('fake kart ok')\n",
     }
@@ -1193,13 +1200,14 @@ class YeniAkisTests(GrinderTestBase):
         names = [t["script"] for t in tr]
         self.assertEqual(names, [
             "korpus_zemin.py", "marker_runner.py", "metin_donustur.py",
-            "kod_donustur.py", "repo_donustur.py",
+            "kod_donustur.py", "repo_donustur.py", "medya_donustur.py",
             "build_vector_index.py", "batch_extract.py",
             "graf_norm.py", "kanit_sayfa.py",
             "build_fact_cards.py", "kart_sayfa.py", "space_pack.py"])
         by = {t["script"]: t for t in tr}
         self.assertEqual(by["kod_donustur.py"]["argv"], [str(space.resolve())])
         self.assertEqual(by["repo_donustur.py"]["argv"], [str(space.resolve())])
+        self.assertEqual(by["medya_donustur.py"]["argv"], [str(space.resolve())])
         self.assertEqual(by["kanit_sayfa.py"]["argv"], [str(space.resolve())])
         self.assertEqual(by["kart_sayfa.py"]["argv"], [str(space.resolve())])
         st = read_status(space)
@@ -1270,6 +1278,242 @@ class IntakeRepoFolderTests(GrinderTestBase):
         self.assertIn("RED gizli: .env", log)
         self.assertIn("repo alindi: Benim Repom -> sources/repos/benim-repom/", log)
         self.assertIn("gecersiz Python", log)
+
+    def test_zip_ici_belge_ve_ic_ice_zip_rawa_yonlendirilir(self):
+        """8. tur: zip içindeki ofis/pdf/görsel → sources/raw/<slug>__…; iç içe zip açılır."""
+        space = self.new_space()
+        inbox = space / "inbox"
+        ic_buf = io.BytesIO()
+        with zipfile.ZipFile(ic_buf, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("tablo.xlsx", b"PK-sahte-xlsx-icerik")
+        with zipfile.ZipFile(inbox / "paket.zip", "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("proje/belge.pdf", b"%PDF-1.4 sahte pdf")
+            z.writestr("proje/resim.png", b"\x89PNG\r\n\x1a\n" + b"x" * 8)
+            z.writestr("proje/src/app.py", "def zip_fonk():\n    return 1\n")
+            z.writestr("proje/ic.zip", ic_buf.getvalue())
+            z.writestr("proje/.env", "GIZLI=1\n")
+        rc, out = self.run_inproc(space, "--once", "--stages", "intake,status")
+        self.assertEqual(rc, 0, out)
+        raw, repos = space / "sources" / "raw", space / "sources" / "repos"
+        self.assertTrue((raw / "paket__belge.pdf").is_file())
+        self.assertTrue((raw / "paket__resim.png").is_file())
+        self.assertTrue((raw / "paket__ic__tablo.xlsx").is_file())   # iç içe zip'ten
+        self.assertFalse((raw / "paket.zip").exists())
+        self.assertTrue((repos / "paket.zip").is_file())
+        self.assertTrue((repos / "paket" / "ic" / "tablo.xlsx").is_file())
+        st = read_status(space)
+        note = st["stages"]["intake"]["note"]
+        self.assertIn("repo=1", note)
+        self.assertIn("ic_belge=3", note)
+        log = read_log(space)
+        self.assertIn("intake: zip içi belge → raw: paket/belge.pdf -> sources/raw/paket__belge.pdf", log)
+        self.assertIn("iç içe zip açıldı: paket/ic.zip -> ic/", log)
+
+    def test_tar_gz_gz_ve_7z_intake(self):
+        """8. tur: .tar.gz → repo + belge→raw; .gz → raw/<stem>; .xyz bilinmeyen → raw; bozuklar red."""
+        space = self.new_space()
+        inbox = space / "inbox"
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            for ad, veri in (("proje/tablo.xlsx", b"PK-xlsx-sahte"),
+                             ("proje/src/a.py", b"def a():\n    return 1\n"),
+                             ("proje/README.md", b"# x\n")):
+                ti = tarfile.TarInfo(ad)
+                ti.size = len(veri)
+                tf.addfile(ti, io.BytesIO(veri))
+            kotu = tarfile.TarInfo("../kotu.txt")
+            kotu.size = 3
+            tf.addfile(kotu, io.BytesIO(b"kot"))
+            link = tarfile.TarInfo("proje/link")
+            link.type = tarfile.SYMTYPE
+            link.linkname = "/etc/passwd"
+            tf.addfile(link)
+        (inbox / "arsiv.tar.gz").write_bytes(buf.getvalue())
+        (inbox / "veri.xml.gz").write_bytes(gzip.compress(b"<kok><deger>42</deger></kok>"))
+        (inbox / "dosya.xyz").write_bytes(b"taninmayan-ikili-icerik")
+        (inbox / "bozuk.tar").write_bytes(b"bu tar degil")
+        (inbox / "bozuk.gz").write_bytes(b"bu gzip degil")
+        rc, out = self.run_inproc(space, "--once", "--stages", "intake,status")
+        self.assertEqual(rc, 0, out)
+        raw, repos = space / "sources" / "raw", space / "sources" / "repos"
+        self.assertTrue((repos / "arsiv" / "tablo.xlsx").is_file())
+        self.assertTrue((repos / "arsiv" / "src" / "a.py").is_file())
+        self.assertTrue((repos / "arsiv.tar.gz").is_file())
+        self.assertFalse((repos / "arsiv" / "kotu.txt").exists())
+        self.assertFalse((repos / "arsiv" / "link").exists())
+        self.assertTrue((raw / "arsiv__tablo.xlsx").is_file())
+        self.assertEqual((raw / "veri.xml").read_text(encoding="utf-8"), "<kok><deger>42</deger></kok>")
+        self.assertTrue((raw / "_arsivler" / "veri.xml.gz").is_file())
+        self.assertTrue((raw / "dosya.xyz").is_file())
+        onk = raw / "rejected" / "on_kontrol"
+        self.assertTrue((onk / "bozuk.tar").is_file())
+        self.assertTrue((onk / "bozuk.gz").is_file())
+        self.assertFalse((repos / "bozuk").exists())
+        self.assertFalse((raw / "bozuk").exists())
+        st = read_status(space)
+        note = st["stages"]["intake"]["note"]
+        self.assertIn("alinan=2", note)   # gz + bilinmeyen .xyz
+        self.assertIn("red=2", note)      # bozuk tar + bozuk gz
+        self.assertIn("repo=1", note)
+        self.assertIn("ic_belge=1", note)
+        log = read_log(space)
+        self.assertIn("intake: tar alindi: arsiv.tar.gz -> sources/repos/arsiv/", log)
+        self.assertIn("intake: gz alindi: veri.xml.gz -> sources/raw/veri.xml", log)
+        self.assertIn("bilinmeyen uzanti, ikili katalog adayi): dosya.xyz", log)
+        self.assertIn("RED gecersiz tar", log)
+        self.assertIn("RED gecersiz gz", log)
+
+
+class ArsivBz2XzTests(GrinderTestBase):
+    """M12: .tar.bz2/.tbz2/.tbz/.tar.xz/.txz (tarfile bz2/xz) + tek dosya .bz2/.xz."""
+
+    def test_tar_bz2_tar_xz_ve_tek_bz2_xz_cli(self):
+        space = self.new_space()
+        inbox = space / "inbox"
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:bz2") as tf:
+            for ad, veri in (("proje/tablo.xlsx", b"PK-xlsx-sahte"),
+                             ("proje/resim.png", b"\x89PNG\r\n\x1a\n" + b"x" * 8),
+                             ("proje/src/app.py", b"def bz_fonk():\n    return 1\n")):
+                ti = tarfile.TarInfo(ad)
+                ti.size = len(veri)
+                tf.addfile(ti, io.BytesIO(veri))
+        (inbox / "belgeli.tar.bz2").write_bytes(buf.getvalue())
+        buf2 = io.BytesIO()
+        with tarfile.open(fileobj=buf2, mode="w:xz") as tf:
+            veri = b"%PDF-1.4 sahte pdf"
+            ti = tarfile.TarInfo("paket/belge.pdf")
+            ti.size = len(veri)
+            tf.addfile(ti, io.BytesIO(veri))
+        (inbox / "paket.tar.xz").write_bytes(buf2.getvalue())
+        (inbox / "veri.xml.bz2").write_bytes(bz2.compress(b"<kok><deger>7</deger></kok>"))
+        (inbox / "notlar.txt.xz").write_bytes(lzma.compress(b"xz ile sikistirilmis metin"))
+        rc, out = self.run_inproc(space, "--once", "--stages", "intake,status")
+        self.assertEqual(rc, 0, out)
+        raw, repos = space / "sources" / "raw", space / "sources" / "repos"
+        self.assertTrue((repos / "belgeli" / "tablo.xlsx").is_file())
+        self.assertTrue((repos / "belgeli" / "src" / "app.py").is_file())
+        self.assertTrue((repos / "belgeli.tar.bz2").is_file())
+        self.assertTrue((repos / "paket" / "belge.pdf").is_file())
+        self.assertTrue((repos / "paket.tar.xz").is_file())
+        self.assertTrue((raw / "belgeli__tablo.xlsx").is_file())
+        self.assertTrue((raw / "belgeli__resim.png").is_file())
+        self.assertTrue((raw / "paket__belge.pdf").is_file())
+        self.assertEqual((raw / "veri.xml").read_text(encoding="utf-8"), "<kok><deger>7</deger></kok>")
+        self.assertEqual((raw / "notlar.txt").read_text(encoding="utf-8"), "xz ile sikistirilmis metin")
+        self.assertTrue((raw / "_arsivler" / "veri.xml.bz2").is_file())
+        self.assertTrue((raw / "_arsivler" / "notlar.txt.xz").is_file())
+        st = read_status(space)
+        note = st["stages"]["intake"]["note"]
+        self.assertIn("alinan=2", note)   # tek dosya bz2 + xz
+        self.assertIn("red=0", note)
+        self.assertIn("repo=2", note)
+        self.assertIn("ic_belge=3", note)
+        log = read_log(space)
+        self.assertIn("intake: tar alindi: belgeli.tar.bz2 -> sources/repos/belgeli/", log)
+        self.assertIn("intake: tar alindi: paket.tar.xz -> sources/repos/paket/", log)
+        self.assertIn("intake: bz2 alindi: veri.xml.bz2 -> sources/raw/veri.xml", log)
+        self.assertIn("intake: xz alindi: notlar.txt.xz -> sources/raw/notlar.txt", log)
+        # bozuk .tar.bz2 → on_kontrol
+        (inbox / "bozuk.tar.bz2").write_bytes(b"bu bz2 degil " + bytes(range(64)))
+        rc2, out2 = self.run_inproc(space, "--once", "--stages", "intake,status")
+        self.assertEqual(rc2, 0, out2)
+        self.assertIn("red=1", read_status(space)["stages"]["intake"]["note"])
+        self.assertTrue((raw / "rejected" / "on_kontrol" / "bozuk.tar.bz2").is_file())
+        self.assertFalse((repos / "bozuk").exists())
+        self.assertIn("RED gecersiz tar", read_log(space))
+
+
+@unittest.skipUnless(load_grind()._7z_exe(), "7z.exe yok")
+class ArsivC2Tests(GrinderTestBase):
+    """C2: .7z/.rar (7z.exe) intake + limit; 7z yoksa katalog yedeği ayrı sınıfta."""
+
+    def _7z_yap(self, kaynak: Path, hedef: Path, tur: str = "7z"):
+        exe = load_grind()._7z_exe()
+        r = subprocess.run([exe, "a", f"-t{tur}", "-bd", "-bso0", "-bsp0", str(hedef), kaynak.name],
+                           cwd=str(kaynak.parent), capture_output=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout[-300:] + r.stderr[-300:])
+        return hedef
+
+    def test_gercek_7z_intake_belge_yonlendirme_ve_limit(self):
+        mod = load_grind()
+        space = self.new_space()
+        inbox = space / "inbox"
+        src = self.tmp / "kaynak"
+        (src / "icerik" / "src").mkdir(parents=True)
+        (src / "icerik" / "tablo.xlsx").write_bytes(b"PK-sahte-xlsx-icerik")
+        (src / "icerik" / "resim.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 8)
+        (src / "icerik" / "src" / "app.py").write_text("def a():\n    return 1\n", encoding="utf-8")
+        (src / "icerik" / "not.txt").write_text("not", encoding="utf-8")
+        arsiv = self._7z_yap(src / "icerik", self.tmp / "paketli.7z")
+        shutil.copyfile(arsiv, inbox / "paketli.7z")
+        rc, out = self.run_inproc(space, "--once", "--stages", "intake,status")
+        self.assertEqual(rc, 0, out)
+        raw, repos = space / "sources" / "raw", space / "sources" / "repos"
+        self.assertTrue((repos / "paketli" / "tablo.xlsx").is_file())
+        self.assertTrue((repos / "paketli" / "src" / "app.py").is_file())
+        self.assertTrue((repos / "paketli" / "not.txt").is_file())
+        self.assertTrue((repos / "paketli.7z").is_file())
+        self.assertFalse((raw / "paketli.7z").exists())
+        self.assertTrue((raw / "paketli__tablo.xlsx").is_file())
+        self.assertTrue((raw / "paketli__resim.png").is_file())
+        st = read_status(space)
+        note = st["stages"]["intake"]["note"]
+        self.assertIn("repo=1", note)
+        self.assertIn("ic_belge=2", note)
+        log = read_log(space)
+        self.assertIn("intake: 7z alindi: paketli.7z -> sources/repos/paketli/", log)
+        self.assertIn("zip içi belge → raw: paketli/tablo.xlsx -> sources/raw/paketli__tablo.xlsx", log)
+        # limit parametreleri (küçük limit → ValueError; yarım tmp/hedef yok)
+        limdir = self.tmp / "limit"
+        limdir.mkdir()
+        with self.assertRaises(ValueError):
+            mod._7z_coz(arsiv, limdir / "h1", max_uyeler=1)
+        with self.assertRaises(ValueError):
+            mod._7z_coz(arsiv, limdir / "h2", max_boyut_mb=0)
+        self.assertEqual(list(limdir.glob("h*.tmp7z_*")), [])
+        self.assertFalse((limdir / "h1").exists())
+        self.assertFalse((limdir / "h2").exists())
+
+    def test_bozuk_7z_ve_sahte_rar_red(self):
+        space = self.new_space()
+        inbox = space / "inbox"
+        (inbox / "bozuk.7z").write_bytes(b"bu bir 7z degil " + bytes(range(64)))
+        (inbox / "sahte.rar").write_bytes(b"Rar! bu da sahte " + bytes(range(64)))
+        rc, out = self.run_inproc(space, "--once", "--stages", "intake,status")
+        self.assertEqual(rc, 0, out)
+        st = read_status(space)
+        note = st["stages"]["intake"]["note"]
+        self.assertIn("red=2", note)
+        self.assertIn("desteklenmeyen=0", note)
+        self.assertNotIn("repo=", note)
+        onk = space / "sources" / "raw" / "rejected" / "on_kontrol"
+        self.assertTrue((onk / "bozuk.7z").is_file())
+        self.assertTrue((onk / "sahte.rar").is_file())
+        self.assertFalse((space / "sources" / "repos" / "bozuk").exists())
+        self.assertFalse((space / "sources" / "repos" / "sahte").exists())
+        log = read_log(space)
+        self.assertIn("RED gecersiz 7z", log)
+        self.assertIn("RED gecersiz rar", log)
+
+
+class ArsivKatalogFallbackTests(GrinderTestBase):
+    def test_7z_yoksa_raw_ikili_katalog_uyarisi(self):
+        mod = load_grind()
+        space = self.new_space()
+        (space / "inbox" / "arsiv.7z").write_bytes(b"7z\xbc\xaf\x27\x1c sahte")
+        with mock.patch.object(mod, "_7z_exe", return_value=None):
+            rc, out = self.run_inproc(space, "--once", "--stages", "intake,status")
+        self.assertEqual(rc, 0, out)
+        raw = space / "sources" / "raw"
+        self.assertTrue((raw / "arsiv.7z").is_file())
+        self.assertFalse((space / "sources" / "repos" / "arsiv").exists())
+        s2 = space / "sources" / "repos" / "arsiv.7z"
+        self.assertFalse(s2.exists())
+        st = read_status(space)
+        self.assertEqual(st["stages"]["intake"]["note"], "alinan=1 kopya=0 red=0 desteklenmeyen=0")
+        log = read_log(space)
+        self.assertIn("UYARI: 7z yok, arşiv katalog olarak alındı: arsiv.7z", log)
 
 
 if __name__ == "__main__":

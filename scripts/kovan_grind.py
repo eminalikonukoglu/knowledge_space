@@ -12,8 +12,11 @@ metin/gorsel: txt md docx xlsx xlsm xls ods pptx csv tsv html htm epub ipynb jso
 xml sql js ts c cpp java go rs sh ps1 tex rst rtf png jpg ...). `inbox/<klasor>` (adi `_` ile
 baslamayan) repo adayidir: sources/repos/<slug>/ altina tasinir ve repo_donustur ile islenir.
 `.zip` dosyalari repo_donustur.zip_coz ile guvenli acilir -> sources/repos/<slug>/ + arsiv
-sources/repos/<slug>.zip. Taninmayan uzantilar (.bin .exe .iso ...) da sources/raw'a KABUL edilir
-(metin_donustur ikili katalog sayfasi yazar); `_desteklenmeyen` klasoru artik kullanilmaz.
+sources/repos/<slug>.zip. 8. tur: `.tar/.tar.gz/.tgz` guvenli acilir (tarfile), `.gz` tek dosya
+sources/raw/<stem>'e acilir; arsiv/repo agacindaki ic ice zipler (<=2 seviye) acilir ve ofis/pdf/
+gorsel belgeler sources/raw/<slug>__<duz-ad>.<uzanti> olarak kopyalanir (metin/office/gorsel
+hatlarinda islenir). Taninmayan uzantilar (.bin .exe .iso .7z .rar ...) da sources/raw'a KABUL
+edilir (metin_donustur ikili katalog sayfasi yazar); `_desteklenmeyen` klasoru artik kullanilmaz.
 Gizli adli dosyalar (.env, id_rsa, *.pem ...) icerik okunmadan sources/raw/rejected/gizli/ altina gider.
 
 Kullanim:
@@ -29,7 +32,10 @@ from __future__ import annotations
 
 import argparse
 import ast
+import bz2
 import collections
+import gzip
+import lzma
 import hashlib
 import importlib
 import json
@@ -41,6 +47,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import zipfile
@@ -74,9 +81,23 @@ except Exception:  # pragma: no cover
 
 METIN_DESTEKLENEN = tuple(getattr(_metin_mod, "DESTEKLENEN", ()) or _METIN_YEDEK)
 OFIS_EXTS = tuple(getattr(_ofis_mod, "DESTEKLENEN", ()) or _OFIS_YEDEK)
-SUPPORTED_EXTS = tuple(dict.fromkeys((".pdf", ".py", ".zip") + METIN_DESTEKLENEN))
+GORSEL_EXTS = tuple(getattr(_metin_mod, "GORSEL_UZANTILARI",
+                            (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tiff", ".tif", ".heic", ".avif")))
+# 8. tur + C2 + M12: arsiv uzantilari (tar.gz/bz2/xz + tek gz/bz2/xz + 7z/rar) desteklenen kumede
+SUPPORTED_EXTS = tuple(dict.fromkeys(
+    (".pdf", ".py", ".zip", ".tar", ".tgz", ".tar.gz", ".tbz2", ".tbz", ".tar.bz2",
+     ".txz", ".tar.xz", ".gz", ".bz2", ".xz", ".7z", ".rar") + METIN_DESTEKLENEN))
 # gizlilik_tara.dosya_denetle bu ofis uzantilarinda uygulanir; .xls eski OLE basligi normaldir -> HARIC
 OFIS_DENETLE_EXTS = (".xlsx", ".xlsm", ".pptx", ".csv", ".tsv", ".html", ".htm", ".epub", ".ipynb", ".ods")
+# zip/repo içinden raw'a kopyalanacak belge/görsel uzantıları (OFIS_EXTS + .pdf + GORSEL_EXTS)
+IC_BELGE_EXTS = tuple(dict.fromkeys(tuple(OFIS_EXTS) + (".pdf",) + tuple(GORSEL_EXTS)))
+ARSIV_MAX_UYE = 5000
+ARSIV_MAX_MB = 200
+IC_ARSIV_DERINLIK = 3     # iç içe arşiv taraması: kök + 2 alt klasör (4. seviye açılmaz)
+ARSIV_MAX_IC_SEVIYE = IC_ARSIV_DERINLIK  # geriye uyum adı
+GZ_MAX_BAYT = ARSIV_MAX_MB * 1024 * 1024
+IC_ARSIV_UZANTILARI = (".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tbz",
+                        ".tar.xz", ".txz", ".gz", ".bz2", ".xz", ".7z", ".rar")
 
 
 # --------------------------------------------------------------------------- #
@@ -528,6 +549,526 @@ def _repo_hedef_slug(space: Path, ad: str) -> str:
         i += 1
 
 
+# --------------------------------------------------------------------------- #
+# 8. tur: arşiv çıkarma (zip/tar/gz) + arşiv/repo içi belge yönlendirme
+# --------------------------------------------------------------------------- #
+def _arsiv_turu(ad: str):
+    """Dosya adına göre arşiv türü: 'zip'|'tar'|'gz'|'bz2'|'xz'|'7z'|'rar'|None.
+
+    Çok parçalı tar uzantıları (.tar.gz/.tgz/.tar.bz2/.tbz2/.tbz/.tar.xz/.txz) → 'tar';
+    tek dosya sıkıştırmalar (.gz/.bz2/.xz) → kendi adları.
+    """
+    a = (ad or "").lower()
+    if a.endswith(".zip"):
+        return "zip"
+    if (a.endswith(".tar.gz") or a.endswith(".tgz") or a.endswith(".tar.bz2")
+            or a.endswith(".tbz2") or a.endswith(".tbz") or a.endswith(".tar.xz")
+            or a.endswith(".txz") or a.endswith(".tar")):
+        return "tar"
+    if a.endswith(".7z"):
+        return "7z"
+    if a.endswith(".rar"):
+        return "rar"
+    if a.endswith(".gz"):
+        return "gz"
+    if a.endswith(".bz2"):
+        return "bz2"
+    if a.endswith(".xz"):
+        return "xz"
+    return None
+
+
+_TAR_UZANTILARI = (".tar.bz2", ".tar.xz", ".tar.gz", ".tbz2", ".tbz", ".txz", ".tgz", ".tar")
+
+
+def _arsiv_govde(ad: str) -> str:
+    """Arşiv adından uzantıları atılmış gövde: 'a.tar.bz2' → 'a', 'veri.xml.bz2' → 'veri.xml'."""
+    a = ad or ""
+    low = a.lower()
+    for uz in _TAR_UZANTILARI + (".zip", ".7z", ".rar", ".gz", ".bz2", ".xz"):
+        if low.endswith(uz):
+            return a[: -len(uz)]
+    return Path(a).stem
+
+
+def _arsiv_uzantisi(ad: str) -> str:
+    """Arşiv dosyasının korunacak uzantısı (.tar.bz2 → '.tar.bz2', .tbz2 → '.tbz2', .7z → '.7z')."""
+    low = (ad or "").lower()
+    for uz in _TAR_UZANTILARI + (".zip", ".7z", ".rar"):
+        if low.endswith(uz):
+            return uz
+    return Path(ad).suffix.lower() or ".arsiv"
+
+
+def _tekil_dizin(klasor: Path, ad: str) -> Path:
+    """klasor/ad yolunda henüz var olmayan tekil dizin yolu (çakışmada ad-2, ad-3…)."""
+    aday = klasor / ad
+    if not aday.exists():
+        return aday
+    i = 2
+    while True:
+        cand = klasor / f"{ad}-{i}"
+        if not cand.exists():
+            return cand
+        i += 1
+
+
+def _tar_guvenli_yol(ad: str):
+    """tar üye adı → (parçalar|None, atlama nedeni). Mutlak/sürücü/.. yolları ve çöp dosyaları atar."""
+    ad = (ad or "").replace("\\", "/")
+    if not ad:
+        return None, "bos-ad"
+    if ad.startswith("/") or re.match(r"^[A-Za-z]:", ad):
+        return None, ad
+    parcalar = []
+    for p in ad.split("/"):
+        if p in ("", "."):
+            continue
+        if p == "..":
+            return None, ad
+        parcalar.append(p)
+    if not parcalar:
+        return None, ad
+    if parcalar[0] == "__MACOSX" or parcalar[-1] in (".DS_Store", "Thumbs.db"):
+        return None, ad
+    return parcalar, None
+
+
+def _tar_coz(tar_path, hedef_dir, max_uyeler: int = ARSIV_MAX_UYE,
+             max_boyut_mb: int = ARSIV_MAX_MB) -> dict:
+    """Güvenli tar/tar.gz/tgz açıcı (stdlib tarfile; zip_coz ile aynı dönüş şekli).
+
+    Limitler: üye > 5000 veya açılmış toplam > 200 MB → ValueError. Symlink/hardlink/aygıt/fifo
+    üyeleri, `..`/mutlak/sürücü yollu üyeler, __MACOSX/.DS_Store/Thumbs.db atlanır; tek kök klasör
+    kırpılır; var olan dosyanın üzerine yazılmaz. Bozuk/okunamayan arşiv → ValueError.
+    """
+    tar_path, hedef_dir = Path(tar_path), Path(hedef_dir)
+    max_bayt = int(float(max_boyut_mb) * 1024 * 1024)
+    try:
+        tf = tarfile.open(str(tar_path), mode="r:*")
+    except (tarfile.TarError, OSError, EOFError) as e:
+        raise ValueError(f"geçersiz tar: {e}") from e
+    with tf:
+        try:
+            uyeler = tf.getmembers()
+        except (tarfile.TarError, OSError, EOFError) as e:
+            raise ValueError(f"geçersiz tar: {e}") from e
+        if len(uyeler) > max_uyeler:
+            raise ValueError(f"tar çok büyük: {len(uyeler)} üye")
+        bildirilen = sum(max(0, int(getattr(m, "size", 0) or 0)) for m in uyeler if m.isfile())
+        if bildirilen > max_bayt:
+            raise ValueError(f"tar çok büyük: {bildirilen / 1048576:.1f} MB")
+        atlanan = []
+        adaylar = []
+        for m in uyeler:
+            if m.isdir():
+                continue
+            if not m.isfile():  # symlink / hardlink / aygıt / fifo → atla
+                atlanan.append(f"{m.name} (link/aygit uye atlandi)")
+                continue
+            parcalar, neden = _tar_guvenli_yol(m.name)
+            if parcalar is None:
+                atlanan.append(neden or m.name)
+                continue
+            adaylar.append((m, parcalar))
+        kok_kirpildi = False
+        if adaylar and all(len(p) >= 2 for _m, p in adaylar):
+            if len({p[0] for _m, p in adaylar}) == 1:
+                kok_kirpildi = True
+                adaylar = [(m, p[1:]) for m, p in adaylar]
+        hedef_dir.mkdir(parents=True, exist_ok=True)
+        kok_r = hedef_dir.resolve()
+        dosya = 0
+        toplam = 0
+        for m, parcalar in adaylar:
+            try:
+                hedef = (kok_r / Path(*parcalar)).resolve()
+                hedef.relative_to(kok_r)
+            except (ValueError, OSError):
+                atlanan.append(m.name)
+                continue
+            if hedef.exists():  # üzerine yazma: tekil ad
+                i = 2
+                while True:
+                    cand = hedef.with_name(f"{hedef.stem}-{i}{hedef.suffix}")
+                    if not cand.exists():
+                        hedef = cand
+                        break
+                    i += 1
+            try:
+                hedef.parent.mkdir(parents=True, exist_ok=True)
+                kaynak = tf.extractfile(m)
+                if kaynak is None:
+                    atlanan.append(m.name)
+                    continue
+                try:
+                    with open(hedef, "wb") as out:
+                        while True:
+                            parca = kaynak.read(65536)
+                            if not parca:
+                                break
+                            toplam += len(parca)
+                            if toplam > max_bayt:
+                                raise ValueError(f"tar çok büyük: açılmış > {max_boyut_mb} MB")
+                            out.write(parca)
+                except ValueError:
+                    try:
+                        hedef.unlink()
+                    except OSError:
+                        pass
+                    raise
+                dosya += 1
+            except ValueError:
+                raise
+            except (tarfile.TarError, OSError, EOFError) as e:
+                raise ValueError(f"geçersiz tar: {e}") from e
+    return {"dosya": dosya, "bayt": toplam, "atlanan": atlanan[:20], "kok_kirpildi": kok_kirpildi}
+
+
+def _tek_ac(src: Path, raw_dir: Path, tur: str = "gz", max_bayt: int = GZ_MAX_BAYT) -> Path:
+    """Tek dosyalık sıkıştırılmış arşivi (.gz/.bz2/.xz) güvenle açar → raw_dir/<govde> (atomik).
+
+    `gzip.open`/`bz2.open`/`lzma.open` ile 64 KB parça kopyalama; açılmış boyut > max_bayt
+    (varsayılan 200 MB) → ValueError("arşiv çok büyük: …"); bozuk/şifreli veri → ValueError/OSError;
+    geçici dosya (`.<ad>.tmp_<tur>_<pid>`) hata halinde silinir; var olan hedefe çakışmada `_2`.
+    """
+    uz = {"gz": ".gz", "bz2": ".bz2", "xz": ".xz"}.get(tur)
+    if uz is None:
+        raise ValueError(f"bilinmeyen tek arşiv türü: {tur}")
+    ad = src.name[: -len(uz)] if src.name.lower().endswith(uz) else src.name
+    ad = ad.strip()
+    if not ad or ad in (".", "..") or "/" in ad or "\\" in ad:
+        raise ValueError(f"geçersiz {tur} çıktı adı")
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    gecici = raw_dir / f".{ad}.tmp_{tur}_{os.getpid()}"
+    acici = {"gz": gzip.open, "bz2": bz2.open, "xz": lzma.open}[tur]
+    try:
+        toplam = 0
+        with acici(str(src), "rb") as girdi, open(gecici, "wb") as cikti:
+            while True:
+                parca = girdi.read(65536)
+                if not parca:
+                    break
+                toplam += len(parca)
+                if toplam > max_bayt:
+                    raise ValueError(f"arşiv çok büyük: {tur} açılmış > {max_bayt // 1048576} MB")
+                cikti.write(parca)
+        hedef = raw_dir / ad
+        if hedef.exists():
+            hedef = unique_dest(raw_dir, ad)
+        _replace(gecici, hedef)
+        return hedef
+    except Exception:
+        try:
+            gecici.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _gz_ac(src: Path, raw_dir: Path, max_bayt: int = GZ_MAX_BAYT) -> Path:
+    """Tek dosyalık .gz'yi güvenle açar → sources/raw/<stem> (geçici dosya + atomik ad)."""
+    return _tek_ac(src, raw_dir, "gz", max_bayt)
+
+
+def _bz2_ac(src: Path, raw_dir: Path, max_bayt: int = GZ_MAX_BAYT) -> Path:
+    """Tek dosyalık .bz2'yi güvenle açar → raw_dir/<stem> (bkz. `_tek_ac`)."""
+    return _tek_ac(src, raw_dir, "bz2", max_bayt)
+
+
+def _xz_ac(src: Path, raw_dir: Path, max_bayt: int = GZ_MAX_BAYT) -> Path:
+    """Tek dosyalık .xz'yi güvenle açar → raw_dir/<stem> (bkz. `_tek_ac`)."""
+    return _tek_ac(src, raw_dir, "xz", max_bayt)
+
+
+def _7z_exe():
+    """7z.exe yolu: KOVAN_7Z_EXE env → PATH (7z/7za) → Program Files 7-Zip; yoksa None."""
+    adaylar = [os.environ.get("KOVAN_7Z_EXE", ""), shutil.which("7z") or "", shutil.which("7za") or ""]
+    pf = os.environ.get("ProgramFiles") or r"C:\Program Files"
+    pf86 = os.environ.get("ProgramFiles(x86)") or r"C:\Program Files (x86)"
+    adaylar += [str(Path(pf) / "7-Zip" / "7z.exe"), str(Path(pf86) / "7-Zip" / "7z.exe")]
+    for aday in adaylar:
+        try:
+            if aday and Path(aday).is_file():
+                return str(aday)
+        except OSError:
+            continue
+    return None
+
+
+def _7z_liste_ayristir(cikti: str) -> list:
+    """`7z l -slt -ba` çıktısını [{Path, Size, Attributes, ...}, ...] bloklarına ayırır."""
+    uyeler, blok = [], {}
+    for satir in (cikti or "").splitlines():
+        if not satir.strip():
+            if blok:
+                uyeler.append(blok)
+                blok = {}
+            continue
+        if " = " in satir:
+            k, v = satir.split(" = ", 1)
+            blok[k.strip()] = v.strip()
+    if blok:
+        uyeler.append(blok)
+    return uyeler
+
+
+def _7z_coz(arsiv, hedef_dir, max_uyeler: int = ARSIV_MAX_UYE,
+            max_boyut_mb: int = ARSIV_MAX_MB, timeout: int = 300) -> dict:
+    """7z.exe ile güvenli .7z/.rar açıcı (zip_coz/_tar_coz ile aynı dönüş şekli + "hedef").
+
+    7z yoksa ValueError("7z bulunamadı"). Limitler: üye > max_uyeler veya açılmış toplam >
+    max_boyut_mb → ValueError; `..`/mutlak/sürücü yollu ve symlink/hardlink üyeleri atlanır
+    (çıkarılan ağaçta symlink'ler ayrıca silinir, hedef dışına kaçış reddedilir); tek kök klasör
+    kırpılır; geçici `.tmp7z_<pid>` hedefine çıkarılıp atomik taşınır (çakışmada `-2`).
+    Bozuk/şifreli arşiv veya 7z hatası → ValueError.
+    """
+    arsiv, hedef_dir = Path(arsiv), Path(hedef_dir)
+    exe = _7z_exe()
+    if not exe:
+        raise ValueError("7z bulunamadı")
+    max_bayt = int(float(max_boyut_mb) * 1024 * 1024)
+    no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    try:
+        p = subprocess.run([exe, "l", "-slt", "-ba", "-sccUTF-8", str(arsiv)],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           timeout=min(120, max(1, int(timeout))), creationflags=no_win)
+    except subprocess.TimeoutExpired as e:
+        raise ValueError("7z listeleme zaman aşımı") from e
+    except OSError as e:
+        raise ValueError(f"7z çalıştırılamadı: {e}") from e
+    cikti = (p.stdout or b"").decode("utf-8", errors="replace")
+    if p.returncode != 0:
+        son = next((s.strip() for s in reversed(cikti.splitlines()) if s.strip()), "")
+        raise ValueError(f"7z arşiv okunamadı: rc={p.returncode}" + (f" ({son[:120]})" if son else ""))
+    uyeler = _7z_liste_ayristir(cikti)
+    if len(uyeler) > max_uyeler:
+        raise ValueError(f"arşiv çok büyük: {len(uyeler)} üye")
+    atlanan = []
+    bildirilen = 0
+    for b in uyeler:
+        yol = (b.get("Path") or "").strip()
+        if not yol:
+            continue
+        attr = (b.get("Attributes") or "").strip()
+        if b.get("Folder") == "+" or attr.startswith("D"):
+            continue  # dizin
+        if ("Symbolic Link" in b) or ("Hard Link" in b):
+            atlanan.append(f"{yol} (link uye atlandi)")
+            continue
+        if not _tar_guvenli_yol(yol)[0]:
+            atlanan.append(yol)
+            continue
+        try:
+            bildirilen += max(0, int(float(b.get("Size") or 0)))
+        except (TypeError, ValueError):
+            pass
+        if bildirilen > max_bayt:
+            raise ValueError(f"arşiv çok büyük: {bildirilen / 1048576:.1f} MB")
+
+    tmp = hedef_dir.parent / f"{hedef_dir.name}.tmp7z_{os.getpid()}"
+    if tmp.exists():
+        shutil.rmtree(tmp, ignore_errors=True)
+    hedef_dir.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        try:
+            p2 = subprocess.run([exe, "x", "-y", "-bd", "-bso0", "-bsp0", "-sccUTF-8",
+                                 f"-o{tmp}", str(arsiv)],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                timeout=timeout, creationflags=no_win)
+        except subprocess.TimeoutExpired as e:
+            raise ValueError("7z çıkarma zaman aşımı") from e
+        except OSError as e:
+            raise ValueError(f"7z çalıştırılamadı: {e}") from e
+        if p2.returncode != 0:
+            cikti2 = (p2.stdout or b"").decode("utf-8", errors="replace")
+            son = next((s.strip() for s in reversed(cikti2.splitlines()) if s.strip()), "")
+            raise ValueError(f"7z çıkarma başarısız: rc={p2.returncode}" + (f" ({son[:120]})" if son else ""))
+        if not tmp.is_dir():
+            raise ValueError("7z çıktı klasörü yok")
+        tmp_r = tmp.resolve()
+        # güvenlik: symlink'leri kaldır, tmp dışına çıkan yolu reddet
+        for p in list(tmp.rglob("*")):
+            try:
+                if p.is_symlink():
+                    atlanan.append(p.relative_to(tmp).as_posix() + " (link atlandi)")
+                    p.unlink()
+                    continue
+                p.resolve().relative_to(tmp_r)
+            except (ValueError, OSError):
+                raise ValueError("7z güvenlik ihlali: hedef dışına çıkan yol")
+        # tek kök klasör kırp
+        ustler = list(tmp.iterdir())
+        kok_kirpildi = False
+        if len(ustler) == 1 and ustler[0].is_dir() and not ustler[0].is_symlink():
+            kok = ustler[0]
+            for c in list(kok.iterdir()):
+                shutil.move(str(c), str(tmp / c.name))
+            try:
+                kok.rmdir()
+            except OSError:
+                pass
+            kok_kirpildi = True
+        dosya = bayt = 0
+        for f in tmp.rglob("*"):
+            try:
+                if f.is_file() and not f.is_symlink():
+                    dosya += 1
+                    bayt += f.stat().st_size
+            except OSError:
+                continue
+        if bayt > max_bayt:
+            raise ValueError(f"arşiv çok büyük: açılmış {bayt / 1048576:.1f} MB")
+        if hedef_dir.exists():
+            hedef_dir = _tekil_dizin(hedef_dir.parent, hedef_dir.name)
+        shutil.move(str(tmp), str(hedef_dir))
+    except Exception:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    return {"dosya": dosya, "bayt": bayt, "atlanan": atlanan[:20],
+            "kok_kirpildi": kok_kirpildi, "hedef": str(hedef_dir)}
+
+
+def _guvenli_ad_parcasi(s: str) -> str:
+    """raw kopya adı için parça temizliği: boşluk→'-', güvenli olmayan karakter→'-'."""
+    s = (s or "").replace(" ", "-")
+    s = re.sub(r"[^\w.\-]+", "-", s, flags=re.UNICODE)
+    s = re.sub(r"-{2,}", "-", s).strip("-._")
+    return s or "belge"
+
+
+def _ic_raw_adi(slug: str, rel_yol: str, uzanti: str) -> str:
+    """sources/repos/<slug>/ içindeki göreli yolu raw adına çevirir: <slug>__<düz-ad><uzantı>.
+
+    Ör. 'src/docs/rapor final.xlsx' → '<slug>__src__docs__rapor-final.xlsx'; gövde ≤ 90 kar.
+    """
+    parcalar = [p for p in str(rel_yol).replace("\\", "/").split("/") if p and p not in (".", "..")]
+    if not parcalar:
+        parcalar = ["belge"]
+    son = Path(parcalar[-1])
+    parcalar[-1] = son.stem if son.suffix else parcalar[-1]
+    duz = "__".join(_guvenli_ad_parcasi(x) for x in parcalar)
+    uz = re.sub(r"[^A-Za-z0-9.]+", "", uzanti or "").lower()
+    if uz and not uz.startswith("."):
+        uz = "." + uz
+    if len(duz) > 90:
+        duz = duz[:90].rstrip("-._")
+    return f"{slug}__{duz}{uz}"
+
+
+def _ic_belgeleri_rawa_yonlendir(space: Path, slug: str, hedef_dir: Path, n: dict,
+                                 log: "GrindLog", tag: str) -> int:
+    """Arşiv/repo ağacındaki ofis/pdf/görsel dosyalarını sources/raw/<slug>__<düz-ad>.<uz> kopyalar.
+
+    Dosyalar repo klasöründe kalır (repo_donustur 'atlandi' der); raw kopyası convert aşamasında
+    normal hatlarla (metin_donustur/ofis_donustur/marker_runner/gorsel) işlenir. Sayaç: n["ic_belge"].
+    """
+    raw = space / "sources" / "raw"
+    raw.mkdir(parents=True, exist_ok=True)
+    try:
+        dosyalar = sorted((p for p in hedef_dir.rglob("*") if p.is_file()),
+                          key=lambda p: p.as_posix().lower())
+    except OSError:
+        return 0
+    kopya = 0
+    for p in dosyalar:
+        try:
+            ext = p.suffix.lower()
+            if ext not in IC_BELGE_EXTS:
+                continue
+            rel = p.relative_to(hedef_dir).as_posix()
+            ad = _ic_raw_adi(slug, rel, ext)
+            dst = raw / ad
+            if dst.exists():
+                dst = unique_dest(raw, ad)
+            shutil.copy2(str(p), str(dst))
+            kopya += 1
+            n["ic_belge"] = int(n.get("ic_belge", 0)) + 1
+            log.write(f"intake: zip içi belge → raw: {slug}/{rel} -> sources/raw/{dst.name}", tag)
+        except Exception as e:
+            log.write(f"intake: UYARI iç belge kopyalanamadı: {slug}/{p.name}: {type(e).__name__}: {e}", tag)
+    return kopya
+
+
+def _ic_arsiv_isle(space: Path, slug: str, hedef_dir: Path, n: dict, log: "GrindLog", tag: str,
+                   rd=None, derinlik: int = IC_ARSIV_DERINLIK) -> None:
+    """Çıkarılan ağaçta iç içe arşivleri açar (zip/tar/tar.gz/tgz/gz/7z/rar; en fazla `derinlik`
+    seviye: kök + 2 alt = 3; 4. seviye arşiv açılmaz), sonra belgeleri raw'a yönlendirir.
+
+    Her arşiv kendi yanındaki klasöre açılır (`<govde>/`, çakışmada `-2`…); `.gz` tek dosya
+    `<govde>` olarak aynı klasöre çıkar (ör. `veri.xml.gz` → `veri.xml`). Hatalar `UYARI` loglanır,
+    intake koşusunu öldürmez; aynı arşiv iki kez açılmaz (`islenen` seti).
+    """
+    if rd is None:
+        rd = _load_helper("repo_donustur")
+    derinlik = max(1, int(derinlik))
+    islenen = set()
+    for _tur in range(derinlik):
+        try:
+            adaylar = []
+            for zp in sorted((p for p in hedef_dir.rglob("*") if p.is_file()),
+                             key=lambda p: p.as_posix().lower()):
+                if zp in islenen or _arsiv_turu(zp.name) is None:
+                    continue
+                try:
+                    rel = zp.relative_to(hedef_dir)
+                except ValueError:
+                    continue
+                if len(rel.parts) > derinlik:   # kök dosyası 1; kök+2 alt sınır
+                    continue
+                adaylar.append(zp)
+        except OSError:
+            break
+        if not adaylar:
+            break
+        for zp in adaylar:
+            islenen.add(zp)
+            tur = _arsiv_turu(zp.name)
+            rel_s = zp.relative_to(hedef_dir).as_posix()
+            if tur in ("gz", "bz2", "xz"):
+                try:
+                    hedef_dosya = _tek_ac(zp, zp.parent, tur)
+                    try:
+                        rel_h = hedef_dosya.relative_to(hedef_dir).as_posix()
+                    except ValueError:
+                        rel_h = hedef_dosya.name
+                    log.write(f"intake: iç içe {tur} açıldı: {slug}/{rel_s} -> {rel_h} "
+                              f"({hedef_dosya.stat().st_size} bayt)", tag)
+                except Exception as e:
+                    log.write(f"intake: UYARI iç içe {tur} açılamadı: {slug}/{rel_s} "
+                              f"({type(e).__name__}: {e})", tag)
+                continue
+            hedef2 = None
+            try:
+                hedef2 = _tekil_dizin(zp.parent, _arsiv_govde(zp.name))
+                if tur == "zip":
+                    if rd is None or not hasattr(rd, "zip_coz"):
+                        raise ValueError("zip destegi yok (repo_donustur.zip_coz bulunamadi)")
+                    r2 = rd.zip_coz(zp, hedef2)
+                elif tur == "tar":
+                    r2 = _tar_coz(zp, hedef2)
+                else:  # 7z / rar
+                    r2 = _7z_coz(zp, hedef2)
+                    if r2.get("hedef"):
+                        hedef2 = Path(r2["hedef"])
+                try:
+                    hedef2_rel = hedef2.relative_to(hedef_dir).as_posix()
+                except ValueError:
+                    hedef2_rel = hedef2.name
+                log.write(f"intake: iç içe {tur} açıldı: {slug}/{rel_s} -> {hedef2_rel}/ "
+                          f"({r2.get('dosya', 0)} dosya, {r2.get('bayt', 0)} bayt)", tag)
+            except ValueError as e:
+                if hedef2 is not None:
+                    shutil.rmtree(hedef2, ignore_errors=True)
+                log.write(f"intake: UYARI iç içe {tur} açılamadı: {slug}/{rel_s} ({e})", tag)
+            except Exception as e:
+                if hedef2 is not None:
+                    shutil.rmtree(hedef2, ignore_errors=True)
+                log.write(f"intake: UYARI iç içe {tur} açılamadı: {slug}/{rel_s} "
+                          f"({type(e).__name__}: {e})", tag)
+    _ic_belgeleri_rawa_yonlendir(space, slug, hedef_dir, n, log, tag)
+
+
 def compute_counts(space: Path) -> dict:
     raw = space / "sources" / "raw"
     raw_pdf = 0
@@ -699,7 +1240,7 @@ def stage_intake(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
         mt_destek = set(getattr(mt, "DESTEKLENEN", ()) or METIN_DESTEKLENEN)
         uzantisiz_adlar = frozenset(getattr(mt, "UZANTISIZ_ADLAR", ()) or ())
 
-    n = {"alinan": 0, "kopya": 0, "red": 0, "desteklenmeyen": 0, "repo": 0, "hata": 0}
+    n = {"alinan": 0, "kopya": 0, "red": 0, "desteklenmeyen": 0, "repo": 0, "ic_belge": 0, "hata": 0}
     known_hashes = None  # {sha256: raw_dosya_adi} - ilk desteklenen dosyada tembel kurulur
     if repo_dirs:
         log.write(f"intake: {len(files)} dosya + {len(repo_dirs)} repo klasoru bulundu", tag)
@@ -717,6 +1258,7 @@ def stage_intake(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
             log.write(f"intake: RED {neden}: {src.name} -> rejected/on_kontrol/{dst.name}", tag)
 
     # 1) repo klasorleri: inbox/<klasor> -> sources/repos/<slug>/ (alt klasorler dahil tasinir)
+    #    ardindan ic ice zipler acilir + ofis/pdf/gorsel belgeler sources/raw'a kopyalanir (8. tur)
     for kaynak in repo_dirs:
         try:
             slug = _repo_hedef_slug(space, kaynak.name)
@@ -725,6 +1267,10 @@ def stage_intake(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
             shutil.move(str(kaynak), str(dst))
             n["repo"] += 1
             log.write(f"intake: repo alindi: {kaynak.name} -> sources/repos/{slug}/", tag)
+            try:
+                _ic_arsiv_isle(space, slug, dst, n, log, tag, rd=rd)
+            except Exception as e:
+                log.write(f"intake: UYARI repo içi arşiv/belge işlenemedi: {kaynak.name}: {type(e).__name__}: {e}", tag)
         except Exception as e:
             n["hata"] += 1
             log.write(f"intake: HATA repo {kaynak.name}: {type(e).__name__}: {e}", tag)
@@ -743,6 +1289,7 @@ def stage_intake(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
                     continue
 
             ext = src.suffix.lower()
+            arsiv_turu = _arsiv_turu(src.name)
             uzantisiz_metin = bool(uzantisiz_adlar and src.name.casefold() in uzantisiz_adlar)
             bilinmeyen = (ext not in SUPPORTED_EXTS) and not uzantisiz_metin
 
@@ -757,28 +1304,65 @@ def stage_intake(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
 
             uyarilar = []
             red_neden = None
-            zip_sonuc = None
+            arsiv_sonuc = None
+            tek_hedef = None
             if ext == ".pdf":
                 with open(src, "rb") as f:
                     head = f.read(1024)
                 if b"%PDF-" not in head:
                     red_neden = "PDF imzasi yok"
-            elif ext == ".zip":
+            elif arsiv_turu == "zip":
                 if rd is None or not hasattr(rd, "zip_coz"):
                     red_neden = "zip destegi yok (repo_donustur.zip_coz bulunamadi)"
                 else:
-                    slug = _repo_hedef_slug(space, src.stem)
+                    slug = _repo_hedef_slug(space, _arsiv_govde(src.name))
                     hedef = repos_dir / slug
                     try:
-                        zip_sonuc = rd.zip_coz(src, hedef)
-                        zip_sonuc["_slug"] = slug
-                        zip_sonuc["_hedef"] = hedef
+                        arsiv_sonuc = rd.zip_coz(src, hedef)
+                        arsiv_sonuc.update({"_slug": slug, "_hedef": hedef, "_etiket": "zip"})
                     except ValueError as e:
                         shutil.rmtree(hedef, ignore_errors=True)  # yarim kalan hedef klasoru temizle
                         red_neden = f"gecersiz zip ({e})"
                     except Exception:
                         shutil.rmtree(hedef, ignore_errors=True)
                         raise
+            elif arsiv_turu == "tar":
+                slug = _repo_hedef_slug(space, _arsiv_govde(src.name))
+                hedef = repos_dir / slug
+                try:
+                    arsiv_sonuc = _tar_coz(src, hedef)
+                    arsiv_sonuc.update({"_slug": slug, "_hedef": hedef, "_etiket": "tar"})
+                except ValueError as e:
+                    shutil.rmtree(hedef, ignore_errors=True)
+                    red_neden = f"gecersiz tar ({e})"
+                except Exception:
+                    shutil.rmtree(hedef, ignore_errors=True)
+                    raise
+            elif arsiv_turu in ("7z", "rar"):
+                if _7z_exe() is None:
+                    # 7z yok: red etme; eski davranis → sources/raw → metin_donustur ikili katalog
+                    log.write(f"intake: UYARI: 7z yok, arşiv katalog olarak alındı: {src.name}", tag)
+                else:
+                    slug = _repo_hedef_slug(space, _arsiv_govde(src.name))
+                    hedef = repos_dir / slug
+                    try:
+                        arsiv_sonuc = _7z_coz(src, hedef)
+                        if arsiv_sonuc.get("hedef"):
+                            hedef = Path(arsiv_sonuc["hedef"])
+                        arsiv_sonuc.update({"_slug": slug, "_hedef": hedef, "_etiket": arsiv_turu})
+                    except ValueError as e:
+                        shutil.rmtree(hedef, ignore_errors=True)
+                        red_neden = f"gecersiz {arsiv_turu} ({e})"
+                    except Exception:
+                        shutil.rmtree(hedef, ignore_errors=True)
+                        raise
+            elif arsiv_turu in ("gz", "bz2", "xz"):
+                try:
+                    tek_hedef = _tek_ac(src, raw, arsiv_turu)
+                except ValueError as e:
+                    red_neden = f"gecersiz {arsiv_turu} ({e})"
+                except Exception as e:
+                    red_neden = f"gecersiz {arsiv_turu} ({type(e).__name__}: {e})"
             elif ext == ".docx":
                 if mt is not None and hasattr(mt, "intake_dogrula"):
                     kabul, neden = mt.intake_dogrula(src)
@@ -843,26 +1427,45 @@ def stage_intake(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
             for u in uyarilar:
                 log.write(f"intake: UYARI {src.name}: {u}", tag)
 
-            if ext == ".zip" and zip_sonuc is not None:
-                slug = zip_sonuc["_slug"]
-                hedef = zip_sonuc["_hedef"]
+            if arsiv_sonuc is not None:
+                slug = arsiv_sonuc["_slug"]
+                hedef = arsiv_sonuc["_hedef"]
+                etiket = arsiv_sonuc.get("_etiket", "zip")
                 try:
+                    # ic ice zipler (<=2 seviye) + ofis/pdf/gorsel belgeler -> sources/raw/<slug>__…
+                    _ic_arsiv_isle(space, slug, hedef, n, log, tag, rd=rd)
                     repos_dir.mkdir(parents=True, exist_ok=True)
-                    arsiv = repos_dir / f"{slug}.zip"
+                    arsiv = repos_dir / f"{slug}{_arsiv_uzantisi(src.name)}"
                     if arsiv.exists():
-                        arsiv = unique_dest(repos_dir, f"{slug}.zip")
-                    move_file(src, arsiv)  # zip sources/raw'a DUSMEZ; repo klasorunun yanina arsivlenir
+                        arsiv = unique_dest(repos_dir, f"{slug}{_arsiv_uzantisi(src.name)}")
+                    move_file(src, arsiv)  # arsiv sources/raw'a DUSMEZ; repo klasorunun yanina arsivlenir
                 except Exception:
                     shutil.rmtree(hedef, ignore_errors=True)
                     raise
                 n["repo"] += 1
-                atlanan = zip_sonuc.get("atlanan") or []
+                atlanan = arsiv_sonuc.get("atlanan") or []
                 log.write(
-                    f"intake: zip alindi: {src.name} -> sources/repos/{slug}/ "
-                    f"({zip_sonuc.get('dosya', 0)} dosya, {zip_sonuc.get('bayt', 0)} bayt, "
-                    f"kok_kirpildi={bool(zip_sonuc.get('kok_kirpildi'))}"
+                    f"intake: {etiket} alindi: {src.name} -> sources/repos/{slug}/ "
+                    f"({arsiv_sonuc.get('dosya', 0)} dosya, {arsiv_sonuc.get('bayt', 0)} bayt, "
+                    f"kok_kirpildi={bool(arsiv_sonuc.get('kok_kirpildi'))}"
                     + (f", atlanan={len(atlanan)}" if atlanan else "")
                     + f"; arsiv: sources/repos/{arsiv.name})", tag)
+                continue
+
+            if tek_hedef is not None:
+                try:
+                    arsiv_klasor = raw / "_arsivler"
+                    arsiv = unique_dest(arsiv_klasor, src.name)
+                    move_file(src, arsiv)  # orijinal .gz/.bz2/.xz raw/_arsivler altinda saklanir
+                except Exception:
+                    try:
+                        tek_hedef.unlink()
+                    except OSError:
+                        pass
+                    raise
+                n["alinan"] += 1
+                log.write(f"intake: {arsiv_turu} alindi: {src.name} -> sources/raw/{tek_hedef.name} "
+                          f"({tek_hedef.stat().st_size} bayt; arsiv: sources/raw/_arsivler/{arsiv.name})", tag)
                 continue
 
             digest = sha256_file(src)
@@ -903,6 +1506,8 @@ def stage_intake(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
             f"desteklenmeyen={n['desteklenmeyen']}")
     if n["repo"]:
         note += f" repo={n['repo']}"
+    if n.get("ic_belge"):
+        note += f" ic_belge={n['ic_belge']}"
     if n["hata"]:
         note += f" hata={n['hata']}"
         return {"ok": False, "rc": 1, "note": note, "error": True}
@@ -950,12 +1555,12 @@ def stage_norm(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
 
 
 def stage_convert(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
-    """PDF (marker_runner) + metin/ofis/docx (metin_donustur) + .py (kod_donustur) + repo (repo_donustur).
+    """PDF (marker_runner) + metin/ofis/docx (metin_donustur) + .py (kod_donustur) + repo (repo_donustur) + medya (medya_donustur).
 
     Alt adimlar sirayla denenir; biri hata verse digerleri kosar. kod_donustur.py /
-    repo_donustur.py scripti yoksa atlanir (hata sayilmaz). Sonuc tek 'convert' kaydinda
-    birlesir: hepsi basariliysa note='tamam', degilse hatali alt adimlar
-    'pdf: ... | metin: ... | kod: ... | repo: ...' biciminde raporlanir.
+    repo_donustur.py / medya_donustur.py scripti yoksa atlanir (hata sayilmaz). Sonuc tek
+    'convert' kaydinda birlesir: hepsi basariliysa note='tamam', degilse hatali alt adimlar
+    'pdf: ... | metin: ... | kod: ... | repo: ... | medya: ...' biciminde raporlanir.
     """
     tag = f"[tur {cycle_no}]"
     parcalar = []
@@ -964,7 +1569,8 @@ def stage_convert(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
     r_txt = run_script(ctx.scripts_dir / "metin_donustur.py", [str(ctx.space)], ctx.env,
                        ctx.timeout, ctx.log, tag)
     parcalar.append(("metin", r_txt))
-    for etiket, ad in (("kod", "kod_donustur.py"), ("repo", "repo_donustur.py")):
+    for etiket, ad in (("kod", "kod_donustur.py"), ("repo", "repo_donustur.py"),
+                       ("medya", "medya_donustur.py")):
         script = ctx.scripts_dir / ad
         if script.is_file():
             parcalar.append((etiket, run_script(script, [str(ctx.space)], ctx.env, ctx.timeout, ctx.log, tag)))

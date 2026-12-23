@@ -93,21 +93,33 @@ kullanım: python space_explore.py <space_kökü> <komut> [seçenekler]
   search "<sorgu>" [--k N] [--kind K]   lexical BM25 araması (_all.meta.jsonl; GPU'suz; K=code→py+repo)
   card "<ad>"                           fact-card arama (cards.jsonl; en fazla 3)
   entity "<ad>"                         graf varlığı + ilişkileri (en fazla 10 ilişki)
-  read <kitap> <sayfa>                  cleaned md'deki sayfa/blok'un TAM metni (yoksa eski meta yolu)
+  read <kitap> <sayfa> [--parca N]      cleaned md'deki sayfa/blok'un TAM metni; sayfa > max_tokens*4 kar
+                                        ise parçalı (varsayılan 1. parça + devam ipucu; yoksa eski meta yolu)
   table <kitap> <sayfa|sheet> [--range A1:D10] [--formula]   tablo/sheet kesiti (space_ofis)
   slide <deck> <no>                     slayt: başlık, maddeler, notlar (space_ofis)
   symbol "<ad>" | def "<ad>" [--limit N]  sembol yeri/tanımı (space_kod; index/symbols.tsv)
   repo <ad> [--tree] [--hot] [--file <yol>] [--symbols <ad>]  repo haritası / dilim (space_kod)
-  stats                                 dosya bazlı sayımlar (yeni katman dosyaları dahil; yoksa YOK)
+  stats                                 dosya bazlı sayımlar (yeni katman dosyaları + lexical.sqlite; yoksa YOK)
   --max-tokens N                        çıktı bütçesi (varsayılan 1200; ~4 kar = 1 token)
+  --parca N                             read: uzun sayfada N. parça (1-tabanlı; parça boyu --max-tokens*4 kar)
 ```
 
 - **Yeni komutlar (6. tur):** `table`/`slide` `space_ofis`'e, `symbol`/`def`/`repo` `space_kod`'a lazy import ile
   devredilir (space_explore stdlib-only kalır, bu modüllerden bağımsız küçük yardımcılarla çalışır); dönen metin
   `hata:` ile başlarsa stderr'e yazılır + **rc 1**, değilse `finish()` token bütçesiyle basılır.
 - **`read` artık cleaned md'den:** `cleaned/<slug>/<slug>.md` içindeki `<!-- s.N -->` blokları regex ile bölünür;
-  `no == sayfa` olan tüm bloklar sırayla `[book s.N] cleaned/<book>/<book>.md` başlığıyla tam metin olarak verilir
-  (≤ ~2400 kar/blok; `--max-tokens` keser). md yoksa veya sayfa işareti yoksa eski meta yolu birebir çalışır.
+  `no == sayfa` olan tüm bloklar `[book s.N] cleaned/<book>/<book>.md` başlığıyla tam metin olarak verilir.
+  md yoksa veya sayfa işareti yoksa eski meta yolu çalışır. **8. tur — `--parca N`:** sayfa metni (aynı `s.N`'li
+  bloklar `\n\n` ile birleştirilir) `max_tokens*4` kar'lık parçalara bölünür (varsayılan 1200 → 4800 kar).
+  Metin ≤ parça boyu ise çıktı **eskisi gibi** tek parçadır (parça notu yok). Uzunsa `--parca` yokken 1. parça +
+  sonunda `… (devamı var: kalan <N> kar; sonraki parça: read <kitap> <sayfa> --parca 2)`; `--parca K` ile K. dilim +
+  `(parça K/M · önceki: --parca K-1 · sonraki: --parca K+1)` (uçlarda `yok`); `K<1` veya `K>M` → `hata: …` + **rc 2**.
+  Parçaların birleşimi tüm metni verir (kayıp yok); `finish()` çift kırpmaz (başlık/not/atıf için etkin bütçe
+  çıktı uzunluğuna göre yükseltilir, gövde dilimi ≤ `max_tokens*4`). `--max-tokens 5000` gibi büyük bütçede tek
+  seferde tüm metin gelir. Başlık `[book s.N] cleaned/...`, atıf satırı `(s.N → k blok; … sn · atıf: [K: book, s.N])`
+  ve `[~N token]` biçimi korunur; meta yolunda da aynı parçalama uygulanır (kısa metinde çıktı eskiyle birebir).
+  `SPACE_GUIDE.md` ve `index/space_map.json` (`komut_kullanim.read` + `notes`/`tips`) bu ipucunu
+  `read <kitap> <sayfa> [--parca N]` olarak taşır (C2).
 
 - **Token bütçesi:** her komut sonunda `[~N token]` (`len(metin)//4`) basılır. `--max-tokens N` kesin uygulanır: metin
   `N*4` karakteri geçemez, son satırdan kesilir ve `... [kırpıldı — --max-tokens N ...]` notu düşülür (ör. `toc introduction-to-uav-systems --max-tokens 80` → 78 token).
@@ -156,17 +168,20 @@ kullanım: python space_explore.py <space_kökü> <komut> [seçenekler]
 - `entity "<ad>"`: `graph_entities_clean`'de fold'lu substring (tam eşleşme varsa ilişkiler yalnız **tam ad** uçlu kenarlardan alınır;
   yoksa substring). En fazla 6 varlık (`ad [tip] · kitap — desc≤160 kar`) + en fazla 10 ilişki (`from —[tip]→ to · kitap · "kanıt"≤110 kar`),
   toplam sayılar ve süre. Örnek: `"Phugoid"` → 88 varlık, 20 ilişki (1,7 sn); `"ucak"` → 767 varlık, 356 ilişki, ilk sırada `Uçak`.
-- `read <kitap> <sayfa>`: **önce cleaned md** — `cleaned/<slug>/<slug>.md`'deki `<!-- s.N -->` bloğu(ları) tam metin olarak
+- `read <kitap> <sayfa> [--parca N]`: **önce cleaned md** — `cleaned/<slug>/<slug>.md`'deki `<!-- s.N -->` bloğu(ları) tam metin olarak
   `[kitap s.N] cleaned/<kitap>/<kitap>.md` başlığı + `(s.N → k blok; … sn · atıf: [K: kitap, s.N])` satırıyla döner
   (birden çok parça varsa hepsi). md yoksa eski meta yolu (p0<=sayfa<=p1 chunk metni). Sayfa yoksa meta'daki aralıkla
   "bulunamadı … (sayfa/blok aralığı 1–N)"; kitapta hiç sayfa işareti yoksa (`p0=0`) "sayfa bilgisi yok … `[K: kitap]` kullanın".
 - `books`: manifest v2'den (yoksa anlık hesap; `_meta.json`'dan kind/symbols/sheets/slides) kompakt tablo; **tür (kind)** sütunu;
-  chunk'a göre azalan; sayfa = p1 maksimumu. Sütun genişliği bütçeye göre seçilir → 72 eser varsayılan `--max-tokens 1200`'de
-  kırpılmadan sığar (başlıkta türler özeti, sonda TOPLAM satırı).
+  chunk'a göre azalan; sayfa = p1 maksimumu. **Tür adı kısaltılmaz** (`binary`, `docx`, `pptx`, `repo`, `book`… tam ad; 8. tur:
+  eski `kind[:5]` → `binar` kırpması kaldırıldı), tür sütunu genişliği en uzun türe göre dinamiktir; kitap adı sütunu
+  bütçeye göre daraltılır → 90 eser de varsayılan `--max-tokens 1200`'de kırpılmadan sığar (test: 90 eser, 9 tür,
+  `binary` dahil; başlıkta türler özeti, sonda TOPLAM satırı).
 - `toc <kitap> [--page N]`: sayfa sıralı başlıklar; `s.0 # ## ### title`; tek satırlık (yalnız belge başlığı) kitaplarda `search/read` notu;
   `--page N` sonuç vermezse toc.jsonl'daki mevcut sayfaları listeler.
-- `stats`: 12 mevcut dosya + `index/symbols.tsv`, `index/tables/tables.jsonl`, `index/slides.jsonl`, `index/repo_map.md`
-  (varsa satır; yoksa `YOK`) + cleaned md + raw PDF + klasör toplamları.
+- `stats`: 12 mevcut dosya + `index/symbols.tsv`, `index/lexical.sqlite` (8. tur; varsa boyut, yoksa `YOK`),
+  `index/tables/tables.jsonl`, `index/slides.jsonl`, `index/repo_map.md` (varsa satır; yoksa `YOK`) + cleaned md +
+  raw PDF + klasör toplamları.
 - `overview`: manifest v2'den tür dağılımı, yeni katmanlar (`sembol/tablo/slayt/repo`: var/yok + sayı), yeni sayımlar ve
   yeni komutlar; notlar özet (ilk 4, 130 kar; tam liste manifest.json'da) → varsayılan 1200 token bütçesinde kırpılmaz.
   v1 manifest'le de çalışır (eksik `kinds`/yeni `layers`/`counts` alanları diskten tamamlanır); manifest yoksa
@@ -242,6 +257,13 @@ A reduced order model of the aircraft retaining only the phugoid dynamics is ver
 
 Token özeti (gerçek çıktılar): overview 589 · books 996 · toc (uav, kırpılmış) 1191 · search 497 · card 840 · entity 627 · read 157 · stats 311.
 Hepsi varsayılan 1200 bütçesinin altında; `--max-tokens` ile daha da kısılabilir.
+
+**8. tur doğrulaması (`tests/test_read_parca.py`, 10 test OK):** 7000 kar tek blok → varsayılan `read` ilk 4800 kar +
+`… (devamı var: kalan 2200 kar; sonraki parça: read uzun-txt 1 --parca 2)`; `--parca 2` kalan 2200 kar (kuyruk görünür),
+ikisinin birleşimi 7000 kar tam; `--max-tokens 1750` (7000 kar = parça boyu) tek seferde tamamı, `--max-tokens 1749`
+2 parça (6996 + 4); 3 bloklu (5000+5000+3000 aynı `s.1`) sayfa → 3 parça (4800+4800+3404), `--parca 0/4/9/-1` → rc 2
+`hata:`; kısa sayfa eski çıktı (parça notu yok); meta yolu da parçalı; `books` 90 eser / 9 tür (binary, docx, pptx…)
+varsayılan 1200 token'a kırpılmadan sığar; `stats` `index/lexical.sqlite` satırı (varsa boyut, yoksa YOK) gösterir.
 
 ---
 

@@ -9,7 +9,9 @@ Bir KOVAN space klasörünün içinde context'i doldurmadan gezilmek için komut
   search "<sorgu>" [--k 5] [--kind K]     lexical BM25 (_all.meta.jsonl; Türkçe-duyarlı; camelCase/snake_case)
   card "<ad>"                             fact-card arama (cards.jsonl; en fazla 3; cards.pages.tsv sayfa önerisi)
   entity "<ad>"                           graf varlığı + ilişkileri (en fazla 10; edge_pages.tsv kanıt sayfası)
-  read <kitap> <sayfa>                    cleaned md'deki sayfa/blok'un TAM metni (yoksa eski meta yolu)
+  read <kitap> <sayfa> [--parca N]        cleaned md'deki sayfa/blok'un TAM metni (uzun sayfa
+                                          max_tokens*4 kar'lık parçalara bölünür; --parca K ile K. dilim;
+                                          yoksa eski meta yolu)
   table <kitap> <sayfa|sheet> [--range A1:D10] [--formula]   tablo/sheet kesiti (space_ofis)
   slide <deck> <no>                       slayt: başlık, maddeler, notlar (space_ofis)
   symbol "<ad>" | def "<ad>" [--limit 10] sembol yeri/tanımı (space_kod; index/symbols.tsv)
@@ -50,7 +52,9 @@ komutlar:
   search "<sorgu>" [--k N] [--kind K]   lexical BM25 araması (_all.meta.jsonl; GPU'suz)
   card "<ad>"                           fact-card arama (cards.jsonl; en fazla 3; sayfa önerisi)
   entity "<ad>"                         graf varlığı + ilişkileri (en fazla 10)
-  read <kitap> <sayfa>                  cleaned md sayfa/blok TAM metni (md yoksa meta yolu)
+  read <kitap> <sayfa> [--parca N]      cleaned md sayfa/blok TAM metni; sayfa > max_tokens*4 kar ise
+                                        parçalı: varsayılan 1. parça + devam ipucu, --parca K ile K. dilim
+                                        (md yoksa meta yolu; --parca yoksa eski çıktı biçimi korunur)
   table <kitap> <sayfa|sheet> [--range A1:D10] [--formula]   tablo/sheet kesiti
   slide <deck> <no>                     slayt: başlık, maddeler, notlar
   symbol "<ad>" | def "<ad>" [--limit N]  sembol yeri/tanımı (index/symbols.tsv)
@@ -60,6 +64,7 @@ komutlar:
 seçenekler:
   --max-tokens N   çıktı bütçesi (varsayılan 1200; kaba tahmin 4 kar = 1 token)
   --kind K         search tür süzgeci: book (varsayılan kitaplar), code (=py+repo), py, repo, xlsx, ...
+  --parca N        read: uzun sayfada N. parça (1-tabanlı; parça boyu --max-tokens*4 kar)
   -h, --help       yardım
 """
 
@@ -549,15 +554,16 @@ def cmd_books(space, budget):
     footer = (f"TOPLAM {fmt_n(len(books))} eser · {fmt_n(tot_c)} chunk · türler: {kinds_s} · "
               f"sayfa = chunk p1 maksimumu (0 → sayfa/blok işareti yok).")
     limit = max(1, int(budget)) * 4
+    # tür adı kısaltılmaz (binary → binar değil); sütun genişliği en uzun türe göre dinamik
+    kw = max([len("tür")] + [len(k) for _s, k, _c, _p in rows])
 
     def _satir(slug, kind, c, p, w):
         s = slug if len(slug) < w else slug[:w - 1] + "…"
-        k = kind if len(kind) <= 5 else kind[:5]
-        return f"  {s:<{w}} {k:<5} {c:>5} {p:>5}"
+        return f"  {s:<{w}} {kind:<{kw}} {c:>5} {p:>5}"
 
     chosen_w = 20
-    for w in (46, 44, 42, 40, 38, 36, 34, 32, 30, 28, 26, 24, 22, 20):
-        hdr = f"  {'kitap':<{w}} {'tür':<5} {'chunk':>5} {'sayfa':>5}"
+    for w in (46, 44, 42, 40, 38, 36, 34, 32, 30, 28, 26, 24, 22, 20, 18, 16):
+        hdr = f"  {'kitap':<{w}} {'tür':<{kw}} {'chunk':>5} {'sayfa':>5}"
         total = len(head1) + len(hdr) + len(footer) + 60 + len(rows)  # + token satırı payı
         for slug, kind, c, p in rows:
             total += len(_satir(slug, kind, c, p, w))
@@ -565,7 +571,7 @@ def cmd_books(space, budget):
             chosen_w = w
             break
     w = chosen_w
-    lines = [head1, f"  {'kitap':<{w}} {'tür':<5} {'chunk':>5} {'sayfa':>5}"]
+    lines = [head1, f"  {'kitap':<{w}} {'tür':<{kw}} {'chunk':>5} {'sayfa':>5}"]
     for slug, kind, c, p in rows:
         lines.append(_satir(slug, kind, c, p, w))
     lines.append(footer)
@@ -1053,8 +1059,62 @@ def _meta_book_info(space, slug):
     return {"chunks": chunks, "maxp": maxp} if chunks else None
 
 
-def _cmd_read_meta(space, book_arg, page, budget, t0):
-    """Eski meta yolu (cleaned md yoksa veya `<!-- s.N -->` yoksa): çıktı eski davranışla aynı."""
+def _read_parcalari(tam_metin: str, limit: int) -> list:
+    """Metni limit kar'lık (>=1) dilimlere böl; dilimlerin birleşimi tam_metin'dir (kayıp yok)."""
+    limit = max(1, int(limit))
+    if not tam_metin:
+        return [""]
+    return [tam_metin[i:i + limit] for i in range(0, len(tam_metin), limit)]
+
+
+def _read_parca_notu(book, page, k: int, m: int, kalan: int, acik: bool) -> str:
+    """Parça notu satırı: açık çağrıda (--parca yok) devam ipucu; --parca K'da parça K/M bilgisi."""
+    if m <= 1:
+        return ""
+    if acik:
+        return f"… (devamı var: kalan {kalan} kar; sonraki parça: read {book} {page} --parca 2)"
+    onceki = f"--parca {k - 1}" if k > 1 else "yok"
+    sonraki = f"--parca {k + 1}" if k < m else "yok"
+    return f"(parça {k}/{m} · önceki: {onceki} · sonraki: {sonraki})"
+
+
+def _read_yaz(header: str, tam_metin: str, footer: str, book, page, budget, parca=None) -> tuple:
+    """read çıktısını yazar (parça boyu = max_tokens*4 kar). Dönüş: (rc, hata_mesajı).
+
+    Metin <= parça boyu ise tek parça, eski çıktı biçimi (parça notu yok). Uzunsa:
+      - parca yoksa 1. parça + `… (devamı var: kalan N kar; sonraki parça: read <kitap> <sayfa> --parca 2)`
+      - parca=K ise K. dilim + `(parça K/M · önceki: … · sonraki: …)`; K<1 veya K>M → rc 2 hata.
+    finish() çift kırpmasın diye etkin token bütçesi çıktı uzunluğuna göre yükseltilir (başlık/not/atıf payı).
+    """
+    limit = max(1, int(budget)) * 4
+    parcalar = _read_parcalari(tam_metin, limit)
+    m = len(parcalar)
+    acik = parca is None
+    if acik:
+        k = 1
+    else:
+        try:
+            k = int(parca)
+        except (TypeError, ValueError):
+            k = 0
+        if k < 1 or k > m:
+            return 2, (f"hata: --parca {parca} geçersiz: bu sayfa {m} parça "
+                       f"(1–{m} arasında bir tam sayı olmalı).")
+    govde = parcalar[k - 1]
+    kalan = len(tam_metin) - len(govde) if k == 1 else 0
+    notu = _read_parca_notu(book, page, k, m, max(0, kalan), acik)
+    satirlar = [header, govde, ""]
+    if notu:
+        satirlar.append(notu)
+    satirlar.append(footer)
+    metin = "\n".join(satirlar)
+    etkin = max(int(budget), (len(metin) + 3) // 4 + 1)
+    finish(metin, etkin)
+    return 0, ""
+
+
+def _cmd_read_meta(space, book_arg, page, budget, t0, parca=None):
+    """Eski meta yolu (cleaned md yoksa veya `<!-- s.N -->` yoksa): kısa metinde çıktı eski davranışla aynı."""
     mfs = meta_files(space)
     if not mfs:
         sys.stderr.write("hata: vektör meta dosyası yok (index/vector/_all.meta.jsonl) — read yapılamaz.\n")
@@ -1100,19 +1160,26 @@ def _cmd_read_meta(space, book_arg, page, budget, t0):
                    f"(kitapta sayfa aralığı 1–{info['maxp']}; toplam {fmt_n(info['chunks'])} chunk).")
         finish(txt, budget)
         return 0
-    lines = []
-    for r in hits:
-        lines.append(f"[{book} {page_tag(r)}] chunk p0={r.get('p0')} p1={r.get('p1')}")
-        lines.append((r.get("text") or "").strip())
-        lines.append("")
-    lines.append(f"(s.{page} → {len(hits)} chunk; {time.time() - t0:.2f} sn · atıf: [K: {book}, s.{page}])")
-    finish("\n".join(lines), budget)
-    return 0
+    tam = "\n\n".join((r.get("text") or "").strip() for r in hits)
+    if len(hits) == 1:
+        header = f"[{book} {page_tag(hits[0])}] chunk p0={hits[0].get('p0')} p1={hits[0].get('p1')}"
+    else:
+        header = (f"[{book} s.{page}] {len(hits)} chunk "
+                  f"(p0={hits[0].get('p0')}–p1={hits[-1].get('p1')})")
+    footer = f"(s.{page} → {len(hits)} chunk; {time.time() - t0:.2f} sn · atıf: [K: {book}, s.{page}])"
+    rc, hata = _read_yaz(header, tam, footer, book, page, budget, parca=parca)
+    if hata:
+        sys.stderr.write(hata + "\n")
+    return rc
 
 
-def cmd_read(space, book_arg, page_arg, budget):
+def cmd_read(space, book_arg, page_arg, budget, parca=None):
     """Sayfa/blok oku: önce cleaned/<slug>/<slug>.md içindeki `<!-- s.N -->` bloğu (tam metin);
-    md yoksa veya sayfa işareti yoksa eski meta yolu (_cmd_read_meta)."""
+    md yoksa veya sayfa işareti yoksa eski meta yolu (_cmd_read_meta).
+
+    Uzun sayfa: metin `max_tokens*4` kar'lık parçalara bölünür (`--parca K`, 1-tabanlı). Kısa metin
+    veya `--parca` yokken ilk parça eski çıktı biçimiyle (başlık + gövde + atıf) verilir; yalnız
+    metin parça boyunu aşınca devam/parça notu eklenir."""
     t0 = time.time()
     try:
         page = int(str(page_arg).strip())
@@ -1146,18 +1213,14 @@ def cmd_read(space, book_arg, page_arg, budget):
         if blocks is not None:
             hit_blocks = blocks.get(page)
             if hit_blocks:
-                lines = []
-                for i, body in enumerate(hit_blocks, 1):
-                    etiket = f"cleaned/{book}/{book}.md"
-                    if len(hit_blocks) > 1:
-                        etiket += f" ({i}/{len(hit_blocks)})"
-                    lines.append(f"[{book} s.{page}] {etiket}")
-                    lines.append(body.strip())
-                    lines.append("")
-                lines.append(f"(s.{page} → {len(hit_blocks)} blok; {time.time() - t0:.2f} sn · "
-                             f"atıf: [K: {book}, s.{page}])")
-                finish("\n".join(lines), budget)
-                return 0
+                tam = "\n\n".join(b.strip() for b in hit_blocks)
+                header = f"[{book} s.{page}] cleaned/{book}/{book}.md"
+                footer = (f"(s.{page} → {len(hit_blocks)} blok; {time.time() - t0:.2f} sn · "
+                          f"atıf: [K: {book}, s.{page}])")
+                rc, hata = _read_yaz(header, tam, footer, book, page, budget, parca=parca)
+                if hata:
+                    sys.stderr.write(hata + "\n")
+                return rc
             info = _meta_book_info(space, book)
             if info is None:
                 info = {"chunks": 0, "maxp": (max(blocks) if blocks else 0)}
@@ -1178,7 +1241,7 @@ def cmd_read(space, book_arg, page_arg, budget):
                    f"bunun yerine: [K: {book}] diye atıf yapın; search \"sorgu\" · entity \"ad\" · card \"ad\" kullanın.")
             finish(txt, budget)
             return 0
-        return _cmd_read_meta(space, book_arg, page, budget, t0)
+        return _cmd_read_meta(space, book_arg, page, budget, t0, parca=parca)
     if not meta_files(space):
         if clean_slugs:
             msg = f"hata: kitap bulunamadı: '{book_arg}'."
@@ -1189,7 +1252,7 @@ def cmd_read(space, book_arg, page_arg, budget):
             return 2
         sys.stderr.write("hata: vektör meta dosyası yok (index/vector/_all.meta.jsonl) — read yapılamaz.\n")
         return 1
-    return _cmd_read_meta(space, book_arg, page, budget, t0)
+    return _cmd_read_meta(space, book_arg, page, budget, t0, parca=parca)
 
 
 # --------------------------------------------------------------------------- #
@@ -1209,6 +1272,7 @@ def cmd_stats(space, budget):
         ("index/toc.jsonl", idx / "toc.jsonl", "lines"),
         ("index/entity_index.tsv", idx / "entity_index.tsv", "lines_minus_header"),
         ("index/symbols.tsv", idx / "symbols.tsv", "lines_minus_header"),
+        ("index/lexical.sqlite", idx / "lexical.sqlite", "size"),
         ("index/tables/tables.jsonl", idx / "tables" / "tables.jsonl", "lines"),
         ("index/slides.jsonl", idx / "slides.jsonl", "lines"),
         ("index/repo_map.md", idx / "repo_map.md", "size"),
@@ -1318,6 +1382,8 @@ def build_parser():
     p = sub.add_parser("read", parents=[common], help="sayfa/blok tam metni (cleaned md → meta)")
     p.add_argument("book", help="eser slug'ı")
     p.add_argument("page", help="sayfa/blok numarası")
+    p.add_argument("--parca", type=int, default=None, metavar="N",
+                   help="uzun sayfada N. parça (1-tabanlı; parça boyu --max-tokens*4 kar)")
     p = sub.add_parser("table", parents=[common], help="tablo/sheet kesiti (space_ofis)")
     p.add_argument("book", help="eser slug'ı")
     p.add_argument("sheet", help="sayfa no veya sheet adı")
@@ -1373,7 +1439,7 @@ def main(argv=None):
     if cmd == "entity":
         return cmd_entity(space, args.name, args.max_tokens)
     if cmd == "read":
-        return cmd_read(space, args.book, args.page, args.max_tokens)
+        return cmd_read(space, args.book, args.page, args.max_tokens, parca=getattr(args, "parca", None))
     if cmd in ("table", "slide", "symbol", "def", "repo"):
         return cmd_harici(space, args)
     if cmd == "stats":

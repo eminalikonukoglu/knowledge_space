@@ -91,7 +91,7 @@ python scripts/kovan_grind.py --space <space> --watch --poll 1 --max-cycles 2
 |---|---|---|---|
 | 1 | `intake` | Öğütücünün kendisi (süreç içi): inbox üst düzey dosyaları + repo klasörleri + `.zip` → on kontroller + sha256 dedupe; **bilinmeyen uzantılar dahil her dosya kabul** (7. tur) | inbox yoksa/boşsa "boş" |
 | 2 | `verify` | `python scripts/korpus_zemin.py` (açılabilirlik → `rejected/drm/`) | — |
-| 3 | `convert` | `marker_runner.py` (PDF→MD) → `metin_donustur.py <space>` (txt/md/docx/ofis **+ .xls/.ods + genel metin + görsel açıklama + ikili katalog**→MD) → `kod_donustur.py <space>` (`.py`→MD; script yoksa atlanır) → `repo_donustur.py <space>` (`sources/repos/*`→MD; zip'ten çıkanlar dahil; script yoksa atlanır); biri hata verse diğerleri koşar | — |
+| 3 | `convert` | `marker_runner.py` (PDF→MD) → `metin_donustur.py <space>` (txt/md/docx/ofis **+ .xls/.ods + genel metin + görsel açıklama + ikili katalog + arşivden raw'a kopyalanan belgeler**→MD) → `kod_donustur.py <space>` (`.py`→MD; script yoksa atlanır) → `repo_donustur.py <space>` (`sources/repos/*`→MD; zip/tar'dan çıkanlar dahil; script yoksa atlanır) → `medya_donustur.py <space>` (ses/video→`kind:"media"`; script yoksa atlanır); biri hata verse diğerleri koşar | — |
 | 4 | `vector` | `python scripts/build_vector_index.py` (kitap-başına resume, tam metin meta v2 + tazelik damgası) | `--skip-vector`; vector hata verirse `graph` atlanır |
 | 5 | `graph` | `python scripts/batch_extract.py --batch-size 5 --workers <workers>` (LLM grafı yalnız `kind=="book"` chunk'larına) | `--skip-graph`; vector denenip başarısız olduysa `atlandi: vector basarisiz` |
 | 6 | `norm` | `python scripts/graf_norm.py` → `python scripts/kanit_sayfa.py <space>` (varsa; edge_pages.tsv) | her zaman koşar |
@@ -104,23 +104,25 @@ Her aşama kendi sürecinde koşar; alt sürecin stdout+stderr'i **satır satır
 `{ok, started, duration_s, rc, note}` olarak işlenir. `--skip-*` ile atlanan aşamalar
 `ok=true, rc=null, note="atlandi (--skip-vector)"` olarak görünür.
 
-### 3.1 Intake kuralları (7. tur — "her şeyi işle")
+### 3.1 Intake kuralları (8. tur + C2 — arşivler + arşiv/repo içi belge yönlendirme)
 
-Desteklenen kapsam (`SUPPORTED_EXTS = (".pdf", ".py", ".zip") + metin_donustur.DESTEKLENEN`,
-`OFIS_EXTS = ofis_donustur.DESTEKLENEN`; modül yoksa yedek liste):
+Desteklenen kapsam (`SUPPORTED_EXTS = (".pdf", ".py", ".zip", ".tar", ".tgz", ".tar.bz2", ".tbz2", ".tbz", ".tar.xz", ".txz", ".gz", ".bz2", ".xz", ".7z", ".rar") + metin_donustur.DESTEKLENEN`,
+`OFIS_EXTS = ofis_donustur.DESTEKLENEN`, `GORSEL_EXTS = metin_donustur.GORSEL_UZANTILARI`; modül yoksa yedek liste):
 - **temel:** `.txt .md .docx`
 - **ofis/format:** `.xlsx .xlsm .xls .ods .pptx .csv .tsv .html .htm .epub .ipynb`
 - **genel metin (~75):** `.json .jsonl .ndjson .yaml .yml .toml .ini .cfg .conf .log .xml .sql .graphql .proto .js .ts .c .cpp .java .go .rs .sh .ps1 .tex .rst .rtf .svg .srt .vtt …` + uzantısız adlar (`Makefile`, `.gitignore`, `README`…)
 - **görsel (10):** `.png .jpg .jpeg .gif .bmp .webp .tiff .tif .heic .avif`
-- **ayrı hatlar:** `.pdf` (marker_runner), `.py` (kod_donustur), `.zip` (repo çıkarma → repo_donustur)
+- **ayrı hatlar:** `.pdf` (marker_runner), `.py` (kod_donustur), `.zip` (repo_donustur.zip_coz), `.tar/.tar.gz/.tgz/.tar.bz2/.tbz2/.tbz/.tar.xz/.txz` (tarfile; gz/bz2/xz), `.gz/.bz2/.xz` tek dosya (stdlib gzip/bz2/lzma), `.7z/.rar` (7z.exe), repo klasörleri + `medya_donustur.py` (ses/video→`kind:"media"`)
 - **bilinmeyen her uzantı** (`.bin .exe .iso .dat .parquet .doc .part …`): yine de **kabul** → `sources/raw` → `metin_donustur.isle` ikili katalog sayfası (kind `"binary"`; içerik çalıştırılmaz/çıkarılmaz).
+  `.7z/.rar` artık **desteklenen arşivdir** (7z.exe varsa açılır); 7z.exe yoksa yukarıdaki gibi `sources/raw` → ikili katalog + `UYARI: 7z yok, arşiv katalog olarak alındı` loglanır.
 
 Yalnız **üst düzey dosyalar** taranır (alt klasörlere girilmez; `_kopyalar` gibi `_` ile başlayan
 klasörler kendi kendini taramaz). **Adı `_` ile başlamayan üst düzey klasörler repo adayıdır**
 (`inbox/<klasör>` → `sources/repos/<slug>/`; slug `kod_donustur.slugify` kuralıyla, `sources/repos`
 veya `cleaned` altında çakışma varsa `-2`, `-3`…). Dosya adına göre sıralı işlenir; ön kontrol sırası:
-gizli ad → 0 byte → tür kontrolü → `.zip` → sha256 dedupe. `_desteklenmeyen` klasörü artık kullanılmaz
-(eski klasöre dokunulmaz; `note` geriye uyum için `desteklenmeyen=0` alanını taşımaya devam eder).
+gizli ad → 0 byte → tür kontrolü → arşiv (`.zip/.tar/.tar.gz/.tgz/.gz/.7z/.rar`) → sha256 dedupe.
+`_desteklenmeyen` klasörü artık kullanılmaz (eski klasöre dokunulmaz; `note` geriye uyum için
+`desteklenmeyen=0` alanını taşımaya devam eder).
 
 | Girdi | Sonuç |
 |---|---|
@@ -131,8 +133,12 @@ gizli ad → 0 byte → tür kontrolü → `.zip` → sha256 dedupe. `_desteklen
 | `.txt` / `.md` / genel metin / uzantısız metin adları / görsel (metin_donustur.intake_dogrula) | Metin: NUL/ikili, boş/boşluk-only, çözülemeyen kodlama, boş `.rtf` → `on_kontrol/` + neden. Görseller her zaman kabul edilir; bozuk görsel/API hatası dönüşümde "Açıklama alınamadı" sayfası + `hatali` sayacıyla raporlanır. |
 | Ofis/format (`.xlsx .xlsm .xls .ods .pptx .csv .tsv .html .htm .epub .ipynb`) | Önce `ofis_donustur.intake_dogrula` (tür imzası/bozuk/şifreli OLE/makro/zip-bomb; `.xls` calamine ile, `.ods` PK+`content.xml`+calamine). Red → `on_kontrol/` + "RED ofis gecersiz (…)". **`.xls` hariç** yeni ofis uzantılarında ayrıca `gizlilik_tara.dosya_denetle`: `karar=="red"` → `on_kontrol/` + neden; `uyarilar` (`harici-formül:…`, `html-script`) → log `intake: UYARI …`, dosya kabul. **`.xls` eski OLE başlığı taşır; `dosya_denetle` onun için ÇAĞRILMAZ** (denetim `intake_dogrula`'da). |
 | `.py` | `kod_donustur.kaynak_oku` (NUL/çözülemeyen kodlama → red) + `ast.parse` (SyntaxError → `on_kontrol/`, log "gecersiz Python (SyntaxError: satir N)"); boş/boşluk-only → red. |
-| **`.zip`** | `repo_donustur.zip_coz(src, sources/repos/<slug>)` ile güvenli açılır (slug `kod_donustur.slugify(stem)`; çakışmada `-2`, `-3`…). Başarı: `n["repo"] += 1`, log `intake: zip alindi: <ad> -> sources/repos/<slug>/ (N dosya, M bayt, kok_kirpildi=…; arsiv: sources/repos/<slug>.zip)`; zip `sources/raw`'a düşmez, `sources/repos/<slug>.zip` olarak arşivlenir (repo_donustur yalnız klasörleri işler). Bozuk/büyük/bomb/şifreli/sınır aşımı (`ValueError`) veya zip destegi yoksa → `on_kontrol/<ad>` + neden + yarım kalan hedef klasör silinir. |
-| Repo klasörü (`inbox/<klasör>`, `_` ile başlamaz) | `sources/repos/<slug>/`'e `shutil.move`; log "repo alindi: <ad> -> sources/repos/<slug>/"; `n["repo"] += 1`. İçindeki `.env`/gizli dosyalar `repo_donustur` tarafından atlanır. |
+| **`.zip`** | `repo_donustur.zip_coz(src, sources/repos/<slug>)` ile güvenli açılır (slug `kod_donustur.slugify(_arsiv_govde(ad))`; çakışmada `-2`, `-3`…). Başarı: çıkarılan ağaçta **iç içe arşivler** (`.zip/.tar/.tar.gz/.tgz/.tar.bz2/.tbz2/.tbz/.tar.xz/.txz/.gz/.bz2/.xz/.7z/.rar`; en fazla `IC_ARSIV_DERINLIK=3` seviye = kök + 2 alt; 4. seviye açılmaz) kendi yanındaki `<govde>/` klasörüne açılır (çakışmada `-2`; `.gz/.bz2/.xz` tek dosya `<govde>` olarak aynı klasöre); hata `UYARI` loglanır, koşu ölmez; ardından **belge yönlendirme** (aşağıda). `n["repo"] += 1`, log `intake: zip alindi: <ad> -> sources/repos/<slug>/ (N dosya, M bayt, kok_kirpildi=…; arsiv: sources/repos/<slug>.zip)`; zip `sources/raw`'a düşmez, `sources/repos/<slug>.zip` olarak arşivlenir (repo_donustur yalnız klasörleri işler). Bozuk/büyük/bomb/şifreli/sınır aşımı (`ValueError`) veya zip destegi yoksa → `on_kontrol/<ad>` + neden + yarım kalan hedef klasör silinir. |
+| **`.tar` / `.tar.gz` / `.tgz` / `.tar.bz2` / `.tbz2` / `.tbz` / `.tar.xz` / `.txz`** | `_tar_coz(src, sources/repos/<slug>)` (stdlib `tarfile`, `mode="r:*"` → gz/bz2/xz otomatik; zip ile aynı limitler: ≤5.000 üye, açılmış ≤200 MB; `..`/mutlak/sürücü yollu, symlink/hardlink/aygıt/fifo üyeleri ve `__MACOSX`/`.DS_Store`/`Thumbs.db` atlanır; tek kök kırpılır; üzerine yazmaz). Başarı: iç içe arşiv + belge yönlendirme (zip ile aynı), arşiv orijinal uzantısıyla `sources/repos/<slug>.tar.bz2` (veya `.tar`/`.tar.gz`/`.tgz`/`.tbz2`/`.tbz`/`.tar.xz`/`.txz`) olarak saklanır, `n["repo"] += 1`, log `intake: tar alindi: <ad> -> sources/repos/<slug>/ (N dosya, M bayt, kok_kirpildi=…; arsiv: …)`. Bozuk/limit aşımı → `on_kontrol/<ad>` + log "RED gecersiz tar (…)" + yarım klasör silinir. |
+| **`.gz` / `.bz2` / `.xz`** (`.tar.*`/`.tgz`/`.tbz*`/`.txz` değil, tek dosya) | `_tek_ac(src, sources/raw, tur)` (`gzip.open`/`bz2.open`/`lzma.open` ile parça parça) → `sources/raw/<govde>` (uzantı atılmış ad; ör. `veri.xml.bz2` → `veri.xml`, `notlar.txt.xz` → `notlar.txt`; çakışmada `unique_dest` `_2`); açılmış >200 MB → red (`arşiv çok büyük: …`); bozuk/şifreli veri → `on_kontrol/<ad>` + log "RED gecersiz gz|bz2|xz (…)"; geçici dosya (`raw/.<ad>.tmp_<tur>_<pid>`) hata halinde silinir. Orijinal `sources/raw/_arsivler/<ad>` altında saklanır; `n["alinan"] += 1`, log `intake: gz|bz2|xz alindi: <ad> -> sources/raw/<hedef> (N bayt; arsiv: …)`. Çıkan dosya metin/ofis/görsel/PDF ise normal hatlarla işlenir. |
+| **`.7z` / `.rar`** | `_7z_coz(src, sources/repos/<slug>)`: 7z.exe yolu `KOVAN_7Z_EXE` env → PATH (`7z`/`7za`) → `C:\Program Files\7-Zip\7z.exe` (yoksa `C:\Program Files (x86)\…`). Önce `7z l -slt -ba -sccUTF-8`: üye > 5.000 veya açılmış toplam > 200 MB → `ValueError("arşiv çok büyük: …")`; `..`/mutlak/sürücü yollu, symlink/hardlink (`Symbolic Link`/`Hard Link`), `__MACOSX`/`.DS_Store`/`Thumbs.db` atlanır. Çıkarma: `7z x -y -bd -bso0 -bsp0 -sccUTF-8 -o<tmp>` (`tmp = hedef.parent/<slug>.tmp7z_<pid>`, `CREATE_NO_WINDOW`, stdin kapalı, timeout 300 sn); rc≠0 → `ValueError("7z çıkarma başarısız: rc=…")` (şifreli/bozuk dahil). Çıkan ağaçta symlink'ler silinir, `tmp` dışına çıkan yol reddedilir, tek kök kırpılır, `shutil.move` ile atomik taşınır (çakışmada `-2`); `tmp` her durumda temizlenir. Başarı: iç içe arşiv + belge yönlendirme, arşiv `sources/repos/<slug>.7z|.rar` olarak saklanır, `n["repo"] += 1`, log `intake: 7z alindi: …` / `intake: rar alindi: …`. Bozuk/şifreli → `on_kontrol/<ad>` + log "RED gecersiz 7z/rar (…)". **7z.exe yoksa red edilmez:** `sources/raw`'a girer (metin_donustur ikili katalog) + log `intake: UYARI: 7z yok, arşiv katalog olarak alındı: <ad>`. |
+| **Arşiv/repo içi belge yönlendirme** (`.zip`, `.tar*`, `.7z`, `.rar`, `inbox/<klasör>`) | Çıkarılan/taşınan ağaçtaki (iç içe arşivlerden çıkanlar dahil) uzantısı `OFIS_EXTS` ∪ `{.pdf}` ∪ `GORSEL_EXTS` olan dosyalar `sources/raw/<slug>__<düz-ad>.<uzantı>` olarak **kopyalanır** (orijinal repo klasöründe kalır; `repo_donustur` onlara `atlandi` der). `<düz-ad>`: göreli yol `/`→`__`, boşluk→`-`, güvenli olmayan karakter→`-`, gövde ≤90 kar (ör. `src/docs/rapor final.xlsx` → `<slug>__src__docs__rapor-final.xlsx`); çakışmada `unique_dest` (`_2`). Log `intake: zip içi belge → raw: <slug>/<göreli-yol> -> sources/raw/<ad>`. Bunlar raw'a giren belgelerdir: `alinan` sayılmaz, ayrı `n["ic_belge"]` sayacı artar; `note`'a yalnız >0 ise ` ic_belge=N` eklenir. Convert aşamasında metin_donustur/ofis_donustur/marker_runner/gorsel_donustur tarafından normal işlenir (yeni stage gerekmez). |
+| Repo klasörü (`inbox/<klasör>`, `_` ile başlamaz) | `sources/repos/<slug>/`'e `shutil.move`; log "repo alindi: <ad> -> sources/repos/<slug>/"; `n["repo"] += 1`. Ardından zip/tar/7z ile aynı **iç içe arşiv + belge yönlendirme** uygulanır (`ic_belge` sayılır). İçindeki `.env`/gizli dosyalar `repo_donustur` tarafından atlanır; belge kopyaları `sources/raw`'a gider, orijinaller repo klasöründe kalır. |
 | Bilinmeyen uzantı (`.bin .exe .iso .dat .xyz .part .crdownload …`) | `_desteklenmeyen`'e **gönderilmez**: sha256 dedupe sonrası `sources/raw/`'a kabul edilir; log `intake: alindi (bilinmeyen uzanti, ikili katalog adayi): <ad>`. Dönüşümde `metin_donustur.isle` ikili katalog sayfası yazar (kind `"binary"`; içerik çalıştırılmaz; ad/uzantı/boyut/sha256 + varsa görsel boyutu). |
 
 Notlar:
@@ -143,9 +149,17 @@ Notlar:
 - Hedef klasörlerde ad çakışması `_2`, `_3` ... ekiyle çözülür.
 - 0 byte, boşluk-only metin, imzasız PDF, geçersiz DOCX, makrolu OLE/OOXML veya bozuk zip hiçbir zaman `sources/raw/` köküne yazılmaz.
 - **`.zip` sınırları (`zip_coz`):** en fazla 5.000 üye / 200 MB açılmış boyut; sıkıştırma oranı > 100× (açılmış > 10 MB) zip-bomb reddi; şifreli üye reddi; `..`/mutlak yol/sürücü içeren üyeler atlanır; `__MACOSX/`, `.DS_Store`, `Thumbs.db` atlanır; tek kök klasör (ör. `proje-main/…`) kırpılır; var olan dosyanın üzerine yazılmaz (`ad-2`…). Zip içindeki `.env`/gizli dosyalar diskte (`sources/repos/<slug>/`) kalabilir ama `repo_donustur` onları okumaz — `cleaned/`, `index/`, graf ve kartlara girmez.
-- **Büyük dosya sınırı yoktur** (disk sınırı); bilinmeyen ikili dosyalar yalnız `sources/raw`'a taşınır, asla çalıştırılmaz.
+- **İç içe arşiv derinliği (C2/M12):** arşiv/repo ağacında **en fazla 3 seviye** (kök + 2 alt; `IC_ARSIV_DERINLIK=3`) taranır: `.zip`, `.tar`, `.tar.gz`, `.tgz`, `.tar.bz2`, `.tbz2`, `.tbz`, `.tar.xz`, `.txz`, `.gz`, `.bz2`, `.xz`, `.7z`, `.rar` türlerinin tümü açılır; 4. seviyedeki arşiv açılmaz (sınır). Her arşiv kendi yanındaki `<govde>/` klasörüne açılır (çakışmada `-2`, `-3`…); `.gz/.bz2/.xz` tek dosya `<govde>` olarak aynı klasöre çıkar (ör. `veri.xml.gz` → `veri.xml`, `veri.xml.bz2` → `veri.xml`); aynı arşiv iki kez açılmaz. Log: `intake: iç içe zip|tar|gz|bz2|xz|7z|rar açıldı: …`; hata `intake: UYARI iç içe … açılamadı: …` (koşu ölmez). Belge→raw yönlendirme tüm ağaç için **bir kez, sonda** çalışır.
+- **`.tar*` sınırları:** zip ile aynı (5.000 üye / 200 MB açılmış / tek kök kırpma / yol güvenliği); symlink-hardlink-aygıt-fifo üyeleri atlanır (link hedefleri asla çıkarılmaz). `.tar.gz/.tgz/.tar.bz2/.tbz2/.tbz/.tar.xz/.txz` `tarfile` `mode="r:*"` (gz/bz2/xz stdlib) ile açılır; `.tar.zst` desteklenmez (bilinmeyen uzantı → `sources/raw` → ikili katalog) — bilinçli sınır.
+- **`.gz`/`.bz2`/`.xz` sınırları:** yalnız tek dosyalık sıkıştırma (stdlib `gzip`/`bz2`/`lzma`); açılmış > 200 MB red; orijinal `sources/raw/_arsivler/<ad>` altında saklanır (`metin_donustur` raw kökünü tarar, alt klasöre girmez). `.tar.gz`/`.tgz`/`.tar.bz2`/`.tbz2`/`.tbz`/`.tar.xz`/`.txz` bu dala girmez (tar dalı). İç içe `.gz/.bz2/.xz` (ör. zip → tar.gz → `tablo.xlsx.gz` veya zip → `veri.xml.bz2`) kendi klasörüne `tablo.xlsx`/`veri.xml` olarak açılır; belge/görselse raw'a kopyalanır.
+- **`.7z` / `.rar` (C2):** 7z.exe ile açılır (`.rar` çıkarma 7-Zip'in RAR desteğiyle; RAR oluşturma gerekmez). 7z yolu: `KOVAN_7Z_EXE` env → PATH (`7z`/`7za`) → `C:\Program Files\7-Zip\7z.exe` / `Program Files (x86)`. Limitler zip/tar ile aynı (5.000 üye / 200 MB); liste (`l -slt -ba`) + çıkarma (`x -y -bd -bso0 -bsp0`) iki adımlı, geçici `.tmp7z_<pid>` klasörüne çıkarılıp doğrulanır ve atomik taşınır; symlink/hardlink/unsafe yollar atlanır, `tmp` dışına kaçış reddedilir; şifreli/bozuk arşiv `on_kontrol`e gider. **7z.exe yoksa** `.7z/.rar` reddedilmez: `sources/raw`'a konur → `metin_donustur` ikili katalog yazar (kind `"binary"`) + log `intake: UYARI: 7z yok, arşiv katalog olarak alındı: …`. Arşiv orijinali `sources/repos/<slug>.7z|.rar` olarak saklanır; `n["repo"] += 1`.
+- **Büyük dosya sınırı yoktur** (disk sınırı; arşivlerde 200 MB açılmış sınırı hariç); bilinmeyen ikili dosyalar yalnız `sources/raw`'a taşınır, asla çalıştırılmaz. Arşivden raw'a kopyalanan belgeler orijinal repo klasöründe de kalır (çift kopya disk maliyeti).
 
 ### 3.2 Çoklu format dönüştürme (`scripts/metin_donustur.py`)
+
+> 8. tur ekleri: `convert` ayrıca `medya_donustur.py <space>` adımını (varsa; ses/video → `kind:"media"`)
+> koşar. Arşiv/repo içindeki ofis/PDF/görseller `sources/raw/<slug>__<düz-ad>` kopyaları üzerinden
+> `metin_donustur` (ofis/görsel/ikili katalog), `marker_runner` (PDF) ve `gorsel_donustur` ile işlenir.
 
 `convert` aşaması `marker_runner.py`'dan **sonra** `python scripts/metin_donustur.py <space>` çağırır
 (alt süreç, `KOVAN_SPACE` + `PYTHONIOENCODING=utf-8` ortamıyla). Script stdlib + `kovan_paths` kullanır;
@@ -340,14 +354,21 @@ python -m unittest tests.test_grinder tests.test_metin -v
 
 ## 8. Bilinen sınırlar / notlar
 
-- **Çoklu format kapsamı (7. tur — "her şeyi işle"):** `.pdf`, `.py`, `.zip` + `metin_donustur.DESTEKLENEN`
-  (temel `.txt/.md/.docx` + ofis `.xlsx/.xlsm/.xls/.ods/.pptx/.csv/.tsv/.html/.htm/.epub/.ipynb` +
-  ~75 genel metin/kod/config/biçim uzantısı + uzantısız adlar + 10 görsel uzantısı) + `inbox/<klasör>`
-  repo adayı + `.zip` arşivleri desteklenir. **Tanınmayan her uzantı** (`.bin .exe .iso .dat .xyz …`)
+- **Çoklu format kapsamı (8. tur + C2 + M12 — "her şey tüm her şeyiyle"):** `.pdf`, `.py`, `.zip`, `.tar`,
+  `.tar.gz`, `.tgz`, `.tar.bz2`, `.tbz2`, `.tbz`, `.tar.xz`, `.txz`, `.gz`, `.bz2`, `.xz`, `.7z`, `.rar`
+  + `metin_donustur.DESTEKLENEN` (temel `.txt/.md/.docx` + ofis
+  `.xlsx/.xlsm/.xls/.ods/.pptx/.csv/.tsv/.html/.htm/.epub/.ipynb` + ~75 genel metin/kod/config/biçim
+  uzantısı + uzantısız adlar + 10 görsel uzantısı) + `inbox/<klasör>` repo adayı + `medya_donustur.py`
+  (ses/video, varsa) desteklenir. **Tanınmayan her uzantı** (`.bin .exe .iso .dat .xyz …`)
   de kabul edilir → `sources/raw` → ikili katalog sayfası (kind `"binary"`, içerik çalıştırılmaz).
-  `inbox/_desteklenmeyen/` kaldırıldı (eski klasöre dokunulmaz; `note`'daki `desteklenmeyen=0` yalnız
-  geriye uyum alanıdır). `.py` dışındaki kod dilleri repoda düz metin sayfasıdır; sembol çıkarma yalnız
-  Python `ast` iledir.
+  Arşiv/repo içindeki ofis/PDF/görsel belgeler `sources/raw/<slug>__<düz-ad>` kopyalarıyla normal
+  hatlara yönlendirilir; iç içe arşivler (zip/tar/tar.gz/tgz/tar.bz2/tbz2/tbz/tar.xz/txz/gz/bz2/xz/7z/rar;
+  ≤3 seviye) açılır. `.7z/.rar` 7z.exe varsa açılır, yoksa katalog olarak alınır; `.rar` çıkarma
+  7-Zip'in RAR desteğine bağlıdır (bozuk/şifreli arşiv red). Bilinçli kalan sınırlar: `.tar.zst` yok
+  (bilinmeyen → ikili katalog), 4. seviye iç içe arşiv açılmaz. `inbox/_desteklenmeyen/` kaldırıldı
+  (eski klasöre dokunulmaz; `note`'daki
+  `desteklenmeyen=0` yalnız geriye uyum alanıdır). `.py` dışındaki kod dilleri repoda düz metin
+  sayfasıdır; sembol çıkarma yalnız Python `ast` iledir.
 - **`.xls` OLE istisnası:** `.xls` eski OLE başlığı (`D0 CF 11 E0`) taşıdığından `gizlilik_tara.dosya_denetle`
   ona uygulanmaz (normaldir); doğrulama `ofis_donustur.intake_dogrula` içinde calamine ile yapılır.
   `dosya_denetle` yalnız `.xlsx/.xlsm/.pptx/.csv/.tsv/.html/.htm/.epub/.ipynb/.ods` için çağrılır.

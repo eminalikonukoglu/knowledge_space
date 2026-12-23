@@ -37,9 +37,9 @@ PDF Toplama ──► Bütünlük Denetimi ──► Markdown ──► Çift İ
 |--------|-------|-----------|
 | Korpus | **90 eser** — 87 doğrulanmış PDF / 25.965 sayfa + 3 md-kökenli eser | SHA256 örnekleme; DRM/yanlış eşleşmeler `rejected\` altında ayrı; 44 açık erişimli PDF 3 dalgada eklendi (`korpus_genisletme*.md`); naval OCR 420 s. (`docs/naval_ocr.md`) |
 | Vektör indeks | **56.050 chunk × 1024** (90 eser, **90/90 sayfa/blok işaretli**, tam metin meta, **chunk v2: her chunk ≤1200 kar**) | md↔indeks 90/90 uyum; `_all` tekil (56.286 − 236 kopya); meta 57,0 MB · npy 218,9 MB |
-| Kapsam (her şeyi işle) | **141 uzantı + repo klasörü + `.zip` + görseller + bilinmeyen (ikili katalog)** | ofis (xlsx/xlsm/xls/ods/pptx/csv/tsv/html/epub/ipynb), genel metin ~50 uzantı, `.py` AST, repo/zip, görseller model API'siyle **ayrıntılı Türkçe açıklama** (`kind:"image"`); `_desteklenmeyen` kalktı; `docs/veri_kapsami_7_2026-12-23.md` |
+| Kapsam (her şeyi işle) | **166 uzantı** (`metin_donustur.DESTEKLENEN` 150 + `.pdf .py` + 14 arşiv: `.zip .tar .tar.gz .tgz .tar.bz2 .tbz2 .tbz .tar.xz .txz .gz .bz2 .xz .7z .rar`) + repo klasörü + arşivler + görseller + medya + bilinmeyen (ikili katalog) | ofis (xlsx/xlsm/xls/ods/pptx/ppt/csv/tsv/html/epub/ipynb: **yorum, grafik, gömülü görsel + alt metin + tasvir, veri doğrulama, koşullu biçim, TR sayı biçimi, pivot özeti, chartEx, SmartArt, ODS formül**), **eski Office `.doc/.ppt/.xls` → Office COM ile modern hatta** (Word/PowerPoint/Excel; Windows + Office kuruluysa otomatik, `KOVAN_MSOFFICE_COM=0` kapatır; yoksa `.xls` calamine, `.doc/.ppt` ikili katalog), DOCX (**OMML denklemi, izlenen silme, görsel→dosya+tasvir**), RTF (**vurgu + tablo**), genel metin (≤2400 blok), `.py` AST + **modül kodu**, repo, **arşiv: `.zip/.tar/.tar.gz/.tgz/.tar.bz2/.tbz2/.tbz/.tar.xz/.txz/.gz/.bz2/.xz/.7z/.rar` + iç içe 3 seviye + arşiv içi belgeler**, görseller (model API'siyle Türkçe tasvir; **HEIC/HEIF/AVIF, GIF çok kare**), **medya (ffprobe + faster-whisper transkripsiyon, `kind:"media"`)**; PDF native'de **pdfplumber tabloları + pypdf gömülü görselleri**; `_desteklenmeyen` kalktı; ayrıntı: `docs/ofis_donustur.md` · `docs/ms_office_com.md` · `docs/docx_donustur.md` · `docs/pdf_yapi.md` · `docs/medya_donustur.md` · `docs/grinder.md` · `docs/gorsel_donustur.md` · `docs/duzeltme_dogrulama_8_2026-12-23.md` |
 | Lexical arama | **FTS5 `index/lexical.sqlite`** (56.050 chunk, 89,6 MB) — `search` **0,30 sn** (önce 12,2 sn) | `scripts/lexical_indeks.py`; `space_pack` otomatik tazeler; db yoksa eski BM25 fallback |
-| Bilgi grafiği | **120.330 varlık / 91.314 ilişki** (90 eser, %100 kanonik tip) | 14.066 `kind=book` penceresinden kanıt sütunlu çıkarım + `graf_norm` (LLM grafı yalnız book) |
+| Bilgi grafiği | **120.330 varlık / 91.314 ilişki** (90 eser, %100 kanonik tip) | 14.066 `kind=book` penceresinden kanıt sütunlu çıkarım + `graf_norm` (mevcut graf `book` pencerelerinden; 8. tur: `GRAF_KINDS` binary hariç tüm içerik türleri — `KOVAN_GRAF_KINDS=book` eski davranış) |
 | Kanıt→sayfa | **91.314 kenar → %89,3 sayfa eşleşmesi** (81.534; `index/edge_pages.tsv`) | `kanit_sayfa.py`; `entity` çıktısı `kitap s.N` gösterir |
 | Fact-cards (Kaldıraç 3) | **117.631 varlık kartı × 1024d float16** (229,7 MB) | tüm varlıklar kapsanır; kart→sayfa `cards.pages.tsv` (91.381 satır, %77,7) |
 | Altın soru eval | **30/30 atıflı doğru · 29 native + 1 fallback · 0 RED · 0 hata** (medyan 17,3 sn/soru; 90 eserli korpus; etkin eşik **0,33**) | `outputs/testler/faz1_kabul_30.md` · `docs/faz1_kabul_30.md` |
@@ -85,6 +85,16 @@ Argümansız `python scripts/kur_kovan.py` da `--all` gibi çalışır.
 | `KOVAN_RAM_LIMIT_ASIM` | `kirp` (working-set kırp + uyar) \| `durdur` (ısrar eden aşımda çıkış 3) | `kirp` |
 | `KOVAN_RAM_LIMIT_SERT` | `1` → OS seviyesinde sert commit tavanı (Windows Job Object / POSIX RLIMIT_AS) | `0` (CUDA süreçlerinde kullanmayın) |
 | `KOVAN_RAM_LIMIT_BEKCI` | `0` → arka plan RAM bekçisini kapat | `1` |
+| `KOVAN_GRAF_KINDS` | LLM grafı tür listesi (virgülle; `book` = eski davranış) | binary hariç tüm içerik türleri (`book, docx, xlsx, pptx, csv, html, epub, ipynb, text, image, py, repo`) |
+| `KOVAN_7Z_EXE` | `.7z/.rar` için `7z.exe` yolu | PATH (`7z`/`7za`) → `C:\Program Files\7-Zip\7z.exe` (yoksa arşiv ikili katalog) |
+| `KOVAN_MSOFFICE_COM` | eski Office (`.doc/.ppt/.xls`) → Office COM köprüsü; `0`/`false`/`off`/`hayir`/`no` kapatır | açık (Windows + Office + PowerShell varsa) |
+| `KOVAN_MSOFFICE_COM_TIMEOUT` | Office COM dönüşümü zaman aşımı (sn) | `120` |
+| `KOVAN_GOMULU_GORSEL_TASVIR` | `0` → gömülü görsel tasviri kapalı (dosya + yer tutucu yine yazılır) | `1` (açık) |
+| `KOVAN_GOMULU_GORSEL_MAX` | belge başına en fazla gömülü görsel tasviri | `40` |
+| `KOVAN_MEDYA_TRANSKRIPSIYON` | `0` → ses transkripsiyonu atlanır (ffprobe üstverisi yine çıkar) | `1` (açık) |
+| `KOVAN_WHISPER_MODEL` | faster-whisper modeli (`tiny` smoke; ilk kullanımda indirilir) | `small` (~460 MB) |
+| `KOVAN_WHISPER_CIHAZ` / `KOVAN_WHISPER_COMPUTE_TYPE` / `KOVAN_WHISPER_INDIRME` | whisper cihazı · hesap tipi · model önbellek dizini | otomatik (`cuda`→`float16`, `cpu`→`int8`) · `kovan_paths.hf_home()/whisper` |
+| `KOVAN_GIF_KARE_MAX` | GIF/çok kareli görselde açıklanacak kare sayısı (`1` = yalnız ilk kare) | `4` |
 
 Model snapshot yolları hash'e sabitlenmez: `KOVAN_MODELS_DIR`/`HF_HOME` altındaki
 `hub/models--*--*/snapshots/*` glob ile bulunur (öncelik `refs/main`). GPU yoksa
@@ -110,18 +120,21 @@ eder). Ayrıntı: [`docs/ram_analizi.md`](docs/ram_analizi.md).
 # 4) Korpus hattı
 python scripts/pdf_bul_ve_indir.py --archive      # archive.org API ile aday toplama
 python scripts/verify_corpus.py                   # SHA256 + sahtelik denetimi
-python scripts/marker_runner.py                   # PDF -> sayfa-işaretli Markdown (native kalite kapısı; taranmışta dilimli OCR)
-python scripts/metin_donustur.py                  # .txt/.md/.docx/.xlsx/.pptx/.csv/.tsv/.html/.epub/.ipynb -> sayfa-işaretli Markdown
-python scripts/kod_donustur.py                    # .py -> Python AST sembol sayfaları + symbols.jsonl (stdlib)
+python scripts/marker_runner.py                   # PDF -> sayfa-işaretli Markdown (native kalite kapısı; taranmışta dilimli OCR; native'de pdfplumber tabloları + pypdf görselleri + tasvir)
+python scripts/marker_runner.py --ocr-zorla <slug>   # PDF'i OCR yoluna zorla (denklem yoğun); --bozuklari-dene = yalnız bozuk metin katmanlılar (docs/pdf_yapi.md)
+python scripts/metin_donustur.py                  # .txt/.md/.docx/.doc/.xlsx/.xls/.pptx/.ppt/.csv/.tsv/.html/.epub/.ipynb + genel metin (RTF vurgu+tablo dahil) + görseller -> sayfa-işaretli Markdown (docx_donustur buradan çağrılır; ayrı komut gerekmez)
+#    eski Office (.doc/.ppt/.xls): Windows + Office kuruluysa Office COM ile otomatik modern hatta (KOVAN_MSOFFICE_COM=0 kapatır); yoksa .xls calamine + dürüst not, .doc/.ppt ikili katalog (docs/ms_office_com.md)
+python scripts/medya_donustur.py                  # ses/video (23 uzantı) -> kind:"media": ffprobe üstverisi + faster-whisper transkripsiyon (KOVAN_MEDYA_TRANSKRIPSIYON=0 kapatır)
+python scripts/kod_donustur.py                    # .py -> Python AST sembol sayfaları + ## Modül kodu (top-level ifadeler, tam sabitler) + symbols.jsonl (stdlib)
 python scripts/repo_donustur.py --repo <klasör> --ad <slug>   # repo klasörü -> cleaned + repo_map + files.tsv
 python scripts/gizlilik_tara.py spaces/aero-control --kuru-kosu   # secret redaksiyonu + makro/OLE/zip-bomb denetimi (salt okunur)
-python scripts/gorsel_donustur.py spaces/aero-control   # görseller -> model API'siyle ayrıntılı Türkçe açıklama (kind:image); metin_donustur de çağırır
+python scripts/gorsel_donustur.py spaces/aero-control   # görseller (HEIC/HEIF/AVIF, GIF çok kare) -> model API'siyle ayrıntılı Türkçe açıklama (kind:image); metin_donustur de çağırır
 
 # 5) İndeksler
 python scripts/meta_onar.py spaces/aero-control   # eski 500-kar meta -> tam metin (yeniden gömme yok; npy'a dokunmaz)
 python scripts/build_vector_index.py              # bge-m3 embedding (chunk v2 ≤1200 kar; stamp/md_sha1 tazelikli)
 python scripts/lexical_indeks.py spaces/aero-control   # FTS5 lexical arama indeksi (index/lexical.sqlite; space_pack de tazeler)
-python scripts/batch_extract.py --workers 12      # ontology-constrained graf çıkarımı
+python scripts/batch_extract.py --workers 12      # ontology-constrained graf çıkarımı (varsayılan: binary hariç tüm içerik türleri; KOVAN_GRAF_KINDS=book = eski davranış)
 python scripts/graf_norm.py                       # tip kanonikleştirme
 python scripts/build_fact_cards.py                # Kaldıraç 3: graf → varlık kartları + embedding
 python scripts/kanit_sayfa.py spaces/aero-control # graf kenarı → sayfa eşlemesi (index/edge_pages.tsv)
@@ -131,10 +144,11 @@ python scripts/kart_sayfa.py spaces/aero-control  # kart → sayfa önerileri (i
 python scripts/ask_kovan.py "Phugoid modunun karakteristik özellikleri nelerdir?"
 python scripts/hybrid_ask.py --eval               # 30 altın soru + otomatik fallback (etkin eşik: kalibrasyon)
 
-# 7) Öğütücü — inbox'a atılan her tür dosyayı/klasörü kesintisiz işler (intake→...→kart→paket)
+# 7) Öğütücü — inbox'a atılan her tür dosyayı/klasörü (belgeler + arşivler (zip/tar/gz/7z/rar) + medya) kesintisiz işler (intake→...→kart→paket)
 python scripts/kovan_grind.py --space spaces/aero-control --inbox gelen --watch --poll 60
 python scripts/kovan_grind.py --space spaces/aero-control --once --skip-cards
 python scripts/kovan_grind.py --space spaces/aero-control --status
+#    arşivler: .zip/.tar/.tar.gz/.tgz/.tar.bz2/.tbz2/.tbz/.tar.xz/.txz/.gz/.bz2/.xz/.7z/.rar (iç içe 3 seviye, arşiv içi belgeler raw'a); 7z.exe yoksa .7z/.rar katalog (KOVAN_7Z_EXE)
 
 # 8) Space paketi + GPU'suz agent gezgini (stdlib; torch/numpy gerekmez)
 python scripts/space_pack.py spaces/aero-control           # manifest/space_map/toc/entity_index/SPACE_GUIDE
@@ -142,6 +156,7 @@ python scripts/space_explore.py spaces/aero-control overview
 python scripts/space_explore.py spaces/aero-control search "phugoid mode" --k 5
 python scripts/space_explore.py spaces/aero-control card "Phugoid"
 python scripts/space_explore.py spaces/aero-control read flight-dynamics-principles 174   # cleaned md'den tam sayfa
+python scripts/space_explore.py spaces/aero-control read <eser> 174 --parca 2   # uzun sayfayı --max-tokens*4 kar'lık parçalarda oku (1-tabanlı)
 python scripts/space_explore.py spaces/aero-control table <eser> Formuller --formula
 python scripts/space_explore.py spaces/aero-control slide <sunum> 3
 python scripts/space_explore.py spaces/aero-control symbol "chunk_book"   # veya: def "chunk_book"
@@ -184,7 +199,9 @@ knowledge_space/
 │   ├── kur_kovan.py      # kurulum + --check doğrulama
 │   ├── kovan_grind.py    # öğütücü orkestratörü (inbox → vektör → graf → kart → paket; ofis/kod/repo/gizlilik)
 │   ├── metin_donustur.py # .txt/.md/.docx (+ofis devri) → sayfa-işaretli Markdown (stdlib + opsiyonel kütüphaneler)
-│   ├── ofis_donustur.py  # xlsx/pptx/csv/html/epub/ipynb dönüştürücüleri + tables/slides indeksleri
+│   ├── docx_donustur.py  # .docx → OMML denklemi, izlenen silme, görsel→dosya+tasvir (metin_donustur içinden çağrılır)
+│   ├── ofis_donustur.py  # xlsx/pptx/csv/html/epub/ipynb: formül, grafik, gömülü görsel+tasvir, validasyon, pivot, chartEx, SmartArt + tables/slides indeksleri
+│   ├── medya_donustur.py # ses/video → kind:"media": ffprobe üstverisi + faster-whisper transkripsiyon
 │   ├── kod_donustur.py   # .py → Python AST sembol sayfaları + symbols.jsonl (stdlib)
 │   ├── repo_donustur.py  # repo klasörü → repo_map + files.tsv + semboller (git ls-files / .gitignore)
 │   ├── sembol_indeksi.py # cleaned/*/symbols.jsonl → index/symbols.tsv
@@ -225,22 +242,28 @@ knowledge_space/
 | [`docs/esik_kalibrasyon.md`](docs/esik_kalibrasyon.md) | Hibrit rr eşiği otomatik kalibrasyonu: 7. tur (chunk v2 ≤1200 + pencere 700/350) → öneri **0,33**, güvenli aralık [0,258, 0,429] (önceki 0,19 → 0,12); ikinci petek 0,03 |
 | [`docs/olcek_notu.md`](docs/olcek_notu.md) | Ölçek benchmark'ı: brute-force / mmap / LanceDB IVF-PQ + 500k projeksiyonu; §5 boyutlar (chunk v2) + §5.1 FTS5 lexical arama |
 | [`docs/veri_kapsami_7_2026-12-23.md`](docs/veri_kapsami_7_2026-12-23.md) | **7. tur:** chunk v2 (≤1200 kar; 24.216 → 56.286 chunk) · kapsam 141 uzantı + repo + zip + görseller + ikili katalog · görsel tasviri (model API) · FTS5 arama · eşik 0,33 · eval 30/30 · 515 test |
+| [`docs/tam_icerik_analizi_2026-12-23.md`](docs/tam_icerik_analizi_2026-12-23.md) | **8. tur denetimi:** "her şey tüm her şeyiyle işleniyor mu?" — ofis/PDF/DOCX + metin/kod/repo/zip/medya/görsel deneyleri; tam/kısmi/kayıp matrisi + 14 açık ve çözüm yönü (8. tur güncelleme notu → doğrulama) |
+| [`docs/duzeltme_dogrulama_8_2026-12-23.md`](docs/duzeltme_dogrulama_8_2026-12-23.md) | **8. tur bağımsız doğrulaması (A7):** 57 bulgu satırı — gerçek dönüştürücülerle geçici space deneyleri, kapanan/kısmi/açık matrisi + dürüst kalan sınırlar; 9. tur ekleriyle (C4 COM, C2-ek arşiv, A2-ek RTF) M11/X16/M12/M15 kapandı; açık: F3 (PDF denklemleri) |
+| [`docs/pdf_yapi.md`](docs/pdf_yapi.md) | **8. tur — PDF native yapı (`marker_runner.py`):** `pdfplumber` tabloları (`### Tablolar`), `pypdf` gömülü görselleri + tasvir (`sources/figures/<slug>/`, `KOVAN_GOMULU_GORSEL_TASVIR`/`_MAX`), `--ocr-zorla <slug>`, `--bozuklari-dene` (5 bozuk kitap planı; 2.318 sayfa) |
+| [`docs/docx_donustur.md`](docs/docx_donustur.md) | **8. tur — DOCX dönüştürücü (`docx_donustur.py`):** OMML denklem lineerleştirme (`[Denklem: …]`), izlenen silme (`[silindi: …]`), görsel base64 → dosya+tasvir, `engine` meta; A (stdlib) / B (mammoth+python-docx) yolları; metin hattı blok kuralı (≤2400); **9. tur:** `.doc` COM köprüsü (`kaynak_bicim`/`ceviri`) + RTF vurgu/tablo bölümü |
+| [`docs/medya_donustur.md`](docs/medya_donustur.md) | **8. tur + C3 — Medya dönüştürücü (`medya_donustur.py`):** ses 11 + video 12 = 23 uzantı → `kind:"media"`; ffprobe üstverisi; faster-whisper transkripsiyonu (`KOVAN_MEDYA_TRANSKRIPSIYON`, `KOVAN_WHISPER_MODEL=small`, cihaz/compute/indirme env'leri; VAD alt süreç probu) |
 | [`docs/ram_analizi.md`](docs/ram_analizi.md) | Sistem RAM analizi: kaynak bazlı dağılım, KOVAN bileşen profili, kurallar (`scripts/ram_analizi.py`) |
 | [`docs/korpus_genisletme.md`](docs/korpus_genisletme.md) | Korpus genişletme 1. dalga: 14 yeni açık erişimli PDF + eksik başlık araştırması |
 | [`docs/korpus_genisletme_2.md`](docs/korpus_genisletme_2.md) | Korpus genişletme 2. dalga: 12 kısa açık erişimli PDF (276 sayfa; NASA NTRS + arXiv) |
 | [`docs/korpus_ogutme_2026-12-21.md`](docs/korpus_ogutme_2026-12-21.md) | 14 PDF'in öğütücüyle işlenmesi: 46 → 60 kitap, aşama süreleri, retry'lar, öncesi/sonrası |
 | [`docs/korpus_ogutme_2_2026-12-22.md`](docs/korpus_ogutme_2_2026-12-22.md) | 2. dalga öğütme: 12 PDF → 60 → **72 kitap**, aşama süreleri, retry'lar, naval OCR notu |
-| [`docs/grinder.md`](docs/grinder.md) | Öğütücü (`kovan_grind.py`): aşamalar, çoklu format, gizlilik/makro kontrolleri, repo intake, kilit, `--watch`, hata izolasyonu |
-| [`docs/space_paketi.md`](docs/space_paketi.md) | Space paketi v2 + agent gezgini: şemalar, taşıma, token bütçesi, `table/slide/symbol/repo` komutları |
+| [`docs/grinder.md`](docs/grinder.md) | Öğütücü (`kovan_grind.py`): aşamalar, çoklu format, gizlilik/makro kontrolleri, repo intake, kilit, `--watch`, hata izolasyonu; **8. tur + C2 + C2-ek:** `.tar/.tar.gz/.tgz/.tar.bz2/.tbz2/.tbz/.tar.xz/.txz/.gz/.bz2/.xz/.7z/.rar` + iç içe 3 seviye + arşiv içi belge yönlendirme (`sources/raw/<slug>__…`) + medya adımı |
+| [`docs/space_paketi.md`](docs/space_paketi.md) | Space paketi v2 + agent gezgini: şemalar, taşıma, token bütçesi, `table/slide/symbol/repo` komutları; **8. tur:** `read --parca N`, `books` tam tür adı, `stats` lexical satırı |
 | [`docs/panel.md`](docs/panel.md) | **KOVAN Panel** (`scripts/kovan_panel.py`): hafif yerel arayüz — kuyruk, kaynaklar, çıktılar, her tür yükleme |
 | [`docs/kapasite_uygulama_plani_5ajan.md`](docs/kapasite_uygulama_plani_5ajan.md) | 6. tur kapasite uygulama planı (5 ajan, P0-1…P0-4) + kütüphane araştırması (D26) |
 | [`docs/kapasite_uygulama_kaydi.md`](docs/kapasite_uygulama_kaydi.md) | 6. tur uygulama kaydı: ajan teslimleri, şemalar, veri hattı, sınırlar |
-| [`docs/ofis_donustur.md`](docs/ofis_donustur.md) | Ofis dönüştürücüleri: xlsx/pptx/csv/tsv/html/epub/ipynb (stdlib A + kütüphane B) |
-| [`docs/kod_donustur.md`](docs/kod_donustur.md) | Kod/repo: Python AST sembol sayfaları, `symbols.tsv`, repo haritası, `symbol/def/repo` |
+| [`docs/ofis_donustur.md`](docs/ofis_donustur.md) | Ofis dönüştürücüleri: xlsx/pptx/csv/tsv/html/epub/ipynb (stdlib A + kütüphane B); **8. tur:** yorum BUG, grafik, gömülü görsel+tasvir, kırpma raporu, satır sınırından bölme, merged başlık, `.ods` formülü; **C1:** veri doğrulama, koşullu biçim, sütun genişliği, TR sayı biçimleri, pivot özeti, chartEx, SmartArt, ODS→Excel formül; **C4 (§15):** `.ppt` + `.xls` COM-first (formüller dahil; Office yoksa calamine + dürüst not) |
+| [`docs/ms_office_com.md`](docs/ms_office_com.md) | **C4 — Eski Office COM köprüsü (`ms_office_com.py`, stdlib):** `.doc`→`.docx` (Word), `.ppt`→`.pptx` (PowerPoint), `.xls`→`.xlsx` (Excel; formüller dahil) — PowerShell `-EncodedCommand` + COM, `KOVAN_MSOFFICE_COM` (varsayılan açık) / `KOVAN_MSOFFICE_COM_TIMEOUT` (120 sn), `AutomationSecurity=3`, ReadOnly, PID temizliği; Office yoksa eski davranış (calamine / ikili katalog) |
+| [`docs/kod_donustur.md`](docs/kod_donustur.md) | Kod/repo: Python AST sembol sayfaları, `symbols.tsv`, repo haritası, `symbol/def/repo`; **8. tur: `## Modül kodu` (top-level ifadeler, `__main__`, tam sabitler)** |
 | [`docs/gizlilik_tara.md`](docs/gizlilik_tara.md) | Gizlilik tarayıcısı: secret redaksiyonu, dosya adı reddi, makro/OLE/zip-bomb/harici formül |
-| [`docs/butunluk_duzeltmeleri.md`](docs/butunluk_duzeltmeleri.md) | `marker_runner` tazelik + native kalite kapısı + dilimli OCR; `batch_extract` state budama/temizleme/kind filtresi |
+| [`docs/butunluk_duzeltmeleri.md`](docs/butunluk_duzeltmeleri.md) | `marker_runner` tazelik + native kalite kapısı + dilimli OCR; `batch_extract` state budama/temizleme/kind filtresi; **8. tur: `GRAF_KINDS` genişletildi (binary hariç tüm içerik türleri; `KOVAN_GRAF_KINDS`)** |
 | [`docs/temsil_derinligi_uygulama.md`](docs/temsil_derinligi_uygulama.md) | Tam metin meta, tazelik damgası, `meta_onar`, prompt bütçesi, **chunk v2 (≤1200 kar)**, reranker pencere düzeltmesi (700/350) |
-| [`docs/gorsel_donustur.md`](docs/gorsel_donustur.md) | Görsel dönüştürücü: harness model API'si `files=[{"uri": "data:…"}]` ile ayrıntılı Türkçe tasvir (`kind:"image"`), hata sayfası, `--redo` |
+| [`docs/gorsel_donustur.md`](docs/gorsel_donustur.md) | Görsel dönüştürücü: harness model API'si `files=[{"uri": "data:…"}]` ile ayrıntılı Türkçe tasvir (`kind:"image"`), hata sayfası, `--redo`; **8. tur:** HARFİYEN kural, `aciklama_uret_bytes` (gömülü görseller), `--tek`; **C3:** HEIC/HEIF/AVIF → JPEG/PNG'ye yeniden kodlama, GIF çok kare (`KOVAN_GIF_KARE_MAX=4`) |
 | [`docs/korpus_ogutme_3_2026-12-22.md`](docs/korpus_ogutme_3_2026-12-22.md) | 6. tur veri kapanışı: 18 PDF + naval OCR + tam metin + graf/kart + kalibrasyon + eval (72 → 90 eser) |
 | [`docs/sistem_denetimi_2026-12-21.md`](docs/sistem_denetimi_2026-12-21.md) | Vizyon uyum denetimi + boşluk listesi (P1-P4) + canlı test bulguları |
 
@@ -266,7 +289,8 @@ knowledge_space/
 - [x] **Hafif panel:** `scripts/kovan_panel.py` — kuyruk, kaynaklar (CPU/RAM/GPU/disk/süreçler), çıktılar, her tür dosya/klasör yükleme (`docs/panel.md`)
 - [ ] Korpusu 100 eser planına ulaştırmak — **90/100** (Johnson/Prouty, Kailath, Angelov için açık kopya yok — kanıtlı)
 - [x] **7. tur — Chunk v2 + her şeyi işle + görsel + FTS5 (2026-12-23):** `MAX_CHARS 1200` (24.216 → **56.286 chunk**, `_all` 56.050; max 1.200; içerik kaybı 0) · kapsam **141 uzantı** + repo + `.zip` + **görseller (model API'siyle ayrıntılı Türkçe tasvir, `kind:"image"`)** + bilinmeyen (ikili katalog) — `_desteklenmeyen` kalktı · `gorsel_donustur.py` · `lexical_indeks.py` (FTS5; `search` 12,2 → 0,30 sn) · reranker pencere 700/350 → eşik **0,33** · eval **30/30** · **515 test** (`docs/veri_kapsami_7_2026-12-23.md`)
-- [ ] 5 bozuk OCR kitabın yeniden OCR'ı (gate işaretledi; ayrı GPU gece işi) · tree-sitter çok dil (P1-1) · çağrı grafiği / toc onarımı / kart kanıtı (P1) · zip içi Office/PDF · ses/video transkripsiyon
+- [x] **8. tur — İçerik bütünlüğü düzeltmeleri (8 ajan + C1–C4 + ekler, 2026-12-23):** ofis (xlsx yorum BUG, grafik, gömülü görseller + alt metin + tasvir, 50k/200 kırpma raporu, satır sınırından bölme, merged başlık, ODS formül → Excel sözdizimi, başlıksız slayt, ipynb PNG, EPUB/HTML görselleri; C1: veri doğrulama, koşullu biçim, sütun genişliği, TR sayı biçimleri, pivot özeti, chartEx, SmartArt) · **C4: eski Office `.doc/.ppt/.xls` → Office COM köprüsü** (`ms_office_com.py`; `.xls` formülleri dahil; `KOVAN_MSOFFICE_COM=0` kapatır; yoksa calamine/ikili katalog) · DOCX (OMML denklem, izlenen silme, görsel→dosya+tasvir, `engine` meta) + **RTF (vurgu + tablo)** + metin hattı (≤2400 blok, eksik 8 uzantı, medya atlama) · PDF (pdfplumber tabloları, pypdf gömülü görselleri + tasvir, `--ocr-zorla`, `--bozuklari-dene`) · Python `## Modül kodu` · `space_explore read --parca N` · `books` tam tür adı · `stats` lexical satırı · arşivler (`.zip/.tar/.tar.gz/.tgz/.tar.bz2/.tbz2/.tbz/.tar.xz/.txz/.gz/.bz2/.xz/.7z/.rar`, iç içe 3 seviye, arşiv içi belgeler `sources/raw/<slug>__…`) · `GRAF_KINDS` genişletme (binary hariç tüm içerik türleri; `KOVAN_GRAF_KINDS`) · medya (`medya_donustur.py`: ffprobe + faster-whisper transkripsiyon, `kind:"media"`) · HEIC/HEIF/AVIF + GIF çok kare · **708 test** (`docs/duzeltme_dogrulama_8_2026-12-23.md`)
+- [ ] **8. tur kalanları:** 5 bozuk kitabın OCR'ı — **4/5 bitti** (`adaptive-control` 12:58, `aeroelasticity` 13:13, `aircraft-flight-dynamics-and-control` 13:40, `nonlinear-systems` 13:58; yedek `outputs/logs/_bak_bozuk_ocr_20261223_120952/`), `optimal-state-estimation` (372 s.) sürüyor → sonrası veri hattı (yeniden gömme/indeks/graf/kart/kalibrasyon/eval) · 85 native PDF'in toplu yeniden dönüşümü (gece işi; komutlar `docs/pdf_yapi.md`) · native PDF denklemleri (`--ocr-zorla`; F3) · 4. seviye arşiv · varsayılan whisper `small` modeli ilk indirme (~460 MB) · Office COM yoksa `.doc/.ppt/.xls` eski davranış (ikili katalog / calamine) · tree-sitter çok dil (P1-1) · çağrı grafiği / toc onarımı / kart kanıtı (P1)
 - [x] **Hibrit eşik otomatik kalibrasyonu:** `esik_kalibrasyon.py` (in-domain 30 + OOD 25 sorgu) → öneri **0.12**, güvenli aralık [0.0569, 0.2551]; `hybrid_ask` etkin eşiği `env > kalibrasyon json > 0.15` önceliğiyle okur; 21 test
 - [x] **`kaynak_yer` doğrulaması:** 24 OK · 6 düzeltildi · 0 açık (ac002, xtra2, xtra3 yeni 14 kitapla çözüldü)
 - [ ] `kaynak_yer` insan onayı (otomatik doğrulama tamam; insan onayı sütunu boş) · eval setini 30→50 soruya büyütme

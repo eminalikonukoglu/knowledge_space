@@ -18,6 +18,7 @@ Tek cümle: `.py` dosyaları Python `ast` ile **sembol sembol** (fonksiyon/async
 | `isle(space, redo=False, sessiz=False) -> dict` | `{"islenen","atlanan","hatali","semboller"}` | `sources/raw/*.py` (üst düzey) → `cleaned/<slug>/`; log `outputs/logs/kod_donustur.csv`; sonunda `sembol_indeksi.yaz(space)` |
 | `kaynak_oku(src) -> (text, encoding)` | metin + kodlama adı | `tokenize.detect_encoding`; BOM/CRLF normalize; NUL → `ValueError` |
 | `import_modulleri(text)`, `import_satirlari_metin(text)` | kök modül adları / import kaynak satırları | repo import sayımı + özet için |
+| `modul_kodu_bloklari(text, limit=2400, baslik="## Modül kodu", alt="") -> list[str]` | ≤ limit kod çiti blokları; kod yoksa `[]` | **8. tur:** üst düzey def/class + modül docstring'i dışı tüm kaynak satırları (tam sabitler, `__main__`, yorumlar); `repo_donustur` repo `.py` için `baslik="## <yol> · modül kodu", alt="dosya: <yol>"` ile çağırır |
 | `slugify(name)` | ASCII slug | `metin_donustur.slugify` ile birebir aynı mantık (bağımsız kopya; import bağımlılığı yok) |
 | `main(argv)` | çıkış kodu | `python scripts/kod_donustur.py [space] [--redo]` |
 
@@ -70,10 +71,20 @@ Tek cümle: `.py` dosyaları Python `ast` ile **sembol sembol** (fonksiyon/async
 - `import os`
 - `from pathlib import Path`
 
-## Sabitler
+## Sabitler (özet; tam değerler: Modül kodu)
 - `MAX_KAR = 2400`
 
 <!-- s.2 -->
+## Modül kodu
+_(üst düzey kod: 3 ifade, 6 satır; tam sabit değerleri, `__main__` ve yorumlar dahil)_
+```python
+import os
+MAX_KAR = 2400
+if __name__ == "__main__":
+    print("çalıştı", MAX_KAR)
+```
+
+<!-- s.3 -->
 ## def slugify (L47-L53)
 def slugify(name: str) -> str
 Dosya adi/kokunden ASCII slug...
@@ -82,7 +93,7 @@ def slugify(name: str) -> str:
     ...
 ```
 
-<!-- s.3 -->
+<!-- s.4 -->
 ## method Foo.bar (L11-L15)
 def bar(self) -> str
 Metot docstring'i
@@ -91,8 +102,9 @@ Metot docstring'i
         ...
 ```
 ````
-- **Modül sayfası (`s.1`):** `# <modül>` (dosya kökü, slug değil) + varsa modül docstring'i + üst düzey import listesi (try/if blokları içindekiler dahil) + `ALL_CAPS` üst düzey sabit özeti (`AD = değer`, değer 60 kar'a kısaltılır). Sayfa 2400 kar'ı aşarsa ardışık `s.1, s.2…` bloklarına bölünür (devam başlığı `# <modül> (devam)`).
-- **Sembol blokları:** `<!-- s.N -->` + `## <tür> <ad> (L<ls>-L<le>)` (metot: `## method Foo.bar (L11-L15)`) + imza + docstring + ```` ```python ```` gövde (kaynak satırları `ls..le` **birebir**, dekoratörler dahil).
+- **Modül özeti (`s.1` + gerekirse devamı):** `# <modül>` (dosya kökü, slug değil) + varsa modül docstring'i + üst düzey import listesi (try/if blokları içindekiler dahil) + `ALL_CAPS` üst düzey sabit **özeti** (`AD = değer`, değer 60 kar'a kısaltılır; başlık `## Sabitler (özet; tam değerler: Modül kodu)`). Sayfa 2400 kar'ı aşarsa ardışık bloklara bölünür (devam başlığı `# <modül> (devam)`).
+- **`## Modül kodu` (8. tur):** Modül özetinden hemen sonra, üst düzey `def`/`async def`/`class` gövdeleri ve modül docstring'i **dışındaki tüm kaynak satırları** orijinal haliyle ```` ```python ```` çiti içinde: `if __name__ == "__main__":` gövdesi, top-level `print`/çağrılar, `ALL_CAPS` olmayan modül değişkenleri, importlar, `try/except`/`if` blokları, **ALL_CAPS sabitlerin tam değeri (60 kar kırpma yok)**, yorumlar ve docstring dışı tüm üst düzey ifadeler. Def/class hemen üstündeki bitişik yorum satırları tanıma dahil edilir (modül kodu olarak tekrarlanmaz). Blok > 2400 kar ise `## Modül kodu · parça 2, 3…` diye bölünür (satır sınırından, satır uzunsa karakterden; her blokta çit açılıp kapanır; parçaların birleşimi kodu birebir verir). Kod yoksa (boş dosya, yalnız docstring, yalnız yorum veya yalnız def/class) bu blok **yazılmaz** — eski davranış korunur. Sembol tanımları ayrıca kendi bloklarında kalır (bilinçli tekrar yok: def/class gövdesi Modül kodu'nda yer almaz).
+- **Sembol blokları:** `<!-- s.N -->` + `## <tür> <ad> (L<ls>-L<le>)` (metot: `## method Foo.bar (L11-L15)`) + imza + docstring + ```` ```python ```` gövde (kaynak satırları `ls..le` **birebir**, dekoratörler dahil). `N`, modül özeti ve modül kodu bloklarından **sonra** devam eder; `symbols.jsonl` satırlarındaki `no` = md'deki gerçek `<!-- s.N -->` bloğudur (`read <kitap> <no>` bu bloktaki sembol tanımını döndürür).
 - **> 2400 kar sembol:** aynı sembol ardışık bloklara bölünür; devam başlığı `## <tür> <ad> (L<ls>-L<le>) · parça 2`; her blokta kod çiti yeniden açılıp kapanır; imza her blokta yinelenir, docstring yalnız ilk blokta. Bölme önce **satır sınırından**, satır tek başına sığmıyorsa **karakterden** yapılır. `symbols.jsonl`'de aynı `name` her blok için ayrı satırdır (`no` = o bloğun `s.N`'i, tekil ve artan; `line_start/line_end` tanımın tam aralığıdır).
 - **`gizlilik_tara.redakte` hook'u:** modül import edilebiliyorsa md önce redakte edilir (`meta["redacted"]` = md'deki bulgu sayısı). Redaksiyon blok boyutunu büyütebileceği için md 2400 kar sınırı yeniden ölçülür; gerekirse bloklar daha küçük iç sınırla (2360…1800) yeniden kurulur. Aynı redaksiyon `symbols.jsonl` içindeki `doc` ve `signature` alanlarına da uygulanır (`doc_chars` güncellenir) — gizli değer `symbols.tsv`'ye de sızmaz. Modül yoksa no-op (davranış aynı).
 
@@ -100,7 +112,7 @@ Metot docstring'i
 ```json
 {"kind":"py","redacted":0,"symbols":4,"lines":13,"lang":"py"}
 ```
-`symbols` = md'deki **toplam blok sayısı** (modül sayfası/blokları + sembol blokları; en büyük `s.N`). `lines` = kaynak LOC.
+`symbols` = md'deki **toplam blok sayısı** (modül özeti/blokları + modül kodu blokları + sembol blokları; en büyük `s.N`). `lines` = kaynak LOC. Modül kodu eklenmesi blok sayısını artırır (kabul); `symbols.jsonl` satır sayısı değişmez, yalnız `no` değerleri kayar.
 
 **`symbols.jsonl` (py; satır başına bir JSON):**
 ```json
@@ -152,7 +164,7 @@ def main():
 ```
 ````
 - Dosya sırası: `path` (slug/önekli) küçük harfe göre sıralı. Preamble `# <slug>` + boş satır; tüm `<!-- s.N -->` işaretleri **global, tekil, artan** (1..N); her blok ≤ 2400 kar.
-- **`.py` (geçerli):** dosya girişi (`## <yol>` + satır/sembol sayısı + modül docstring'i + importlar + sembol listesi; gerekirse `## <yol> (devam)` blokları) + her sembol için ayrı blok (`## <tür> <etiket> (Lx-Ly)` + `dosya: <yol>` + imza + docstring + ```` ```python ```` gövde; >2400 kar parçalı, `· parça k`). Sembolü olmayan geçerli `.py` tek kod bloğu olarak yazılır.
+- **`.py` (geçerli):** dosya girişi (`## <yol>` + satır/sembol sayısı + modül docstring'i + importlar + sembol listesi; gerekirse `## <yol> (devam)` blokları) + **`## <yol> · modül kodu`** (8. tur: def/class dışı tüm üst düzey kaynak, tam sabitler/`__main__`/yorumlar; `dosya: <yol>` satırı, >2400 kar `· parça k`) + her sembol için ayrı blok (`## <tür> <etiket> (Lx-Ly)` + `dosya: <yol>` + imza + docstring + ```` ```python ```` gövde; >2400 kar parçalı, `· parça k`). Sembolü olmayan geçerli `.py` tek kod bloğu olarak yazılır (tüm kaynak zaten oradadır). Sembol `no` değerleri modül kodu bloklarından sonra devam eder.
 - **`.py` (SyntaxError/çözülemeyen):** koşu ölmez; dosya **düz metin** olarak kod çiti içinde yazılır, başlıkta `AST çözümlenemedi: SyntaxError: …` notu olur, `symbols.jsonl`'e satır eklenmez; `files.tsv`'de `lang=py, kind=text, converted=1`.
 - **Geniş metin/kod ailesi (7. tur):** listeler §5.1'de; `## <yol>` + `_(<lang>, <loc> satır)_` + ham içerik; 2400 kar'ı aşarsa `## <yol> (devam)` blokları (satır sınırından, satır uzunsa karakterden). Kod fence'i yoktur (ham metin); `.py` dışındaki diller sembol üretmez (düz metin sayfası).
 - **Diğer uzantılar / ikili / boş / > `max_dosya_mb`:** md'ye girmez; `files.tsv`'de `kind=atlandi, converted=0`.
@@ -324,7 +336,7 @@ $PY = "D:/kovan/.venv/Scripts/python.exe"
 
 Test:
 ```powershell
-& $PY -m unittest discover -s tests -p "test_kod.py" -v     # 24 test OK
+& $PY -m unittest discover -s tests -p "test_kod.py" -v     # 30 test OK
 & $PY -m unittest discover -s tests -p "test_repo.py" -v    # 10 test OK
 & $PY -m unittest discover -s tests                         # tam takım (diğer ajanların testleri dahil)
 ```
@@ -336,7 +348,7 @@ Test:
 - **Dil kapsamı:** Sembol çıkarma yalnız **Python** (`ast`, stdlib). JS/TS/Go/Rust/C/… dosyaları repoda **düz metin** sayfası olarak indekslenir (sembol çıkarılmaz); çok dilli sembol çıkarma **P1-1 tree-sitter** işidir (`sembol_cikar` arayüzü aynı kalacak şekilde genişletilebilir).
 - **İç içe tanımlar:** İç içe fonksiyon/sınıf ayrı sembol değildir; üst gövdede kalır (plan §3.2). Bu yüzden iç içe tanımlar `symbols.tsv`'de aranmaz, üst sembolün bloğu içinde bulunur.
 - **Sınıf gövdesi:** `class` bloğu metotların kaynağını da içerir; metotlar ayrıca kendi bloklarındadır (plan §3.2/§4.2 gereği bilinçli tekrar; chunk meta `symbol` alanı blok başına tek sembol eşler).
-- **Üst düzey çalıştırılabilir kod:** Modül sayfası docstring + import + `ALL_CAPS` sabit özeti + sembolleri içerir; `if __name__ == "__main__":` gibi sembol olmayan üst düzey ifadelerin gövdesi ayrı blok olarak yazılmaz (repo haritasında `entry_points` olarak işaretlenir). Sınıf/def dışı çok satırlı sabitler özette 60 kar'a kısaltılır.
+- **Üst düzey çalıştırılabilir kod (8. tur):** Artık kayıp yok — `## Modül kodu` bloğu (tek dosyada `## Modül kodu`, repoda `## <yol> · modül kodu`, ortak yardımcı `kod_donustur.modul_kodu_bloklari(text, limit, baslik, alt)`) def/class dışı tüm üst düzey kaynağı (tam sabit değerleri, `__main__`, top-level çağrılar, küçük harfli değişkenler, yorumlar, importlar) orijinal satırlarıyla verir. `## Sabitler` özeti yalnız hızlı dizindir (60 kar); tam değer Modül kodu'ndadır. İç içe tanımlar üst sembolün gövdesinde kalır; modül docstring'i Modül kodu'nda tekrarlanmaz (özet sayfasında).
 - **`meta.symbols` anlamı:** py'de **blok** sayısı (modül sayfası + parçalı bloklar dahil; en büyük `s.N`), repo'da **symbols.jsonl satır** sayısıdır. `symbols.jsonl` satır sayısı py'de sembol tanımı + parça sayısıdır (modül sayfası satırı yoktur).
 - **Blok sınırı:** Her blok (marker'dan sonraki içerik) ≤ 2400 kar; bölme satır sınırından, satır sığmazsa karakterden. Docstring'i devasa bir sembolde ilk blokta docstring kısaltılır (`…`); docstring'in tamamı kod çitinin içinde (gövde) zaten yer alır. Kod çiti her blokta açılıp kapanır.
 - **İşaret çakışması:** Gömülen kaynak/metin **birebir** korunur. Docstring/yorum içinde satır başında tek başına `<!-- s.N -->` geçen bir dosyada üst katman (chunk_book) satır-başı sabit regex kullanıyorsa (P0-2) sahte sınır görebilir; KOVAN kaynaklarında bu kalıp taranmamıştır, bilinçli olarak kaçış/bozma yapılmaz (kaynak doğruluğu öncelikli). Kod içinde ```` ``` ```` geçen docstring'ler markdown görüntüsünde çiti bozabilir; KOVAN ayrıştırması yalnız `<!-- s.N -->` işaretlerine bakar (etkilenmez).
@@ -378,7 +390,7 @@ Test:
    - `books`/`overview`/`manifest`: `_meta.json` `kind` alanı `"py"` / `"repo"`; `symbols` sayısı py'de blok sayısı, repo'da satır sayısıdır; repo dosya envanteri `index/files.tsv` (`path` = `<slug>/<göreli yol>`), repo haritası `index/repos/<slug>.json` + `index/repo_map.md`.
 3. **`space_pack.py` / manifest v2:** `cleaned/<slug>/_meta.json` → `kind`, `symbols`, `lines`/`files`/`loc`/`langs`; katmanlar: `symbols` (`index/symbols.tsv`), `repo_map` (`index/repos/*.json` + `index/repo_map.md`), `files` (`index/files.tsv`). `space_pack` v2 kendi sözleşmesindedir (U5).
 4. **`build_vector_index`:** py/repo md'lerinde her `s.N` bloğu ≤ 2400 kar ve tekil artan olduğundan `chunk_book` her bloğu ayrı chunk yapar; sembol eşlemesi `cleaned/<slug>/symbols.jsonl` içindeki `no` ↔ `p0/p1` üzerinden yapılabilir (parçalı sembolde `p0 != p1` → `symbol: null`, plan §3.3).
-5. **Testler:** `tests/test_kod.py` (24 test: sembol çıkarma, md/meta/symbols, uzun sembol parçalama, kodlama/Unicode, SyntaxError/boş/ikili, `isle` uçtan uca + CSV + resume/redo, `sembol_indeksi`, `space_kod.cmd_symbol`, redaksiyon hook'u, taban 49 `.py` smoke) ve `tests/test_repo.py` (23 test; 7. tur eklemeleriyle: git'siz repo, filtreler/`.env` reddi, `files.tsv`/`repos/<slug>.json`/`repo_map.md`, `cmd_repo` tüm kolları, çoklu repo + `sources/repos`, slug çakışması, boyut/dosya limitleri, git'li repo `ls-files` + `hot_files`, bozuk `.git` yedeği + **geniş metin/kod kapsamı** (js/yaml/log/svg/jsonl/.npmrc/Makefile/png/min.js), **`zip_coz`** (normal, tek kök kırpma, çok kök, yol güvenliği + `__MACOSX`/`.DS_Store`/`Thumbs.db`, bozuk/olmayan zip, üye/boyut/bomb limitleri, şifreli bayrak, üzerine yazmama, boş zip) ve **zip uçtan uca** (`zip_coz` → `sources/repos/<slug>` → `isle(space)` → cleaned + symbols.tsv + repo_map + files.tsv secret/atlandi)). `metin_donustur.GENEL_METIN_UZANTILARI` henüz yoksa gerçek-sabit uyum testi skip olur (U1 ekleyince otomatik koşar; sahte modülle birleştirme mantığı her durumda test edilir).
+5. **Testler:** `tests/test_kod.py` (30 test; 8. tur eklemeleriyle: **modül kodu** — denetçi örneği `ANA_BLOK_CALISTI`/`__main__`/`ana dongu`/`kucuk_harf_sabit`/uzun sabitin tamamı, >6000 kar modül kodu 2400'lük parçalar + birebir birleşim, tek satırlık dev sabit, boş/docstring/yalnız yorum/yalnız def davranışı, çoklu sembolde `no` kayması, repo içi `.py` aynı kural; + sembol çıkarma, md/meta/symbols, uzun sembol parçalama, kodlama/Unicode, SyntaxError/boş/ikili, `isle` uçtan uca + CSV + resume/redo, `sembol_indeksi`, `space_kod.cmd_symbol`, redaksiyon hook'u, taban 49 `.py` smoke) ve `tests/test_repo.py` (23 test; 7. tur eklemeleriyle: git'siz repo, filtreler/`.env` reddi, `files.tsv`/`repos/<slug>.json`/`repo_map.md`, `cmd_repo` tüm kolları, çoklu repo + `sources/repos`, slug çakışması, boyut/dosya limitleri, git'li repo `ls-files` + `hot_files`, bozuk `.git` yedeği + **geniş metin/kod kapsamı** (js/yaml/log/svg/jsonl/.npmrc/Makefile/png/min.js), **`zip_coz`** (normal, tek kök kırpma, çok kök, yol güvenliği + `__MACOSX`/`.DS_Store`/`Thumbs.db`, bozuk/olmayan zip, üye/boyut/bomb limitleri, şifreli bayrak, üzerine yazmama, boş zip) ve **zip uçtan uca** (`zip_coz` → `sources/repos/<slug>` → `isle(space)` → cleaned + symbols.tsv + repo_map + files.tsv secret/atlandi)). `metin_donustur.GENEL_METIN_UZANTILARI` henüz yoksa gerçek-sabit uyum testi skip olur (U1 ekleyince otomatik koşar; sahte modülle birleştirme mantığı her durumda test edilir).
 
 ---
 
@@ -386,7 +398,7 @@ Test:
 
 | Kontrol | Sonuç |
 |---|---|
-| `python -m unittest discover -s tests -p "test_kod.py"` | **24 test OK** (~1–6 sn; GPU/ağ yok) |
+| `python -m unittest discover -s tests -p "test_kod.py"` | **30 test OK** (~2–6 sn; GPU/ağ yok; 8. tur modül kodu testleri dahil) |
 | `python -m unittest discover -s tests -p "test_repo.py"` | **23 test OK** (~8 sn; 7. tur eklemeleri dahil; `git` varsa git testleri koşar; `metin_donustur` sabitleri henüz yoksa 1 test skip) |
 | `python -m unittest discover -s tests -p "test_portability.py"` | 15 test OK (yeni scriptlerde gömülü yol yok, `py_compile` geçiyor) |
 | **Runtime smoke (salt okunur, HEAD `a5f5e39`):** taban 49 `.py` (35 `scripts/*.py` + 14 `tests/*.py`) içeriği `git show HEAD:<yol>` ile okunup `sembol_cikar_metin` | **759 sembol, 0 hata** — 371 `def` + 8 `async def` (toplam 379 fonksiyon) + 60 `class` + 320 `method`. K5 ölçümüyle (759 = 379 + 60 + 320) **birebir aynı**; kabul ≥ 700 karşılandı. ~1,3 sn. Dosyaya yazılmadı. |

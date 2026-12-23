@@ -713,6 +713,9 @@ def _md_kur(slug: str, kayitlar: list[dict], limit: int) -> tuple[str, list[dict
         if rec["kind"] == "code" and rec["symbols"]:
             intro = _kod_intro(rel, rec["loc"], text, rec["symbols"])
             bloklar.extend(kd._govde_bloklari(intro, "", f"## {rel} (devam)", limit))
+            # 8. tur: modül düzeyi kod (tam sabitler, __main__, yorumlar) — kod_donustur ile aynı kural
+            bloklar.extend(kd.modul_kodu_bloklari(text, limit, baslik=f"## {rel} · modül kodu",
+                                                   alt=f"dosya: {rel}"))
             satirlar = text.split("\n")
             for sym in rec["symbols"]:
                 ls, le = sym["line_start"], sym["line_end"]

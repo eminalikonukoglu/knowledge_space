@@ -306,9 +306,20 @@ class DonusturEserTests(KodTestBase):
         self.assertIn("`MAX = 10`", mod)
         self.assertIn("`TABLO = {'a': 1}`", mod)
 
+        # 8. tur: s.1 özetten sonra "## Modül kodu" bloğu (tam üst düzey kod), semboller ondan sonra
+        self.assertTrue(bloklar[1][1].startswith("## Modül kodu"))
+        mod_kod = bloklar[1][1]
+        self.assertIn("## Modül kodu", mod_kod)
+        self.assertIn("```python\n", mod_kod)
+        self.assertTrue(mod_kod.endswith("```"))
+        for beklenen in ("import os", "from pathlib import Path", "MAX = 10",
+                         'TABLO = {"a": 1}'):                       # orijinal kaynak satırı (tam değer)
+            self.assertIn(beklenen, mod_kod)
+
         # başlıklar ve eşleşme: her symbols satırının no'su doğru blokta
         rows = eser["symbols"]
         self.assertEqual(len(rows), 8)
+        self.assertTrue(all(r["no"] > 2 for r in rows))             # s.1 özet + s.2 modül kodu
         baslik_beklenen = {
             "topla": "## def topla (L%d-L%d)" % (ln(ORNEK, "@decorator"), ln(ORNEK, "return ic_topla(a) + b")),
             "getir": "## async def getir (L%d-L%d)" % (ln(ORNEK, "async def getir"), ln(ORNEK, "async def getir") + 2),
@@ -404,6 +415,219 @@ class DonusturEserTests(KodTestBase):
         once = set(self.tmp.rglob("*"))
         self.kd.donustur_eser(p, "saf")
         self.assertEqual(set(self.tmp.rglob("*")), once)
+
+
+# --------------------------------------------------------------------------- #
+# 8. tur — modül seviyesi kod kaybı düzeltmesi (`## Modül kodu`)
+# --------------------------------------------------------------------------- #
+class ModulKoduTests(KodTestBase):
+    DENETCI = (
+        '"""Denetçi örneği modülü."""\n'
+        'import os\n'
+        'kucuk_harf_sabit = 42\n'
+        'UZUN_SABIT = "' + "A" * 300 + 'SON"\n'
+        '\n'
+        'def yardim():\n'
+        '    """Yardımcı."""\n'
+        '    return 1\n'
+        '\n'
+        'print("top-level cagri", yardim())\n'
+        '\n'
+        'if __name__ == "__main__":\n'
+        '    ANA_BLOK_CALISTI = True\n'
+        '    for i in range(3):\n'
+        '        print("ana dongu", i)\n'
+    )
+
+    def _yaz(self, ad: str, icerik: str) -> Path:
+        p = self.tmp / ad
+        p.write_text(icerik, encoding="utf-8")
+        return p
+
+    def _mod_kod_bloklari(self, bloklar, baslik="## Modül kodu"):
+        return [(n, b) for n, b in bloklar if b.startswith(baslik)]
+
+    def test_denetci_ornegi_modul_kodu_md_de_var(self):
+        p = self._yaz("denetci.py", self.DENETCI)
+        eser = self.kd.donustur_eser(p, "denetci")
+        md = eser["md"]
+        # denetçi kanıtı: modül düzeyi her şey md'de VAR
+        for beklenen in ("ANA_BLOK_CALISTI", "__main__", "ana dongu", "kucuk_harf_sabit",
+                         "top-level cagri", "UZUN_SABIT", "A" * 300 + "SON", "import os",
+                         "    ANA_BLOK_CALISTI = True", '        print("ana dongu", i)'):
+            self.assertIn(beklenen, md, beklenen[:60])
+        bloklar = page_markers(md)
+        self.assertEqual([n for n, _ in bloklar], list(range(1, len(bloklar) + 1)))
+        for n, b in bloklar:
+            self.assertLessEqual(len(b), 2400, f"s.{n}: {len(b)}")
+            self.assertEqual(b.count("```") % 2, 0, f"s.{n} çit dengesiz")
+        mod_bloklari = self._mod_kod_bloklari(bloklar)
+        self.assertGreaterEqual(len(mod_bloklari), 1)
+        self.assertEqual(mod_bloklari[0][0], 2)                     # s.1 özet → s.2 modül kodu
+        birlesik = "\n".join(b for _n, b in mod_bloklari)
+        for beklenen in ("import os", "kucuk_harf_sabit = 42", "A" * 300 + "SON",
+                         'print("top-level cagri", yardim())', 'if __name__ == "__main__":',
+                         "ANA_BLOK_CALISTI = True", 'print("ana dongu", i)'):
+            self.assertIn(beklenen, birlesik)
+        # modül docstring'i Modül kodu'nda tekrarlanmaz (özet sayfasında)
+        self.assertNotIn("Denetçi örneği modülü", birlesik)
+        # özet sayfasındaki Sabitler hâlâ kısa dizin (60 kar) — tam değer Modül kodu'nda
+        ozet = bloklar[0][1]
+        self.assertIn("## Sabitler (özet; tam değerler: Modül kodu)", ozet)
+        self.assertIn("UZUN_SABIT = 'AAA", ozet)
+        self.assertIn("…", ozet)
+
+        # semboller modül kodu bloklarından SONRA; no = md'deki gerçek s.N
+        rows = eser["symbols"]
+        self.assertEqual([r["name"] for r in rows], ["yardim"])
+        son_mod_no = max(n for n, _ in mod_bloklari)
+        self.assertEqual(rows[0]["no"], son_mod_no + 1)
+        self.assertIn("## def yardim", dict(bloklar)[rows[0]["no"]])
+        self.assertTrue(rows[0]["no"] > 2)
+        self.assertEqual(eser["meta"], {"kind": "py", "redacted": 0, "symbols": len(bloklar),
+                                        "lines": len(self.DENETCI.splitlines()), "lang": "py"})
+
+    def test_uzun_modul_kodu_2400_bloklara_bolunur_tam_korunur(self):
+        satirlar = (['BIG = """'] + [f"satir_{i:03d} " + "b" * 80 for i in range(70)]
+                    + ['"""', "SON_DEGISKEN = 7", 'print("KUYRUK_ISARETI")'])
+        src = "\n".join(satirlar) + "\n\n\ndef son():\n    return 1\n"
+        self.assertGreater(len("\n".join(satirlar)), 6000)
+        p = self._yaz("buyuk_modul.py", src)
+        eser = self.kd.donustur_eser(p, "buyuk-modul")
+        md = eser["md"]
+        bloklar = page_markers(md)
+        self.assertEqual([n for n, _ in bloklar], list(range(1, len(bloklar) + 1)))
+        for n, b in bloklar:
+            self.assertLessEqual(len(b), 2400, f"s.{n}: {len(b)}")
+            self.assertEqual(b.count("```") % 2, 0, f"s.{n} çit dengesiz")
+        mod_bloklari = self._mod_kod_bloklari(bloklar)
+        self.assertGreaterEqual(len(mod_bloklari), 3)                # >6000 kar → ≥3 blok
+        self.assertEqual(mod_bloklari[0][0], 2)
+        for n, b in mod_bloklari:
+            self.assertTrue(b.endswith("```"))
+            self.assertIn("```python\n", b)
+        self.assertIn("## Modül kodu · parça 2", mod_bloklari[1][1])
+        self.assertIn("## Modül kodu · parça 3", mod_bloklari[2][1])
+        # parçalar birleşince modül kodu tam (satır sınırından bölme; kayıp yok)
+        parcalar = []
+        for _n, b in mod_bloklari:
+            m = re.search(r"```python\n(.*)\n```$", b, re.S)
+            self.assertIsNotNone(m)
+            parcalar.append(m.group(1))
+        self.assertEqual("\n".join(parcalar), "\n".join(satirlar))
+        self.assertIn("KUYRUK_ISARETI", md)
+        self.assertIn("satir_069", md)
+        self.assertIn("satir_000", md)
+        # sembol no'su son modül kodu bloğundan sonra
+        son_mod_no = max(n for n, _ in mod_bloklari)
+        row = eser["symbols"][0]
+        self.assertEqual((row["name"], row["no"]), ("son", son_mod_no + 1))
+        self.assertIn("## def son", dict(bloklar)[row["no"]])
+        self.assertEqual(eser["meta"]["symbols"], len(bloklar))
+
+    def test_tek_satirlik_dev_sabit_bolunur(self):
+        src = 'DEV = "' + "Z" * 5200 + 'BITIS"\n\n\ndef f():\n    return DEV\n'
+        p = self._yaz("dev_sabit.py", src)
+        eser = self.kd.donustur_eser(p, "dev-sabit")
+        bloklar = page_markers(eser["md"])
+        mod_bloklari = self._mod_kod_bloklari(bloklar)
+        self.assertGreaterEqual(len(mod_bloklari), 3)                # 5200+ kar tek satır → karakterden bölme
+        for n, b in bloklar:
+            self.assertLessEqual(len(b), 2400, f"s.{n}: {len(b)}")
+        parcalar = []
+        for _n, b in mod_bloklari:
+            m = re.search(r"```python\n(.*)\n```$", b, re.S)
+            self.assertIsNotNone(m)
+            parcalar.append(m.group(1))
+        kod = "".join(parcalar)                                      # tek satır → boşluksuz birleşim
+        self.assertEqual(kod, 'DEV = "' + "Z" * 5200 + 'BITIS"')
+        self.assertIn("BITIS", eser["md"])
+        row = eser["symbols"][0]
+        self.assertEqual(row["no"], max(n for n, _ in mod_bloklari) + 1)
+
+    def test_bos_docstring_yorum_ve_sadece_def_davranisi(self):
+        # yalnız docstring → Modül kodu yok, tek blok (eski davranış)
+        p = self._yaz("sadece_doc.py", '"""Sadece docstring."""\n')
+        e = self.kd.donustur_eser(p, "sadece-doc")
+        self.assertNotIn("## Modül kodu", e["md"])
+        self.assertEqual(len(page_markers(e["md"])), 1)
+        self.assertEqual(e["meta"]["symbols"], 1)
+        self.assertEqual(e["symbols"], [])
+        # yalnız yorum → kod sayılmaz, Modül kodu yok
+        p2 = self._yaz("sadece_yorum.py", "# yalnız yorum\n# ikinci satır\n")
+        e2 = self.kd.donustur_eser(p2, "sadece-yorum")
+        self.assertNotIn("## Modül kodu", e2["md"])
+        self.assertEqual(len(page_markers(e2["md"])), 1)
+        # yalnız def (import/atama yok) → Modül kodu yok
+        p3 = self._yaz("sadece_def.py", "def f():\n    return 1\n")
+        e3 = self.kd.donustur_eser(p3, "sadece-def")
+        self.assertNotIn("## Modül kodu", e3["md"])
+        self.assertEqual(len(page_markers(e3["md"])), 2)             # özet + def f
+        # docstring + import + atama → Modül kodu var (import + atama), def yoksa da
+        p4 = self._yaz("import_atama.py", '"""D."""\nimport os\nx = 1\n')
+        e4 = self.kd.donustur_eser(p4, "import-atama")
+        bloklar4 = page_markers(e4["md"])
+        self.assertEqual(len(bloklar4), 2)
+        self.assertTrue(bloklar4[1][1].startswith("## Modül kodu"))
+        self.assertIn("import os", bloklar4[1][1])
+        self.assertIn("x = 1", bloklar4[1][1])
+        self.assertEqual(e4["symbols"], [])
+
+    def test_coklu_sembol_no_kaymasi(self):
+        src = ('"""Çoklu."""\nimport os\nx = 1\nprint(x)\n\n'
+               'def a():\n    return 1\n\n'
+               'class C:\n    def m(self):\n        return 2\n')
+        p = self._yaz("coklu.py", src)
+        eser = self.kd.donustur_eser(p, "coklu")
+        bloklar = page_markers(eser["md"])
+        sozluk = dict(bloklar)
+        rows = eser["symbols"]
+        self.assertEqual([(r["no"], r["name"], r["type"], r["container"]) for r in rows],
+                         [(3, "a", "def", ""), (4, "C", "class", ""), (5, "m", "method", "C")])
+        self.assertTrue(sozluk[3].startswith("## def a (L6-L7)"))
+        self.assertTrue(sozluk[4].startswith("## class C (L9-L11)"))
+        self.assertTrue(sozluk[5].startswith("## method C.m (L10-L11)"))
+        self.assertTrue(sozluk[2].startswith("## Modül kodu"))
+        for beklenen in ("import os", "x = 1", "print(x)"):
+            self.assertIn(beklenen, sozluk[2])
+        self.assertEqual(eser["meta"]["symbols"], len(bloklar))
+        self.assertEqual(len(bloklar), 5)
+        # her rows no'su md'de gerçekten var ve tek
+        for r in rows:
+            self.assertEqual(eser["md"].count(f"<!-- s.{r['no']} -->"), 1)
+
+    def test_repo_ici_py_modul_kodu(self):
+        """repo_donustur içindeki .py de aynı kuralı kullanır: modül kodu + tam sabit + __main__."""
+        rd = load_mod("repo_donustur_modul_test", SCRIPTS / "repo_donustur.py")
+        space = self.tmp / "repo-space"
+        for sub in ("sources/repos", "cleaned", "index", "outputs/logs"):
+            (space / sub).mkdir(parents=True, exist_ok=True)
+        repo = self.tmp / "modrepo"
+        repo.mkdir()
+        (repo / "app.py").write_text(self.DENETCI, encoding="utf-8")
+        (repo / "README.md").write_text("# Modrepo\n", encoding="utf-8")
+        sonuc = rd.isle(space, repo_dir=repo, slug="modrepo", sessiz=True)
+        self.assertEqual(sonuc["durum"], "ok")
+        md = (space / "cleaned" / "modrepo" / "modrepo.md").read_text(encoding="utf-8")
+        for beklenen in ("ANA_BLOK_CALISTI", "__main__", "ana dongu", "kucuk_harf_sabit",
+                         "top-level cagri", "A" * 300 + "SON", "## app.py · modül kodu"):
+            self.assertIn(beklenen, md, beklenen[:60])
+        bloklar = page_markers(md)
+        self.assertEqual([n for n, _ in bloklar], list(range(1, len(bloklar) + 1)))
+        for n, b in bloklar:
+            self.assertLessEqual(len(b), 2400, f"s.{n}: {len(b)}")
+            self.assertEqual(b.count("```") % 2, 0, f"s.{n} çit dengesiz")
+        mod_bloklari = self._mod_kod_bloklari(bloklar, "## app.py · modül kodu")
+        self.assertGreaterEqual(len(mod_bloklari), 1)
+        rows = [json.loads(s) for s in (space / "cleaned" / "modrepo" / "symbols.jsonl")
+                .read_text(encoding="utf-8").splitlines() if s.strip()]
+        yardim = next(r for r in rows if r["name"] == "yardim")
+        self.assertIn("## def yardim", dict(bloklar)[yardim["no"]])
+        self.assertGreater(yardim["no"], max(n for n, _ in mod_bloklari))
+        meta = json.loads((space / "cleaned" / "modrepo" / "_meta.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta["kind"], "repo")
+        self.assertEqual(meta["files"], 2)
+        self.assertEqual(meta["symbols"], len(rows))
 
 
 # --------------------------------------------------------------------------- #

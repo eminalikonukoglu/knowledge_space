@@ -21,6 +21,10 @@ hata olarak isler).
 
 Petek koku: --petek adı -> <KOVAN_SPACES_DIR>/<ad>; verilmezse kovan_paths.space_root()
 (KOVAN_SPACE -> KOVAN_SPACE_NAME -> config.yaml içeren ilk petek).
+
+LLM grafı türleri: varsayılan GRAF_KINDS binary hariç tüm içerik türleridir (book/docx/xlsx/pptx/
+csv/html/epub/ipynb/text/image/py/repo; 8. tur). Maliyet/geri dönüş için `KOVAN_GRAF_KINDS` env
+virgülle kind listesi alır (ör. `KOVAN_GRAF_KINDS=book` eski davranış; `book,py` yalnız ikisi).
 """
 import argparse, concurrent.futures as cf, hashlib, json, os, re, shutil, sys, tempfile, threading, time
 from pathlib import Path
@@ -52,9 +56,22 @@ def chunk_file(path, size=4000, overlap=200):
     return [{"file": path.parent.name, "idx": i, "text": text[i:i + size]}
             for i in range(0, max(len(text), 1), step)]
 
-#: LLM grafına girecek cleaned md türleri (plan §3.6: yalnız "book"; ofis/kod/repo
-#: chunk'ları graf dışı). `_meta.json` yoksa eski kitaplar gibi "book" kabul edilir.
-GRAF_KINDS = ("book",)
+#: LLM grafına girecek cleaned md türleri (8. tur: binary hariç tüm içerik türleri).
+#: Maliyet uyarısı: docx/xlsx/pptx/csv/html/epub/ipynb/text/image/py/repo chunk'ları da LLM'e
+#: gider; büyük repo/kod yükünde eski davranış için `KOVAN_GRAF_KINDS=book` (virgülle kind
+#: listesi; çalışma anında okunur). `_meta.json` yoksa/bozuksa "book" kabul edilir.
+GRAF_KINDS = ("book", "docx", "xlsx", "pptx", "csv", "html", "epub", "ipynb",
+              "text", "image", "py", "repo")
+GRAF_KINDS_ENV = "KOVAN_GRAF_KINDS"
+
+
+def aktif_graf_kinds() -> tuple:
+    """Çalışma anında geçerli graf türleri: KOVAN_GRAF_KINDS env (virgülle) varsa o, yoksa GRAF_KINDS."""
+    ham = (os.environ.get(GRAF_KINDS_ENV) or "").strip()
+    if not ham:
+        return tuple(GRAF_KINDS)
+    liste = tuple(x.strip().lower() for x in ham.split(",") if x.strip())
+    return liste or tuple(GRAF_KINDS)
 
 
 def _chunk_kind(md_path: Path) -> str:
@@ -71,7 +88,7 @@ def _chunk_kind(md_path: Path) -> str:
     kind = veri.get("kind", "book")
     if not isinstance(kind, str) or not kind.strip():
         return "book"
-    return kind.strip()
+    return kind.strip().lower()
 
 
 def _load_chunks_raw(book=None):
@@ -85,17 +102,19 @@ def _load_chunks_raw(book=None):
 
 
 def load_chunks(book=None):
-    """Yalnız `GRAF_KINDS` (varsayılan: "book") türündeki cleaned md'lerin chunk'ları.
+    """`aktif_graf_kinds()` türlerindeki (varsayılan: binary hariç tüm içerik türleri) cleaned md chunk'ları.
 
     `_meta.json` yoksa/okunamıyorsa tür "book" sayılır (eski kitaplar, naval).
-    `_meta.json` kind'ı xlsx/pptx/csv/html/epub/ipynb/py/repo/docx olan dosyalar
-    LLM grafına girmez; state budama da aynı kümeyi geçerli sayar.
+    `KOVAN_GRAF_KINDS` env ile tür listesi değiştirilebilir (ör. `book` = eski davranış).
+    `binary` varsayılan olarak graf dışıdır (katalog sayfası içerik taşımaz). State budama da
+    aynı kümeyi geçerli sayar; `--kitap <slug> --temizle` tür filtresi olmadan (`_load_chunks_raw`) çalışır.
     """
+    izinli = aktif_graf_kinds()
     out = []
     for f in sorted((PETEK_ROOT / "cleaned").rglob("*.md")):
         if book and f.parent.name != book:
             continue
-        if _chunk_kind(f) not in GRAF_KINDS:
+        if _chunk_kind(f) not in izinli:
             continue
         out.extend(chunk_file(f))
     return out

@@ -2,18 +2,29 @@
 """KOVAN — Hibrit toplu PDF->Markdown dönüştürücü.
 
 Dijital PDF (metin seçilebilir, >=600 kare/sayfa VE metin kalitesi temiz) -> pypdf native
+  - metin: pypdf extract_text (fallback pypdfium2)
+  - tablolar: pdfplumber.extract_tables -> sayfa sonuna "### Tablolar" pipe tablo
+  - gömülü görseller: pypdf page.images -> sources/figures/<slug>/s<N>_g<K>.<ext>
+    + kayıtlıysa gorsel_donustur.aciklama_uret ile tasvir (varsayılan açık; 40 görsel/kitap)
+  - denklemler: pypdf çıkaramaz -> denklem yoğun PDF için `--ocr-zorla <slug>` (OCR yolu)
 Taranmış / bozuk OCR metin katmanlı PDF -> marker_single (Surya OCR, GPU)
   - büyük taranmış PDF (>=100 sayfa) veya RAM yetersizse -> marker_dilimli.py (dilim 25,
     VLLM_GPU_MEMORY_UTILIZATION=0.60, SURYA_INFERENCE_PARALLEL=8)
 
 sources/raw/*.pdf (rejected haric) -> cleaned/<slug>/<slug>.md
-Zaten dönüştürülenleri (taze md) atlar; hata loglanır, koşu devam eder.
+Zaten dönüştürülenleri (taze md) atlar; `--bozuklari-dene` taze md olsa bile native_kalite
+reddeden PDF'leri OCR yoluna planlar/işler. Hata loglanır, koşu devam eder.
 Çıkış kodu: 0 = tüm PDF'ler başarılı/atlandı; 2 = en az bir PDF başarısız/atlandı (hata).
 
+Ortam değişkenleri:
+  KOVAN_GOMULU_GORSEL_TASVIR=0   gömülü görsel tasvirini kapatır (varsayılan açık)
+  KOVAN_GOMULU_GORSEL_MAX=N      kitap başına en fazla tasvir (varsayılan 40)
+
 Kullanım:
-  py marker_runner.py [--limit N] [--redo <slug>] [--kuru-kosu]
+  py marker_runner.py [--limit N] [--redo <slug>] [--ocr-zorla <slug>]
+                      [--bozuklari-dene] [--kuru-kosu]
 """
-import argparse, csv, os, re, shutil, subprocess, sys, time
+import argparse, csv, io, os, re, shutil, subprocess, sys, time
 from collections import Counter
 from pathlib import Path
 
@@ -353,7 +364,7 @@ def _min_ram_env():
 
 
 def ocr_plani(pdf: Path, sayfa: int, bos_gb=None, limit_gb=None, min_ram_gb=None,
-              dilimli_yol=None, marker_exe=None) -> dict:
+              dilimli_yol=None, marker_exe=None, zorla: bool = False) -> dict:
     """OCR yolu planı (saf; süreç başlatmaz, diske yazmaz).
 
     Dönüş: {"yol": "marker_single"|"marker_dilimli"|"hata", "cmd": list|None,
@@ -362,6 +373,8 @@ def ocr_plani(pdf: Path, sayfa: int, bos_gb=None, limit_gb=None, min_ram_gb=None
       - RAM yetersiz (limit veya boş RAM) -> marker_dilimli (eskiden atlanıyordu)
       - aksi halde marker_single
       - seçilen marker_dilimli yoksa -> yol "hata" (sessiz rc=0 yok)
+      - zorla=True (`--ocr-zorla`): native metin temiz olsa bile OCR planı; neden'e
+        "ocr-zorla" eklenir.
     """
     pdf = Path(pdf)
     dilimli_yol = Path(dilimli_yol) if dilimli_yol is not None else DILIMLI
@@ -376,6 +389,8 @@ def ocr_plani(pdf: Path, sayfa: int, bos_gb=None, limit_gb=None, min_ram_gb=None
     buyuk = sayfa >= BUYUK_SAYFA_ESIK
     if buyuk or ram_neden:
         nedenler = []
+        if zorla:
+            nedenler.append("ocr-zorla")
         if buyuk:
             nedenler.append(f"buyuk-taranmis ({sayfa} >= {BUYUK_SAYFA_ESIK} sayfa)")
         if ram_neden:
@@ -389,7 +404,8 @@ def ocr_plani(pdf: Path, sayfa: int, bos_gb=None, limit_gb=None, min_ram_gb=None
         return {"yol": "marker_dilimli", "cmd": cmd, "env": env, "neden": "; ".join(nedenler)}
     exe = marker_exe if marker_exe is not None else EXE
     cmd = [str(exe), str(pdf), "--output_dir", str(CLEAN), "--output_format", "markdown"]
-    return {"yol": "marker_single", "cmd": cmd, "env": subprocess_env(), "neden": "ram-yeterli"}
+    return {"yol": "marker_single", "cmd": cmd, "env": subprocess_env(),
+            "neden": "ocr-zorla; ram-yeterli" if zorla else "ram-yeterli"}
 
 
 def _ocr_zaman_asimi(sayfa: int, yol: str) -> int:
@@ -407,12 +423,250 @@ def _hata_stderr_yaz(pdf: Path, on_ek: str, stderr: str) -> None:
         pass
 
 
+# ---------------------------------------------------------------- yapısal native çıkarım (tablo/görsel)
+# Native pypdf yolu düz metindir; ek olarak pdfplumber tabloları ve pypdf gömülü görselleri
+# çıkarılır. Denklemler native çıkarılamaz (OCR/marker yolu: --ocr-zorla).
+TABLO_BASLIK = "### Tablolar"
+GORSEL_TASVIR_ENV = "KOVAN_GOMULU_GORSEL_TASVIR"
+GORSEL_MAX_ENV = "KOVAN_GOMULU_GORSEL_MAX"
+GORSEL_TASVIR_VARSAYILAN_MAX = 40
+GORSEL_MIN_KENAR = 64           # herhangi bir kenarı bundan küçük görseller atlanır
+
+
+def _gomulu_gorsel_tasvir_acik() -> bool:
+    """KOVAN_GOMULU_GORSEL_TASVIR: varsayılan açık; 0/false/off/hayir kapatır."""
+    ham = os.environ.get(GORSEL_TASVIR_ENV, "1").strip().casefold()
+    return ham not in ("0", "false", "off", "no", "hayir", "hayır")
+
+
+def _gomulu_gorsel_max() -> int:
+    """KOVAN_GOMULU_GORSEL_MAX: kitap başına en fazla tasvir (varsayılan 40)."""
+    ham = os.environ.get(GORSEL_MAX_ENV, "").strip()
+    if not ham:
+        return GORSEL_TASVIR_VARSAYILAN_MAX
+    try:
+        return max(0, int(ham))
+    except ValueError:
+        return GORSEL_TASVIR_VARSAYILAN_MAX
+
+
+def _hucre_temizle(hucre) -> str:
+    """Tablo hücresi: satır sonu/boşluk -> tek boşluk; `|` -> `\\|`."""
+    if hucre is None:
+        return ""
+    s = str(hucre).replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+    s = re.sub(r"\s+", " ", s).strip()
+    return s.replace("|", "\\|")
+
+
+def tablolari_md(rows) -> str:
+    """pdfplumber tablo satırlarını (list[list[str|None]]) pipe tabloya çevirir.
+
+    - Hücrelerde `\\n`/boşluk -> tek boşluk, `|` -> `\\|` (kaçış).
+    - Tamamen boş satırlar atılır; satır sonundaki boş hücreler kırpılır.
+    - En az 2 satır x 2 sütun değilse "" döner (tek satır/sütun tablo yazılmaz).
+    - İlk satır başlık kabul edilir; `| a | b |` + `| --- | --- |` + satırlar.
+    """
+    if not rows:
+        return ""
+    temiz = []
+    for satir in rows:
+        if satir is None:
+            continue
+        if not isinstance(satir, (list, tuple)):
+            satir = [satir]
+        hucreler = [_hucre_temizle(c) for c in satir]
+        while hucreler and hucreler[-1] == "":
+            hucreler.pop()
+        if not hucreler or all(c == "" for c in hucreler):
+            continue
+        temiz.append(hucreler)
+    if len(temiz) < 2:
+        return ""
+    genislik = max(len(r) for r in temiz)
+    if genislik < 2:
+        return ""
+    temiz = [r + [""] * (genislik - len(r)) for r in temiz]
+
+    def _satir(r):
+        return "| " + " | ".join(r) + " |"
+
+    out = [_satir(temiz[0]), "| " + " | ".join(["---"] * genislik) + " |"]
+    out.extend(_satir(r) for r in temiz[1:])
+    return "\n".join(out)
+
+
+def tablolari_cikar(pdf: Path):
+    """pdfplumber ile sayfa başına tablolar: [[tablo, ...], ...] (1. eleman 1. sayfa).
+
+    pdfplumber yoksa veya çıkarma hata verirse [] döner (native_extract metni aynen yazar).
+    """
+    try:
+        import pdfplumber
+    except Exception:
+        return []
+    try:
+        with pdfplumber.open(str(pdf)) as pdfp:
+            sonuc = []
+            for sayfa in pdfp.pages:
+                try:
+                    tablolar = sayfa.extract_tables() or []
+                except Exception:
+                    tablolar = []
+                sonuc.append([t for t in tablolar if t])
+            return sonuc
+    except Exception:
+        return []
+
+
+def _gorsel_bicim(pil, img, ham: bytes):
+    """(uzantı, bayt): png/jpg; bilinmeyen/egzotik biçim PIL ile PNG'ye çevrilir."""
+    fmt = (getattr(pil, "format", None) or "").upper()
+    ad = (getattr(img, "name", "") or "").lower()
+    if fmt in ("JPEG", "JPG"):
+        return "jpg", ham
+    if fmt == "PNG":
+        return "png", ham
+    if not fmt:
+        if ad.endswith((".jpg", ".jpeg")):
+            return "jpg", ham
+        if ad.endswith(".png"):
+            return "png", ham
+    try:
+        im = pil
+        if im.mode not in ("RGB", "RGBA", "L", "P"):
+            im = im.convert("RGB")
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        return "png", buf.getvalue()
+    except Exception:
+        return None, None
+
+
+def gorselleri_cikar(pdf: Path, slug: str) -> dict:
+    """pypdf `page.images` ile gömülü görselleri `sources/figures/<slug>/` altına kaydeder.
+
+    Dönüş: {sayfa_no (1-tabanlı): [{"etiket","goreli","yol","w","h","ext"}, ...]}
+    - Dosya adı: `s<N>_g<K>.<png|jpg>` (N sayfa 1-tabanlı, K o sayfadaki kaydedilen görsel sırası).
+    - Herhangi bir kenarı < 64 px veya bozuk (PIL açılamayan/boş bayt) görseller atlanır.
+    - pypdf yoksa/PDF açılamazsa {} döner (çökme yok).
+    """
+    try:
+        from pypdf import PdfReader
+    except Exception:
+        return {}
+    try:
+        okuyucu = PdfReader(str(pdf))
+    except Exception:
+        return {}
+    hedef_dizin = ROOT / "sources" / "figures" / slug
+    sonuc = {}
+    for sayfa_no, sayfa in enumerate(okuyucu.pages, 1):
+        try:
+            gorseller = list(sayfa.images)
+        except Exception:
+            continue
+        kayitlar = []
+        g = 0
+        for img in gorseller:
+            try:
+                pil = img.image
+                if pil is None:
+                    continue
+                w, h = pil.size
+                if min(int(w), int(h)) < GORSEL_MIN_KENAR:
+                    continue
+                ham = img.data
+                if not isinstance(ham, (bytes, bytearray)) or not ham:
+                    continue
+                ext, bayt = _gorsel_bicim(pil, img, bytes(ham))
+                if not ext or not bayt:
+                    continue
+                g += 1
+                ad = f"s{sayfa_no}_g{g}.{ext}"
+                goreli = f"sources/figures/{slug}/{ad}"
+                yol = hedef_dizin / ad
+                hedef_dizin.mkdir(parents=True, exist_ok=True)
+                yol.write_bytes(bayt)
+                kayitlar.append({"etiket": f"s{sayfa_no}-g{g}", "goreli": goreli,
+                                 "yol": yol, "w": int(w), "h": int(h), "ext": ext})
+            except Exception:
+                continue
+        if kayitlar:
+            sonuc[sayfa_no] = kayitlar
+    return sonuc
+
+
+def _tasvir_redakte(metin: str) -> str:
+    """Görsel tasvirini gizlilik süzgecinden geçirir (modül varsa; yoksa aynen)."""
+    try:
+        import gizlilik_tara
+        sonuc = gizlilik_tara.redakte(metin)
+        return sonuc.get("metin", metin)
+    except Exception:
+        return metin
+
+
+def _gorsel_tasvir_uret(yol: Path):
+    """gorsel_donustur.aciklama_uret'i lazy çağırır; hata/boşsa "" döner (istisna yok)."""
+    try:
+        import gorsel_donustur
+        sonuc = gorsel_donustur.aciklama_uret(Path(yol))
+    except Exception:
+        return ""
+    if not isinstance(sonuc, dict) or sonuc.get("hata"):
+        return ""
+    metin = re.sub(r"\s+", " ", str(sonuc.get("metin") or "")).strip()
+    if not metin:
+        return ""
+    return _tasvir_redakte(metin)
+
+
 def native_extract(pdf: Path, sayfalar=None) -> None:
-    """Native pypdf çıkarımı: `# slug` + her sayfa `<!-- s.N -->` bloğu (atomik yazım)."""
+    """Native çıkarım: `# slug` + her sayfa `<!-- s.N -->` bloğu (atomik yazım).
+
+    Sayfa bloğu = metin + (varsa) `### Tablolar` pipe tabloları + (varsa) gömülü görseller.
+    Tablolar `pdfplumber.extract_tables` ile, görseller pypdf `page.images` ile çıkarılır
+    (`sources/figures/<slug>/s<N>_g<K>.<ext>`); tasvir `gorsel_donustur.aciklama_uret` ile
+    yapılır (lazy; `KOVAN_GOMULU_GORSEL_TASVIR=0` kapatır, `KOVAN_GOMULU_GORSEL_MAX` =
+    kitap başına en fazla tasvir, varsayılan 40). Araç yoksa/hatalıysa metin aynen kalır.
+    """
     pages = sayfalar if sayfalar is not None else extract_pages(pdf)
-    parts = [f"# {pdf.stem}\n"]
+    slug = pdf.stem
+    tablolar = tablolari_cikar(pdf)
+    try:
+        gomulu = gorselleri_cikar(pdf, slug)
+    except Exception:
+        gomulu = {}
+    tasvir_acik = _gomulu_gorsel_tasvir_acik()
+    tasvir_max = _gomulu_gorsel_max()
+    tasvir_sayisi = 0
+
+    parts = [f"# {slug}\n"]
     for i, t in enumerate(pages, 1):
-        parts.append(f"\n\n<!-- s.{i} -->\n{(t or '').strip()}")
+        bolumler = []
+        metin = (t or "").strip()
+        if metin:
+            bolumler.append(metin)
+        if i - 1 < len(tablolar) and tablolar[i - 1]:
+            md_tablolar = [md for md in (tablolari_md(tb) for tb in tablolar[i - 1]) if md]
+            if md_tablolar:
+                bolumler.append(TABLO_BASLIK + "\n" + "\n\n".join(md_tablolar))
+        if i in gomulu:
+            satirlar = []
+            for k in gomulu[i]:
+                tasvir = ""
+                if tasvir_acik and tasvir_sayisi < tasvir_max:
+                    tasvir_sayisi += 1
+                    tasvir = _gorsel_tasvir_uret(k["yol"])
+                if tasvir:
+                    satirlar.append(f"**Görsel {k['etiket']}:** "
+                                    f"({k['w']}x{k['h']}, {k['goreli']}) — {tasvir}")
+                else:
+                    satirlar.append(f"[görsel: {k['etiket']} ({k['w']}x{k['h']})]")
+            if satirlar:
+                bolumler.append("\n\n".join(satirlar))
+        parts.append(f"\n\n<!-- s.{i} -->\n" + "\n\n".join(bolumler))
     md = out_md(pdf)
     md.parent.mkdir(parents=True, exist_ok=True)
     tmp = md.with_name(md.name + ".tmp")
@@ -430,7 +684,8 @@ def _komut_metni(cmd) -> str:
 def _plan_yaz(pdf: Path, plan: dict, ms: dict, out=print) -> None:
     """--kuru-kosu: tek PDF için planlanan yolu/komutu/ortamı yazdırır (çalıştırmaz)."""
     out(f"  yol: {plan['yol']}")
-    out(f"  neden: native-red ({ms.get('neden', '')}); ocr ({plan['neden']})")
+    native_etiket = "native-uygun" if ms.get("uygun") else "native-red"
+    out(f"  neden: {native_etiket} ({ms.get('neden', '')}); ocr ({plan['neden']})")
     if plan.get("cmd"):
         out("  cmd: " + _komut_metni(plan["cmd"]))
         if plan["yol"] == "marker_dilimli":
@@ -444,15 +699,51 @@ def _plan_yaz(pdf: Path, plan: dict, ms: dict, out=print) -> None:
         out("  hata: marker_dilimli yok")
 
 
-def kuru_kosu(pdfs, redo: bool = False, out=print) -> int:
+def _bozuk_ocr_karari(pdf: Path):
+    """`--bozuklari-dene`: native_kalite(pdf) sonucu -> (uygun, skor, neden).
+
+    Yalnız **bozuk metin katmanı** olan PDF'ler (neden `bozuk-OCR`/karisik/sessiz vb.)
+    OCR yoluna alınır. `metin-yok` (taranmış PDF; metin katmanı hiç yok) ve md taze ise
+    md zaten OCR çıktısı varsayılır -> "dokunma" (uygun=True) döner ("ZATEN VAR").
+    Taranmış PDF'yi yine de OCR'a zorlamak için `--ocr-zorla <slug>` / `--redo <slug>`.
+    """
+    try:
+        uygun, skor, neden = native_kalite(pdf)
+        uygun, skor, neden = bool(uygun), float(skor or 0.0), str(neden or "")
+        if not uygun and "metin-yok" in neden:
+            return True, skor, neden
+        return uygun, skor, neden
+    except Exception as e:
+        return False, 0.0, f"red: native-kalite-hata: {type(e).__name__}"
+
+
+def kuru_kosu(pdfs, redo: bool = False, out=print, ocr_zorla: str = "",
+              bozuklari_dene: bool = False) -> int:
     """--kuru-kosu: PDF'ler için planlanan komutları yazdırır, GERÇEK OCR BAŞLATMAZ.
 
     Native kapı pypdf metin çıkarımıyla değerlendirilir (OCR değil); hiçbir dosya
     yazılmaz, alt süreç çalıştırılmaz.
+    - bozuklari_dene: md taze olsa bile native_kalite reddeden PDF için OCR planı üretir.
+    - ocr_zorla: bu slug için md taze/native temiz olsa bile OCR planı zorlar.
     """
     for i, pdf in enumerate(pdfs, 1):
-        if not redo and done(pdf):
-            out(f"[{i}/{len(pdfs)}] ZATEN VAR: {pdf.stem}")
+        zorla = bool(ocr_zorla) and pdf.stem == ocr_zorla
+        if not redo and not zorla and done(pdf):
+            if not bozuklari_dene:
+                out(f"[{i}/{len(pdfs)}] ZATEN VAR: {pdf.stem}")
+                continue
+            uygun, skor, neden = _bozuk_ocr_karari(pdf)
+            if uygun:
+                out(f"[{i}/{len(pdfs)}] ZATEN VAR: {pdf.stem}")
+                continue
+            sayfa = _sayfa_sayisi(pdf)
+            ms = {"uygun": False, "skor": skor, "kar_sayfa": skor, "neden": neden}
+            out(f"[{i}/{len(pdfs)}] PLAN: {pdf.stem}")
+            guard = _ram_guard_acik()
+            bos = _bos_ram_gb() if guard else None
+            limit = kp.ram_limit_gb() if guard else None
+            plan = ocr_plani(pdf, sayfa, bos, limit, _min_ram_env(), DILIMLI)
+            _plan_yaz(pdf, plan, ms, out=out)
             continue
         sayfalar = None
         try:
@@ -464,14 +755,14 @@ def kuru_kosu(pdfs, redo: bool = False, out=print) -> int:
             ms = {"uygun": False, "skor": 0.0, "kar_sayfa": 0.0,
                   "neden": f"red: extract-hata: {type(e).__name__}"}
         out(f"[{i}/{len(pdfs)}] PLAN: {pdf.stem}")
-        if ms.get("uygun"):
+        if ms.get("uygun") and not zorla:
             out("  yol: native")
             out(f"  neden: {ms['neden']}")
             continue
         guard = _ram_guard_acik()
         bos = _bos_ram_gb() if guard else None
         limit = kp.ram_limit_gb() if guard else None
-        plan = ocr_plani(pdf, sayfa, bos, limit, _min_ram_env(), DILIMLI)
+        plan = ocr_plani(pdf, sayfa, bos, limit, _min_ram_env(), DILIMLI, zorla=zorla)
         _plan_yaz(pdf, plan, ms, out=out)
     return 0
 
@@ -480,17 +771,26 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--redo", default="")
+    ap.add_argument("--ocr-zorla", default="",
+                    help="bu slug'i native olsa bile OCR yoluna (marker_single/dilimli) zorla")
+    ap.add_argument("--bozuklari-dene", action="store_true",
+                    help="md taze olsa bile native_kalite reddeden PDF'leri OCR yoluna al")
     ap.add_argument("--kuru-kosu", action="store_true",
                     help="planlanan komutları yazdır; OCR başlatma, hiçbir şey yazma")
     args = ap.parse_args(argv)
     pdfs = sorted(RAW.glob("*.pdf"))
     if args.redo:
         pdfs = [p for p in pdfs if p.stem == args.redo]
+    elif args.ocr_zorla:
+        pdfs = [p for p in pdfs if p.stem == args.ocr_zorla]
+        if not pdfs:
+            print(f"UYARI: PDF bulunamadi: {args.ocr_zorla}", flush=True)
     elif args.limit:
         pdfs = pdfs[: args.limit]
 
     if args.kuru_kosu:
-        return kuru_kosu(pdfs, redo=bool(args.redo))
+        return kuru_kosu(pdfs, redo=bool(args.redo), ocr_zorla=args.ocr_zorla,
+                         bozuklari_dene=bool(args.bozuklari_dene))
 
     CLEAN.mkdir(parents=True, exist_ok=True)
     LOG.parent.mkdir(parents=True, exist_ok=True)
@@ -499,20 +799,30 @@ def main(argv=None):
     wr = csv.writer(logf)
     hatali = 0
     for i, pdf in enumerate(pdfs, 1):
-        if not args.redo and done(pdf):
-            print(f"[{i}/{len(pdfs)}] ZATEN VAR: {pdf.stem}", flush=True)
-            continue
+        zorla = bool(args.ocr_zorla) and pdf.stem == args.ocr_zorla
         t0 = time.time()
         sayfalar = None
-        try:
-            sayfalar = extract_pages(pdf)
-            ms = metin_skoru(sayfalar)
-        except Exception as e:
-            ms = {"uygun": False, "skor": 0.0, "kar_sayfa": 0.0,
-                  "neden": f"red: extract-hata: {type(e).__name__}"}
+        ms = None
+        if not args.redo and not zorla and done(pdf):
+            if not args.bozuklari_dene:
+                print(f"[{i}/{len(pdfs)}] ZATEN VAR: {pdf.stem}", flush=True)
+                continue
+            uygun, skor, neden = _bozuk_ocr_karari(pdf)
+            if uygun:
+                print(f"[{i}/{len(pdfs)}] ZATEN VAR: {pdf.stem}", flush=True)
+                continue
+            ms = {"uygun": False, "skor": skor, "kar_sayfa": skor, "neden": neden}
+            print(f"[{i}/{len(pdfs)}] BOZUK-OCR: {pdf.stem} ({neden}) -> OCR", flush=True)
+        if ms is None:
+            try:
+                sayfalar = extract_pages(pdf)
+                ms = metin_skoru(sayfalar)
+            except Exception as e:
+                ms = {"uygun": False, "skor": 0.0, "kar_sayfa": 0.0,
+                      "neden": f"red: extract-hata: {type(e).__name__}"}
         q = float(ms.get("kar_sayfa", 0.0) or 0.0)
         stat = ""
-        if ms.get("uygun"):
+        if ms.get("uygun") and not zorla:
             try:
                 native_extract(pdf, sayfalar)
                 stat = f"native-ok (kare/sayfa {q:.0f}; {ms['neden']})"
@@ -524,7 +834,7 @@ def main(argv=None):
             guard = _ram_guard_acik()
             bos = _bos_ram_gb() if guard else None
             limit = kp.ram_limit_gb() if guard else None
-            plan = ocr_plani(pdf, sayfa, bos, limit, _min_ram_env(), DILIMLI)
+            plan = ocr_plani(pdf, sayfa, bos, limit, _min_ram_env(), DILIMLI, zorla=zorla)
             if plan["yol"] == "hata":
                 stat = f"dilimli-yok ({plan['neden']})"
                 print(f"[{i}/{len(pdfs)}] HATA: {pdf.stem}: {plan['neden']}", flush=True)

@@ -191,9 +191,13 @@ python scripts/batch_extract.py --petek D:\kovan\spaces\aero-control --batch-siz
 
 Varsayılan davranış (`--temizle` yok) değişmedi.
 
-### 2.3 LLM grafı yalnız `kind == "book"` (plan §3.6)
+### 2.3 LLM grafı tür filtresi — 8. tur: `GRAF_KINDS` genişletildi (eski: yalnız `book`)
 
-`GRAF_KINDS = ("book",)`; `load_chunks` (ve `--kitap` filtresi) cleaned md'nin klasöründeki `_meta.json` içindeki `kind`'a bakar; `_meta.json` yoksa, bozuksa veya `kind` yoksa `"book"` sayılır. `xlsx/pptx/csv/html/epub/ipynb/py/repo/docx` gibi türler graf dışıdır; state budama (`chunk_hashleri`) yalnız book chunk'larını geçerli sayar ve graf dışı türlerin hash'leri state'ten budanır. `--kitap <slug> --temizle`, kitap artık graf dışı türde olsa bile eski graf satırlarını/state hash'lerini temizlemeye devam eder (`_load_chunks_raw`; tür filtresi yok).
+`load_chunks` (ve `--kitap` filtresi) cleaned md'nin klasöründeki `_meta.json` içindeki `kind`'a bakar; `_meta.json` yoksa, bozuksa veya `kind` yoksa `"book"` sayılır.
+- **Eski davranış (7. tur ve öncesi):** `GRAF_KINDS = ("book",)` → `docx/xlsx/pptx/csv/html/epub/ipynb/py/repo/text/image` chunk'ları LLM grafı dışındaydı; `build_fact_cards` yalnız graftan beslendiği için bu türlerin `card`/`entity` katmanı oluşmuyordu (içerik denetimi §5.2 B1).
+- **Yeni varsayılan (8. tur):** `GRAF_KINDS = ("book", "docx", "xlsx", "pptx", "csv", "html", "epub", "ipynb", "text", "image", "py", "repo")` — **binary hariç tüm içerik türleri** LLM grafına girer. `binary` katalog sayfası içerik taşımadığından dışarıda kalır. **Maliyet uyarısı:** büyük repo/kod yükünde LLM çağrı/chunk sayısı artar; eski davranışa dönmek için `KOVAN_GRAF_KINDS=book` (çalışma anında okunur; virgülle kind listesi: `KOVAN_GRAF_KINDS=book,py` yalnız book+py). Boş/geçersiz env varsayılana düşer.
+- State budama (`chunk_hashleri`) ve `load_chunks` aynı `aktif_graf_kinds()` kümesini kullanır: yeni varsayılanda tüm içerik türlerinin hash'leri geçerli sayılır; `KOVAN_GRAF_KINDS=book` iken eski davranış (book dışı hash'ler budanır) geri gelir. State biçimi/anahtarları değişmedi.
+- `--kitap <slug> --temizle`, tür filtresinden bağımsız olarak `_load_chunks_raw` (tüm türler) ile eski graf satırlarını/state hash'lerini temizlemeye devam eder (`binary` dahil).
 
 ---
 

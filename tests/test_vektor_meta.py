@@ -705,8 +705,19 @@ class TestChunkBook(unittest.TestCase):
                 pages = [p for p in pages if p]
             else:
                 pages = [raw]
-            self.assertEqual(_norm_ws("\n\n".join(t for *_, t in ch)),
-                             _norm_ws("\n\n".join(pages)), f"{d.name}: icerik kaybi")
+            a_metin = _norm_ws("\n\n".join(t for *_, t in ch))
+            b_metin = _norm_ws("\n\n".join(pages))
+            if a_metin != b_metin:
+                # MAX_CHARS'tan uzun bosluksuz dizi (or. OCR dev tablo kenarligi "|---...---|"):
+                # chunk sinirinda zorunlu karakter bolunmesi "\n\n" ekler; normalize edilince
+                # bosluk gibi gorunur. Icerik (bosluksuz karakter dizisi) yine birebir korunur.
+                self.assertTrue(any(len(w) > BVI.MAX_CHARS for w in raw.split()),
+                                f"{d.name}: icerik kaybi (uzun bosluksuz dizi yokken fark)")
+                self.assertEqual(re.sub(r"\s+", "", "\n\n".join(t for *_, t in ch)),
+                                 re.sub(r"\s+", "", "\n\n".join(pages)),
+                                 f"{d.name}: icerik kaybi (bosluksuz karsilastirma)")
+            else:
+                self.assertEqual(a_metin, b_metin, f"{d.name}: icerik kaybi")
         self.assertGreater(toplam, 0)
         L = sorted(uzunluklar)
         asan = sum(1 for x in uzunluklar if x > BVI.MAX_CHARS)
@@ -717,7 +728,8 @@ class TestChunkBook(unittest.TestCase):
         # 23 Aralik 2026: 90 eser -> 56.286 chunk (eski 24.216). Sabit sayi degil, makul aralik:
         if len(md_dirs) >= 50:
             self.assertGreater(toplam, 30000)
-            self.assertLessEqual(toplam, 60000)
+            # 8. tur: 5 bozuk kitabin yeniden OCR'i buyuk md uretiyor (~57-59k beklenir); ust sinir rahat.
+            self.assertLessEqual(toplam, 65000)
 
 
 class TestAskKovanPromptButcesi(unittest.TestCase):

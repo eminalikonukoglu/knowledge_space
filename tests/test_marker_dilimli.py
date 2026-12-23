@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -348,6 +349,235 @@ def _bozuk_sayfalar(n=15, adet=8):
     return sayfalar
 
 
+def _fitz_yukle():
+    """PyMuPDF (pymupdf/fitz) modülü; yoksa None."""
+    try:
+        import pymupdf as fitz  # yeni ad
+        return fitz
+    except Exception:
+        try:
+            import fitz
+            return fitz
+        except Exception:
+            return None
+
+
+def _png_uret(yol: Path, w=160, h=100, renk=(200, 30, 30)):
+    from PIL import Image
+    yol = Path(yol)
+    yol.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (w, h), renk).save(yol, "PNG")
+    return yol
+
+
+def _yapi_pdf_uret(pdf: Path, png: Path, *, tablo=True, gorsel_sayfalari=(1,),
+                   ikinci_sayfa=True):
+    """fitz ile çizgili 3x2 tablo ve/veya PNG görsel içeren küçük test PDF'i üretir."""
+    fitz = _fitz_yukle()
+    if fitz is None:
+        raise unittest.SkipTest("PyMuPDF (fitz/pymupdf) yok")
+    pdf = Path(pdf)
+    pdf.parent.mkdir(parents=True, exist_ok=True)
+    if not Path(png).is_file():
+        _png_uret(Path(png))
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_text((72, 60), "Yapi testi", fontsize=14)
+    if tablo:
+        x0, y0, cw, ch, satir_s, sutun_s = 72, 100, 150, 28, 3, 2
+        for r in range(satir_s + 1):
+            page.draw_line((x0, y0 + r * ch), (x0 + sutun_s * cw, y0 + r * ch),
+                           color=(0, 0, 0), width=1)
+        for c in range(sutun_s + 1):
+            page.draw_line((x0 + c * cw, y0), (x0 + c * cw, y0 + satir_s * ch),
+                           color=(0, 0, 0), width=1)
+        veri = [["Ad", "Deger"], ["Alfa", "12.5"], ["Beta", "7"]]
+        for r, satir in enumerate(veri):
+            for c, hucre in enumerate(satir):
+                page.insert_text((x0 + c * cw + 5, y0 + r * ch + 19), hucre, fontsize=11)
+    if 1 in gorsel_sayfalari:
+        page.insert_image(fitz.Rect(72, 220, 232, 320), filename=str(png))
+    if ikinci_sayfa:
+        p2 = doc.new_page(width=595, height=842)
+        p2.insert_text((72, 60), "Ikinci sayfa duz metin", fontsize=12)
+        if 2 in gorsel_sayfalari:
+            p2.insert_image(fitz.Rect(72, 120, 232, 220), filename=str(png))
+    doc.save(str(pdf))
+    doc.close()
+    return pdf
+
+
+class YapiCikarimTest(unittest.TestCase):
+    """native_extract: pdfplumber tabloları + pypdf gömülü görselleri + tasvir (mock)."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="kovan_mr_yapi_"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.root = self.tmp / "space"
+        self.clean = self.root / "cleaned"
+        self.slug = "yapikitap"
+        self.pdf = self.tmp / f"{self.slug}.pdf"
+        self.png = self.tmp / "kutu.png"
+        self.patches = [
+            mock.patch.object(mr, "ROOT", self.root),
+            mock.patch.object(mr, "CLEAN", self.clean),
+            mock.patch.object(mr, "RAW", self.root / "sources" / "raw"),
+            mock.patch.object(mr, "LOG", self.root / "outputs" / "logs" / "marker_run.csv"),
+        ]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.tasvir_cagrilari = []
+
+        def _fake_aciklama(yol):
+            self.tasvir_cagrilari.append(Path(yol))
+            if self.tasvir_sonuc is not None:
+                return self.tasvir_sonuc
+            return {"metin": "Kirmizi dikdortgen\ntest gorseli.", "hata": None, "meta": {}}
+
+        self.tasvir_sonuc = None
+        self.fake_gorsel = types.SimpleNamespace(aciklama_uret=_fake_aciklama)
+        p = mock.patch.dict(sys.modules, {"gorsel_donustur": self.fake_gorsel})
+        p.start()
+        self.addCleanup(p.stop)
+        p = mock.patch.dict(os.environ, {
+            "KOVAN_GOMULU_GORSEL_TASVIR": "1", "KOVAN_GOMULU_GORSEL_MAX": "40"})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _md(self):
+        return (self.clean / self.slug / f"{self.slug}.md").read_text(encoding="utf-8")
+
+    def _fig_dir(self):
+        return self.root / "sources" / "figures" / self.slug
+
+    def test_tablolari_md_saf(self):
+        rows = [
+            ["Ad", "Deger"],
+            ["", "", ""],                       # boş satır atılır
+            ["Alfa", "12.5|7\nyeni satir"],     # | kaçırılır, \n boşluk olur
+            ["Beta", None],
+        ]
+        beklenen = ("| Ad | Deger |\n"
+                    "| --- | --- |\n"
+                    "| Alfa | 12.5\\|7 yeni satir |\n"
+                    "| Beta |  |")
+        self.assertEqual(mr.tablolari_md(rows), beklenen)
+        self.assertEqual(mr.tablolari_md([]), "")
+        self.assertEqual(mr.tablolari_md([["a", "b"]]), "")            # tek satır
+        self.assertEqual(mr.tablolari_md([["a"], ["b"]]), "")          # tek sütun
+        self.assertEqual(mr.tablolari_md([[None, None], ["", " "]]), "")  # boş tablo
+        # eksik hücreler genişliğe tamamlanır; başlıktan önceki boş satır atlanır
+        self.assertEqual(mr.tablolari_md([["", ""], ["x", "y"], ["z"]]),
+                         "| x | y |\n| --- | --- |\n| z |  |")
+
+    def test_pdfplumber_tablolari_ve_native_extract_pipe_tablo(self):
+        _yapi_pdf_uret(self.pdf, self.png, tablo=True, gorsel_sayfalari=())
+        tablolar = mr.tablolari_cikar(self.pdf)
+        self.assertEqual(len(tablolar), 2)
+        self.assertEqual(tablolar[0], [[["Ad", "Deger"], ["Alfa", "12.5"], ["Beta", "7"]]])
+        mr.native_extract(self.pdf)
+        md = self._md()
+        self.assertIn("<!-- s.1 -->", md)
+        self.assertIn("Yapi testi", md)
+        self.assertIn("### Tablolar", md)
+        self.assertIn("| Ad | Deger |", md)
+        self.assertIn("| --- | --- |", md)
+        self.assertIn("| Alfa | 12.5 |", md)
+        self.assertIn("| Beta | 7 |", md)
+        # tablo sayfa 1'in sonunda; sayfa 2'de tablo bölümü yok
+        s1, s2 = md.split("<!-- s.2 -->")
+        self.assertIn("### Tablolar", s1)
+        self.assertNotIn("### Tablolar", s2)
+        self.assertNotIn("Görsel", md)
+
+    def test_pdfplumber_yoksa_veya_hataliysa_metin_aynen_kalir(self):
+        _yapi_pdf_uret(self.pdf, self.png, tablo=True, gorsel_sayfalari=())
+        with mock.patch.dict(sys.modules, {"pdfplumber": None}):
+            self.assertEqual(mr.tablolari_cikar(self.pdf), [])
+            mr.native_extract(self.pdf)
+        md = self._md()
+        self.assertIn("Yapi testi", md)
+        self.assertIn("<!-- s.1 -->", md)
+        self.assertNotIn("### Tablolar", md)
+        self.assertNotIn("| Ad |", md)
+
+    def test_gorsel_cikarilir_ve_tasvirli_md_yazilir(self):
+        _yapi_pdf_uret(self.pdf, self.png, tablo=True, gorsel_sayfalari=(1,))
+        mr.native_extract(self.pdf)
+        md = self._md()
+        hedef = self._fig_dir() / "s1_g1.png"
+        self.assertTrue(hedef.is_file())
+        self.assertEqual(hedef.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(self.tasvir_cagrilari, [hedef])
+        self.assertIn(f"**Görsel s1-g1:** (160x100, sources/figures/{self.slug}/s1_g1.png) "
+                      "— Kirmizi dikdortgen test gorseli.", md)
+        self.assertNotIn("[görsel:", md)
+        # hem tablo hem görsel aynı sayfa bloğunda
+        self.assertIn("### Tablolar", md)
+        self.assertLess(md.index("### Tablolar"), md.index("**Görsel s1-g1:**"))
+
+    def test_gorsel_tasvir_kapali_env_fallback(self):
+        _yapi_pdf_uret(self.pdf, self.png, gorsel_sayfalari=(1,))
+        with mock.patch.dict(os.environ, {"KOVAN_GOMULU_GORSEL_TASVIR": "0"}):
+            mr.native_extract(self.pdf)
+        md = self._md()
+        self.assertTrue((self._fig_dir() / "s1_g1.png").is_file())
+        self.assertEqual(self.tasvir_cagrilari, [])
+        self.assertIn("[görsel: s1-g1 (160x100)]", md)
+        self.assertNotIn("**Görsel", md)
+
+    def test_gorsel_tasvir_max_kitap_basina(self):
+        _yapi_pdf_uret(self.pdf, self.png, gorsel_sayfalari=(1, 2))
+        with mock.patch.dict(os.environ, {"KOVAN_GOMULU_GORSEL_MAX": "1"}):
+            mr.native_extract(self.pdf)
+        md = self._md()
+        self.assertEqual(len(self.tasvir_cagrilari), 1)
+        self.assertTrue((self._fig_dir() / "s1_g1.png").is_file())
+        self.assertTrue((self._fig_dir() / "s2_g1.png").is_file())
+        self.assertEqual(md.count("**Görsel s1-g1:**"), 1)
+        self.assertIn("[görsel: s2-g1 (160x100)]", md)
+        self.assertNotIn("**Görsel s2-g1:**", md)
+
+    def test_gorsel_tasvir_hatasi_fallback(self):
+        _yapi_pdf_uret(self.pdf, self.png, gorsel_sayfalari=(1,))
+        self.tasvir_sonuc = {"metin": "", "hata": "API yok", "meta": {}}
+        mr.native_extract(self.pdf)
+        md = self._md()
+        self.assertEqual(len(self.tasvir_cagrilari), 1)
+        self.assertIn("[görsel: s1-g1 (160x100)]", md)
+        self.assertNotIn("**Görsel", md)
+
+    def test_gorsel_modulu_yoksa_fallback(self):
+        _yapi_pdf_uret(self.pdf, self.png, gorsel_sayfalari=(1,))
+        with mock.patch.dict(sys.modules, {"gorsel_donustur": None}):
+            mr.native_extract(self.pdf)
+        md = self._md()
+        self.assertIn("[görsel: s1-g1 (160x100)]", md)
+        self.assertTrue((self._fig_dir() / "s1_g1.png").is_file())
+
+    def test_cok_kucuk_gorsel_atlanir(self):
+        kucuk = _png_uret(self.tmp / "kucuk.png", w=32, h=32)
+        _yapi_pdf_uret(self.pdf, kucuk, gorsel_sayfalari=(1,))
+        mr.native_extract(self.pdf)
+        md = self._md()
+        self.assertEqual(self.tasvir_cagrilari, [])
+        self.assertFalse(self._fig_dir().exists())
+        self.assertNotIn("Görsel", md)
+        self.assertNotIn("[görsel:", md)
+
+    def test_gorsel_tasvir_gizlilik_redaksiyonu(self):
+        # Tasvir metni gizlilik süzgecinden geçer (ham sahte anahtar md'ye yazılmaz).
+        _yapi_pdf_uret(self.pdf, self.png, gorsel_sayfalari=(1,))
+        sahte = "AKIA" + "Z7Q2LMN4PQR8STUV"
+        self.tasvir_sonuc = {"metin": f"Gorselde anahtar var: {sahte}", "hata": None, "meta": {}}
+        mr.native_extract(self.pdf)
+        md = self._md()
+        self.assertNotIn(sahte, md)
+        self.assertIn("[REDACTED:AWS_AKIA]", md)
+        self.assertIn("**Görsel s1-g1:**", md)
+
+
 class MarkerRunnerTazelikTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="kovan_mr_"))
@@ -561,6 +791,19 @@ class OcrPlaniTest(unittest.TestCase):
         plan2 = mr.ocr_plani(pdf, 120, bos_gb=64.0, limit_gb=None, dilimli_yol=self.tmp / "yok.py")
         self.assertEqual(plan2["yol"], "hata")
 
+    def test_zorla_ocr_nedeni_ve_yol_secimi(self):
+        pdf = self.tmp / "kitap.pdf"
+        plan = mr.ocr_plani(pdf, 10, bos_gb=8.0, limit_gb=4.0,
+                            marker_exe="marker_single", zorla=True)
+        self.assertEqual(plan["yol"], "marker_single")
+        self.assertIn("ocr-zorla", plan["neden"])
+        plan2 = mr.ocr_plani(pdf, 420, bos_gb=2.0, limit_gb=None, zorla=True)
+        self.assertEqual(plan2["yol"], "marker_dilimli")
+        self.assertIn("ocr-zorla", plan2["neden"])
+        self.assertIn("ram-yetersiz", plan2["neden"])
+        self.assertEqual(plan2["env"]["VLLM_GPU_MEMORY_UTILIZATION"], "0.60")
+        self.assertEqual(plan2["env"]["SURYA_INFERENCE_PARALLEL"], "8")
+
 
 class KuruKosuTest(unittest.TestCase):
     def setUp(self):
@@ -663,6 +906,228 @@ class KuruKosuTest(unittest.TestCase):
         self.assertEqual(log[0], "file,minutes,status")
         self.assertIn("dilimli-yok", log[1])
         self.assertFalse(mr._log_ok("kitap"))    # eski gibi rc=0 "OK" degil
+
+    # ---- yeni: --bozuklari-dene / --ocr-zorla (dry-run; gerçek OCR yok) ----
+    def _taze_pdf_md(self, ad="kitap", sayfa=1):
+        pdf = self.raw / f"{ad}.pdf"
+        pdf.write_bytes(_minimal_pdf("KOVAN test", sayfa))
+        md = self.clean / ad / f"{ad}.md"
+        md.parent.mkdir(parents=True, exist_ok=True)
+        md.write_text(f"# {ad}\n\n<!-- s.1 -->\nmevcut md\n", encoding="utf-8")
+        os.utime(pdf, (1000, 1000))
+        os.utime(md, (2000, 2000))        # md pdf'ten taze -> done() True
+        return pdf, md
+
+    def _env_cli(self, **extra):
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("KOVAN_") and k not in ("HF_HOME",)}
+        env.update({
+            "PYTHONIOENCODING": "utf-8", "KOVAN_SPACE": str(self.tmp),
+            "KOVAN_ENV_FILE": str(self.tmp / "yok.env"),
+            "KOVAN_RAM_LIMIT_BEKCI": "0", "KOVAN_RAM_LIMIT_GB": "1",
+            "KOVAN_MARKER_RAM_GUARD": "1", "KOVAN_MARKER_MIN_RAM_GB": "",
+        })
+        env.update({k: str(v) for k, v in extra.items()})
+        return env
+
+    def _cli(self, *args):
+        return subprocess.run([sys.executable, str(SCRIPTS / "marker_runner.py"), *args],
+                              cwd=str(RUNTIME), env=self._env_cli(), capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", timeout=120)
+
+    def test_kuru_kosu_bozuklari_dene_md_taze_olsa_da_plan_uretir(self):
+        pdf, md = self._taze_pdf_md()
+        once = md.read_text(encoding="utf-8")
+        satirlar = []
+        with mock.patch.dict(os.environ, {
+                "KOVAN_MARKER_RAM_GUARD": "1", "KOVAN_RAM_LIMIT_GB": "1",
+                "KOVAN_MARKER_MIN_RAM_GB": ""}), \
+                mock.patch.object(mr, "native_kalite",
+                                  return_value=(False, 0.0, "red: bozuk-OCR: test")) as nk, \
+                mock.patch.object(mr, "subprocess", wraps=subprocess) as sp:
+            mr.kuru_kosu([pdf], out=satirlar.append, bozuklari_dene=True)
+            nk.assert_called_once()
+            sp.run.assert_not_called()
+            sp.Popen.assert_not_called()
+        cikti = "\n".join(satirlar)
+        self.assertIn("PLAN: kitap", cikti)
+        self.assertNotIn("ZATEN VAR", cikti)
+        self.assertIn("yol: marker_dilimli", cikti)
+        self.assertIn("marker_dilimli.py", cikti)
+        self.assertIn("--dilim 25", cikti)
+        self.assertIn("VLLM_GPU_MEMORY_UTILIZATION=0.60", cikti)
+        self.assertIn("SURYA_INFERENCE_PARALLEL=8", cikti)
+        self.assertIn("bozuk-OCR", cikti)
+        self.assertEqual(md.read_text(encoding="utf-8"), once)
+        self.assertFalse(mr.LOG.exists())
+
+    def test_kuru_kosu_bozuklari_dene_ram_yeterli_marker_single(self):
+        pdf, _md = self._taze_pdf_md()
+        satirlar = []
+        with mock.patch.dict(os.environ, {"KOVAN_MARKER_RAM_GUARD": "0"}), \
+                mock.patch.object(mr, "native_kalite",
+                                  return_value=(False, 0.0, "red: bozuk-OCR: test")), \
+                mock.patch.object(mr, "subprocess", wraps=subprocess) as sp:
+            mr.kuru_kosu([pdf], out=satirlar.append, bozuklari_dene=True)
+            sp.run.assert_not_called()
+        cikti = "\n".join(satirlar)
+        self.assertIn("PLAN: kitap", cikti)
+        self.assertIn("yol: marker_single", cikti)
+        self.assertIn("bozuk-OCR", cikti)
+
+    def test_kuru_kosu_bozuklari_dene_kapali_zaten_var(self):
+        pdf, _md = self._taze_pdf_md()
+        satirlar = []
+        with mock.patch.object(mr, "native_kalite",
+                               side_effect=AssertionError("cagrilmamali")):
+            mr.kuru_kosu([pdf], out=satirlar.append)      # bozuklari_dene=False
+        cikti = "\n".join(satirlar)
+        self.assertIn("ZATEN VAR: kitap", cikti)
+        self.assertNotIn("PLAN:", cikti)
+
+    def test_kuru_kosu_bozuklari_dene_native_uygun_zaten_var(self):
+        pdf, _md = self._taze_pdf_md()
+        satirlar = []
+        with mock.patch.object(mr, "native_kalite",
+                               return_value=(True, 1200.0, "uygun: test")) as nk:
+            mr.kuru_kosu([pdf], out=satirlar.append, bozuklari_dene=True)
+            nk.assert_called_once()
+        cikti = "\n".join(satirlar)
+        self.assertIn("ZATEN VAR: kitap", cikti)
+        self.assertNotIn("PLAN:", cikti)
+
+    def test_kuru_kosu_bozuklari_dene_metin_yok_zaten_var(self):
+        # Taranmış PDF (metin katmanı yok) + md taze (zaten OCR çıktısı) -> yeniden OCR yok.
+        pdf, _md = self._taze_pdf_md()
+        satirlar = []
+        with mock.patch.object(mr, "native_kalite",
+                               return_value=(False, 0.0, "red: metin-yok")) as nk, \
+                mock.patch.object(mr, "subprocess", wraps=subprocess) as sp:
+            mr.kuru_kosu([pdf], out=satirlar.append, bozuklari_dene=True)
+            nk.assert_called_once()
+            sp.run.assert_not_called()
+        cikti = "\n".join(satirlar)
+        self.assertIn("ZATEN VAR: kitap", cikti)
+        self.assertNotIn("PLAN:", cikti)
+        self.assertNotIn("marker_dilimli", cikti)
+        self.assertNotIn("VLLM_GPU_MEMORY_UTILIZATION", cikti)
+
+    def test_main_bozuklari_dene_metin_yok_zaten_var(self):
+        pdf, _md = self._taze_pdf_md()
+        buf = io.StringIO()
+        with mock.patch.object(mr, "native_kalite",
+                               return_value=(False, 0.0, "red: metin-yok")), \
+                mock.patch.object(mr, "subprocess", wraps=subprocess) as sp, \
+                contextlib.redirect_stdout(buf):
+            rc = mr.main(["--bozuklari-dene"])
+            sp.run.assert_not_called()
+        cikti = buf.getvalue()
+        self.assertEqual(rc, 0, cikti)
+        self.assertIn("ZATEN VAR: kitap", cikti)
+        self.assertNotIn("BOZUK-OCR", cikti)
+        self.assertNotIn("MARKER", cikti.replace("MARKER BITTI", ""))
+
+    def test_kuru_kosu_ocr_zorla_metin_yok_yine_plan(self):
+        # Taranmış PDF + --ocr-zorla: metin-yok olsa bile zorla OCR planlanır.
+        pdf, _md = self._taze_pdf_md()
+        satirlar = []
+        with mock.patch.dict(os.environ, {
+                "KOVAN_MARKER_RAM_GUARD": "1", "KOVAN_RAM_LIMIT_GB": "1",
+                "KOVAN_MARKER_MIN_RAM_GB": ""}), \
+                mock.patch.object(mr, "extract_pages", return_value=[]), \
+                mock.patch.object(mr, "subprocess", wraps=subprocess) as sp:
+            mr.kuru_kosu([pdf], out=satirlar.append, ocr_zorla="kitap")
+            sp.run.assert_not_called()
+        cikti = "\n".join(satirlar)
+        self.assertIn("PLAN: kitap", cikti)
+        self.assertNotIn("ZATEN VAR", cikti)
+        self.assertIn("yol: marker_dilimli", cikti)
+        self.assertIn("ocr-zorla", cikti)
+        self.assertIn("metin-yok", cikti)
+
+    def test_cli_kuru_kosu_bozuklari_dene(self):
+        pdf, md = self._taze_pdf_md()
+        once = md.read_text(encoding="utf-8")
+        r1 = self._cli("--kuru-kosu")
+        self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+        self.assertIn("ZATEN VAR: kitap", r1.stdout)
+        self.assertNotIn("marker_dilimli", r1.stdout)
+        r2 = self._cli("--kuru-kosu", "--bozuklari-dene")
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertIn("PLAN: kitap", r2.stdout)
+        self.assertNotIn("ZATEN VAR", r2.stdout)
+        self.assertIn("yol: marker_dilimli", r2.stdout)
+        self.assertIn("--dilim 25", r2.stdout)
+        self.assertIn("VLLM_GPU_MEMORY_UTILIZATION=0.60", r2.stdout)
+        self.assertIn("SURYA_INFERENCE_PARALLEL=8", r2.stdout)
+        self.assertEqual(md.read_text(encoding="utf-8"), once)
+        self.assertFalse((self.tmp / "outputs" / "logs" / "marker_run.csv").exists())
+
+    def test_kuru_kosu_ocr_zorla_native_temiz_olsa_da_ocr_planlar(self):
+        pdf = self.raw / "kitap.pdf"
+        pdf.write_bytes(_minimal_pdf("KOVAN test", 1))
+        satirlar = []
+        with mock.patch.dict(os.environ, {"KOVAN_MARKER_RAM_GUARD": "0"}), \
+                mock.patch.object(mr, "extract_pages", return_value=_iyi_sayfalar()), \
+                mock.patch.object(mr, "subprocess", wraps=subprocess) as sp:
+            mr.kuru_kosu([pdf], out=satirlar.append, ocr_zorla="kitap")
+            sp.run.assert_not_called()
+        cikti = "\n".join(satirlar)
+        self.assertIn("PLAN: kitap", cikti)
+        self.assertIn("yol: marker_single", cikti)
+        self.assertIn("ocr-zorla", cikti)
+        self.assertIn("native-uygun", cikti)
+        self.assertNotIn("yol: native", cikti)
+        # 105 sayfa: büyük PDF kuralı -> dilimli (native metin temiz olsa bile)
+        satirlar2 = []
+        with mock.patch.dict(os.environ, {"KOVAN_MARKER_RAM_GUARD": "0"}), \
+                mock.patch.object(mr, "extract_pages", return_value=_iyi_sayfalar(105)), \
+                mock.patch.object(mr, "subprocess", wraps=subprocess) as sp:
+            mr.kuru_kosu([pdf], out=satirlar2.append, ocr_zorla="kitap")
+            sp.run.assert_not_called()
+        cikti2 = "\n".join(satirlar2)
+        self.assertIn("yol: marker_dilimli", cikti2)
+        self.assertIn("ocr-zorla", cikti2)
+        self.assertIn("buyuk-taranmis", cikti2)
+        self.assertIn("VLLM_GPU_MEMORY_UTILIZATION=0.60", cikti2)
+
+    def test_cli_kuru_kosu_ocr_zorla_sadece_slug(self):
+        pdf, md = self._taze_pdf_md("kitap")
+        diger = self.raw / "diger.pdf"
+        diger.write_bytes(_minimal_pdf("diger", 1))
+        once = md.read_text(encoding="utf-8")
+        r = self._cli("--kuru-kosu", "--ocr-zorla", "kitap")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("PLAN: kitap", r.stdout)
+        self.assertIn("yol: marker_dilimli", r.stdout)
+        self.assertIn("ocr-zorla", r.stdout)
+        self.assertNotIn("diger", r.stdout)
+        self.assertEqual(md.read_text(encoding="utf-8"), once)
+        self.assertFalse((self.tmp / "outputs" / "logs" / "marker_run.csv").exists())
+        r2 = self._cli("--kuru-kosu", "--ocr-zorla", "boyle-bir-pdf-yok")
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertIn("UYARI: PDF bulunamadi", r2.stdout)
+
+    def test_main_bozuklari_dene_dilimli_yoksa_rc2_doner(self):
+        pdf, _md = self._taze_pdf_md()
+        buf = io.StringIO()
+        env = {"KOVAN_MARKER_RAM_GUARD": "1", "KOVAN_RAM_LIMIT_GB": "1",
+               "KOVAN_MARKER_MIN_RAM_GB": ""}
+        with mock.patch.dict(os.environ, env, clear=False), \
+                mock.patch.object(mr, "native_kalite",
+                                  return_value=(False, 0.0, "red: bozuk-OCR: test")), \
+                mock.patch.object(mr, "DILIMLI", self.tmp / "yok_dilimli.py"), \
+                mock.patch.object(mr, "subprocess", wraps=subprocess) as sp, \
+                contextlib.redirect_stdout(buf):
+            rc = mr.main(["--bozuklari-dene"])
+            sp.run.assert_not_called()
+        cikti = buf.getvalue()
+        self.assertEqual(rc, mr.RC_HATA, cikti)
+        self.assertIn("BOZUK-OCR", cikti)
+        self.assertNotIn("ZATEN VAR", cikti)
+        self.assertIn("dilimli-yok", cikti)
+        log = mr.LOG.read_text(encoding="utf-8").splitlines()
+        self.assertIn("dilimli-yok", log[1])
 
 
 if __name__ == "__main__":

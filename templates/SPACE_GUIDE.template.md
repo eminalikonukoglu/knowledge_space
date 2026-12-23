@@ -35,7 +35,7 @@ python space_explore.py . toc {{ex_toc_book}}            # başlıklar (bölüm 
 python space_explore.py . search "{{ex_query}}" --k 5    # lexical BM25 (Türkçe-duyarlı; --kind K)
 python space_explore.py . card "{{ex_entity}}"           # fact-card (en fazla 3)
 python space_explore.py . entity "{{ex_entity}}"         # graf varlığı + ilişkiler (en fazla 10)
-python space_explore.py . read {{ex_book}} {{ex_page}}   # cleaned md sayfa bloğunun tam metni (≤ ~2400 kar)
+python space_explore.py . read {{ex_book}} {{ex_page}} [--parca N]   # cleaned md sayfa bloğunun tam metni (≤ ~2400 kar)
 python space_explore.py . table <kitap> <sayfa|sheet> [--range A1:D10] [--formula]   # formül: =… (önbellek)
 python space_explore.py . slide <deck> <no>              # başlık, maddeler, notlar, görsel/tablo
 python space_explore.py . symbol "<ad>"                  # sembol yeri/tanımı (def "<ad>" eş anlamlı)
@@ -45,7 +45,8 @@ python space_explore.py . stats                          # dosya bazlı sayımla
 
 - İlk argüman space klasörüdür (`.` = bu klasör). Her komut sonunda `[~N token]` basar;
   `--max-tokens N` (varsayılan **1200** ≈ 4.800 kar) keser, `[kırpıldı]` notu düşer.
-- `read` cleaned md'deki sayfa bloğunun **tam metnini** verir (≤ ~2400 kar); 500-kar kırpması yoktur.
+- `read` cleaned md'deki sayfa bloğunun **tam metnini** verir (≤ ~2400 kar); 500-kar kırpması yoktur;
+  uzun sayfa parçalıysa devamı için `--parca N` kullan.
 - `search` LEXICAL'dir (embedding yok); `--kind` tür süzer (book/xlsx/py/…). Chunk metinleri ağırlıklı
   İngilizcedir; Türkçe kavramlar için `card`/`entity` daha zengindir.
 - `toc` çoğu kitapta yalnız belge başlığı döndürür (bölüm başlığı {{toc_section_books}} eserde);
@@ -58,7 +59,7 @@ python space_explore.py . stats                          # dosya bazlı sayımla
 3. `search "<soru>"` — en iyi {{k}} chunk; skor, `kitap s.X` (ve `kind`), ~300 kar bağlam.
 4. `card "<ad>"` / `entity "<ad>"` — kavram özeti, kitap(lar), graf ilişkileri + kanıt.
 5. `table` / `slide` / `symbol` (`def`) / `repo` — Excel sayfası, slayt, kod sembolü, repo kesiti.
-6. `read <kitap> <sayfa>` — cleaned md'deki sayfa bloğunun tam metni (token sınırıyla).
+6. `read <kitap> <sayfa> [--parca N]` — cleaned md'deki sayfa bloğunun tam metni (devamı için `--parca N`).
 
 ## Atıf biçimi
 
