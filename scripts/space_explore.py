@@ -42,6 +42,8 @@ MAX_CARD_CHARS = 1100          # tek kart metni üst sınırı
 CARD_PAGE_LINE_CHARS = 160     # kart altındaki "sayfa: ..." satırı üst sınırı (cards.pages.tsv varsa)
 MAX_ENTITY_CHARS = 160         # varlık açıklaması üst sınırı
 MAX_EVIDENCE_CHARS = 110       # ilişki kanıtı üst sınırı
+MAX_KAYNAK_CHARS = 400         # entity çıktısında kaynak listesi üst sınırı (H7 kaynaklar alanı)
+CARD_KAYNAK_MAX = 1500         # card çıktısında kaynak kitaplar satırı üst sınırı (H7)
 
 USAGE = """python space_explore.py <space_kökü> <komut> [seçenekler]
 
@@ -833,6 +835,67 @@ def format_card_pages(pairs, max_len=CARD_PAGE_LINE_CHARS):
     return "sayfa: " + s
 
 
+def format_kaynaklar(kaynaklar, max_len=0):
+    """H7 kaynak listesi [{"book","page"}] → 'kitap-a s.3, s.7 · kitap-b' (kitap sırası korunur).
+
+    Sayfası olmayan (page None/0) kitap yalnız adıyla yazılır. max_len > 0 ise kırpılır (…).
+    """
+    gruplar, sira = {}, []
+    for k in kaynaklar or []:
+        if not isinstance(k, dict):
+            continue
+        b = clean_text(str(k.get("book") or ""))
+        if not b:
+            continue
+        if b not in gruplar:
+            gruplar[b] = []
+            sira.append(b)
+        pg = k.get("page")
+        if isinstance(pg, int) and not isinstance(pg, bool) and pg > 0:
+            if pg not in gruplar[b]:
+                gruplar[b].append(pg)
+    parcalar = []
+    for b in sira:
+        parcalar.append(f"{b} " + ", ".join(f"s.{p}" for p in gruplar[b]) if gruplar[b] else b)
+    s = " · ".join(parcalar)
+    if max_len and len(s) > max_len:
+        s = s[: max_len - 1].rstrip() + "…"
+    return s
+
+
+def _kart_kaynak_satiri(c):
+    """H7 kartında kaynaklar/kaynak_kitaplar varsa 'kaynaklar (N kitap): ...' satırı; yoksa None (eski kart)."""
+    kaynaklar = c.get("kaynaklar")
+    kitaplar = c.get("kaynak_kitaplar")
+    kaynaklar = [k for k in kaynaklar if isinstance(k, dict)] if isinstance(kaynaklar, list) else []
+    kitaplar = [clean_text(str(b)) for b in kitaplar if clean_text(str(b))] if isinstance(kitaplar, list) else []
+    if kaynaklar:
+        if kitaplar:
+            # görünen sıra kaynak_kitaplar (sıklık sırası); sayfalar kaynaklar'dan eklenir
+            sirali, gorulen = [], set()
+            for b in kitaplar:
+                for k in kaynaklar:
+                    if clean_text(str(k.get("book") or "")) == b and id(k) not in gorulen:
+                        sirali.append(k)
+                        gorulen.add(id(k))
+            for k in kaynaklar:
+                if id(k) not in gorulen:
+                    sirali.append(k)
+            s = format_kaynaklar(sirali, max_len=CARD_KAYNAK_MAX)
+            n = len(kitaplar)
+        else:
+            s = format_kaynaklar(kaynaklar, max_len=CARD_KAYNAK_MAX)
+            n = len({clean_text(str(k.get("book") or "")) for k in kaynaklar} - {""})
+    elif kitaplar:
+        s = " · ".join(kitaplar)
+        if len(s) > CARD_KAYNAK_MAX:
+            s = s[: CARD_KAYNAK_MAX - 1].rstrip() + "…"
+        n = len(kitaplar)
+    else:
+        return None
+    return f"    kaynaklar ({n} kitap): {s}"
+
+
 def cmd_card(space, name, budget):
     t0 = time.time()
     p = space / "index" / "fact_cards" / "cards.jsonl"
@@ -855,9 +918,16 @@ def cmd_card(space, name, budget):
         except Exception:
             continue
         fn = fold(c.get("name") or "")
-        if needle not in fn:
+        # H7: eş anlamlı adlar (es_anlamli) üzerinden de kart bulunur (ör. "Mach number" → "Mach sayısı")
+        aliaslar = [fold(str(a)) for a in (c.get("es_anlamli") or []) if isinstance(a, str) and str(a).strip()]
+        if needle not in fn and not any(needle in a for a in aliaslar):
             continue
-        grp = 0 if fn == needle else (1 if fn.startswith(needle) else 2)
+        if fn == needle or any(a == needle for a in aliaslar):
+            grp = 0
+        elif fn.startswith(needle) or any(a.startswith(needle) for a in aliaslar):
+            grp = 1
+        else:
+            grp = 2
         matches.append((grp, -(c.get("deg") or 0), len(fn), c.get("name") or "", c))
     matches.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
     elapsed = time.time() - t0
@@ -868,12 +938,17 @@ def cmd_card(space, name, budget):
         return 0
     top = matches[:3]
     card_pages = load_card_pages(space)      # yoksa {} → çıktı eski davranışla birebir aynı
-    reserve = CARD_PAGE_LINE_CHARS + 6 if card_pages else 0
+    kaynak_var = any(_kart_kaynak_satiri(c) for *_x, c in top)
+    reserve = (CARD_PAGE_LINE_CHARS + 6 if card_pages else 0) + (min(CARD_KAYNAK_MAX, 900) if kaynak_var else 0)
     per_text = max(200, min(MAX_CARD_CHARS, (budget * 4) // len(top) - 260 - reserve))
     lines = [f"\"{clean_text(name)}\" → {len(matches)} kart (en iyi {len(top)} gösteriliyor; {elapsed:.2f} sn):"]
     for i, (_g, _nd, _l, _nm, c) in enumerate(top, 1):
-        lines.append(f"[{i}] {clean_text(c.get('name'))} · {clean_text(c.get('type'))} · deg {c.get('deg', 0)} · "
-                     f"{clean_text(c.get('books')) or '-'}")
+        baslik = (f"[{i}] {clean_text(c.get('name'))} · {clean_text(c.get('type'))} · deg {c.get('deg', 0)} · "
+                  f"{clean_text(c.get('books')) or '-'}")
+        aliaslar = [clean_text(str(a)) for a in (c.get("es_anlamli") or []) if isinstance(a, str) and str(a).strip()]
+        if aliaslar:
+            baslik += " · eş anlamlı: " + ", ".join(aliaslar[:4])
+        lines.append(baslik)
         full = clean_text(c.get("text"))
         if len(full) > per_text:
             lines.append("    " + full[: per_text - 1].rstrip() + f"… (+{len(full) - per_text + 1} kar)")
@@ -882,6 +957,9 @@ def cmd_card(space, name, budget):
         pairs = card_pages.get(fold(clean_text(c.get("name")))) if card_pages else None
         if pairs:
             lines.append("    " + format_card_pages(pairs))
+        kaynak_satiri = _kart_kaynak_satiri(c)       # H7: yalnız kaynaklar alanı olan yeni kartlarda
+        if kaynak_satiri:
+            lines.append(kaynak_satiri)
     if card_pages:
         lines.append("not: sayfa önerileri kanıt→sayfa eşlemesinden (cards.pages.tsv; en sık sayfa önce); "
                      "tam metin için read <kitap> <sayfa>.")
@@ -944,13 +1022,24 @@ def cmd_entity(space, name, budget):
                 continue
             nm = clean_text(r.get("name"))
             fn = fold(nm)
-            if needle not in fn:
+            # H7: eş anlamlı adlar (es_anlamli) üzerinden de bulunur
+            aliases = [clean_text(str(a)) for a in (r.get("es_anlamli") or [])
+                       if isinstance(a, str) and str(a).strip()]
+            alias_f = [fold(a) for a in aliases]
+            if needle not in fn and not any(needle in a for a in alias_f):
                 continue
-            if fn == needle:
+            if fn == needle or any(a == needle for a in alias_f):
                 exact_names.add(fn)
-            grp = 0 if fn == needle else (1 if fn.startswith(needle) else 2)
+                grp = 0
+            elif fn.startswith(needle) or any(a.startswith(needle) for a in alias_f):
+                grp = 1
+            else:
+                grp = 2
+            kaynaklar = [k for k in (r.get("kaynaklar") or []) if isinstance(k, dict)] \
+                if isinstance(r.get("kaynaklar"), list) else []
             ents.append((grp, len(fn), -sum(1 for ch in nm if ord(ch) > 127), fn, nm,
-                         clean_text(r.get("file")), clean_text(r.get("type")) or "?", clean_text(r.get("desc"))))
+                         clean_text(r.get("file")), clean_text(r.get("type")) or "?", clean_text(r.get("desc")),
+                         kaynaklar, aliases))
     ents.sort(key=lambda x: (x[0], x[1], x[2], x[4], x[5]))
     seen, uniq = set(), []
     for e in ents:
@@ -994,7 +1083,16 @@ def cmd_entity(space, name, budget):
         lines.append("varlıklar:")
         for i, e in enumerate(uniq[:6], 1):
             desc = cut(e[7], MAX_ENTITY_CHARS)
-            lines.append(f"  {i}. {e[4]} [{e[6]}] · {e[5] or '-'}" + (f" — {desc}" if desc else ""))
+            kaynaklar = e[8] if len(e) > 8 else []
+            if kaynaklar:
+                # H7: kaynaklar alanı olan yeni graf kaydı → kaynak kitaplar görünür
+                satir = (f"  {i}. {e[4]} [{e[6]}] · kaynaklar ({len(kaynaklar)}): "
+                         f"{format_kaynaklar(kaynaklar, max_len=MAX_KAYNAK_CHARS)}")
+                if len(e) > 9 and e[9]:
+                    satir += " · eş anlamlı: " + ", ".join(e[9][:4])
+            else:
+                satir = f"  {i}. {e[4]} [{e[6]}] · {e[5] or '-'}"
+            lines.append(satir + (f" — {desc}" if desc else ""))
         if len(uniq) > 6:
             lines.append(f"  … +{len(uniq) - 6} varlık daha")
     if edges:
@@ -1004,6 +1102,11 @@ def cmd_entity(space, name, budget):
             file_s = clean_text(r.get("file")) or "-"
             page = edge_pages.get(edge_idx)
             where = f"{file_s} s.{page}" if page is not None else file_s
+            e_kay = [k for k in (r.get("kaynaklar") or []) if isinstance(k, dict)] \
+                if isinstance(r.get("kaynaklar"), list) else []
+            if len(e_kay) > 1:
+                # H7: birden çok kitaptan gelen birleşik ilişki → kaynaklar listesi görünür
+                where += f" · kaynaklar ({len(e_kay)}): " + format_kaynaklar(e_kay, max_len=MAX_KAYNAK_CHARS)
             lines.append(f"  {i}. {clean_text(r.get('from'))} —[{clean_text(r.get('type')) or '?'}]→ {clean_text(r.get('to'))}"
                          f" · {where}" + (f" · \"{ev}\"" if ev else ""))
         if len(edges) > 10:

@@ -8,12 +8,18 @@ Temsil derinliği (6. tur, P0-1; chunk v2: 7. tur):
     chunk'ında symbol,symbol_type,lang). Metin 500 karakterde KIRPILMAZ.
   - _all tekilleştirmesi TAM METNİN sha1'i iledir (ilk 500 karakter öneki değil): aynı tam metin
     bir kez kalır; ilk 500 karakteri aynı olup kuyruğu farklı chunk'ların ikisi de kalır.
-  - Tazelik: <kitap>.stamp.json (md_sha1,md_mtime,chunks,model,seq,built_at). npy+meta varsa ve
-    stamp.md_sha1 == md dosya sha1'i ise atlanır (metin aynı -> mtime değişse bile gömülmez).
-    stamp yok/bayatsa eski davranış: md mtime <= npy mtime ve <= meta mtime ise atlanır, değilse
-    yeniden gömülür. `--yenile <slug>` (tekrarlanabilir) kitabı stamp'ten bağımsız yeniden gömer.
-  - Satır uyumsuzluğu (meta satır sayısı != npy satır sayısı) ya da boş/bozuk meta satırı: kitap
-    _all'a ALINMAZ ve hata olarak raporlanır (eski "dokunmadan ekle" yanlış hizalaması kaldırıldı).
+  - Tazelik (H8): <kitap>.stamp.json (md_sha1,md_mtime,chunks,model,chunk_surum,seq,built_at).
+    npy+meta varsa, stamp VARSA, stamp.md_sha1 == md dosya sha1'i, `chunk_surum` == CHUNK_SURUM
+    ("v2") ve `model` == model_adi() (embedding model adı, ör. "bge-m3") ise atlanır (metin aynı
+    -> mtime değişse bile gömülmez). Stamp yoksa (stampsız eski indeks, ör. makine-ogrenmesi
+    peteği) ya da chunk_surum/model alanları yoksa/farklıysa eser YENİDEN gömülür (chunk yöntemi
+    ya da model değişince indeks bayatlar). `--yenile <slug>` (tekrarlanabilir) kitabı stamp'ten
+    bağımsız yeniden gömer.
+  - Hata / dayanıklılık (H12): satır uyumsuzluğu (meta satır sayısı != npy satır sayısı), boş/bozuk
+    meta satırı, npy okunamaması ya da encode hatası: kitap `hatalar` listesine yazılır ve `_all`'a
+    alınmaz. Per-book npy/meta/stamp yalnız başarılı encode sonrası atomik yazılır; `_all.npy` /
+    `_all.meta.jsonl` YALNIZ tüm eserler başarılıysa (hatalar boşsa) yazılır. Herhangi bir hata
+    varsa eski `_all` dokunulmadan korunur ve `main` sıfırdan farklı çıkış kodu (1) döndürür.
   - npy/meta/stamp yazımları atomiktir (tmp + os.replace).
 
 chunk_book (7. tur "chunk v2"): MAX_CHARS = 1200 chunk başına SERT tavandır (önerilen ~300 token;
@@ -45,6 +51,7 @@ MODELDIR = kp.resolve_model_dir(kp.MODEL_EMB_REPO, default=None)
 MAX_CHARS = 1200  # chunk başına sert tavan (önerilen ~300 token; bge-m3 512 token / prompt 1800 kar)
 MODEL_ADI = "bge-m3"
 MAX_SEQ = 512
+CHUNK_SURUM = "v2"  # chunk_book sürümü (MAX_CHARS=1200); değişince stamp'taki eski indeksler yeniden gömülür
 
 
 # ------------------------------------------------------------------ saf yardimcilar
@@ -454,14 +461,44 @@ def stamp_oku(idxd: Path, slug: str):
     return d if isinstance(d, dict) else None
 
 
-def stamp_olustur(md: Path, chunks: int, built_at: str | None = None) -> dict:
-    """Tazelik damgasi sozlugu: md_sha1, md_mtime, chunks, model, seq, built_at."""
+def model_adi() -> str:
+    """Tazelik damgasi icin embedding model adi (orn. "bge-m3").
+
+    MODELDIR (build_vector_index.py) cozulduyse ya da kp.embedding_model_dir() bir yol
+    donduruyorsa onun mantiksal adi kullanilir (yol icinde "bge-m3" gecerse "bge-m3";
+    snapshot hash'i gibi adsiz dizinlerde MODEL_ADI sabitine dusulur).
+    """
+    aday = MODELDIR
+    if aday is None:
+        try:
+            aday = kp.embedding_model_dir()
+        except Exception:
+            aday = None
+    if aday:
+        p = Path(str(aday))
+        for parca in reversed(p.parts):
+            if "bge-m3" in parca.lower():
+                return "bge-m3"
+        ad = p.name
+        if ad and not re.fullmatch(r"[0-9a-f]{16,}", ad):
+            return ad
+    return MODEL_ADI
+
+
+def stamp_olustur(md: Path, chunks: int, built_at: str | None = None,
+                  model: str | None = None, chunk_surum: str | None = None) -> dict:
+    """Tazelik damgasi sozlugu: md_sha1, md_mtime, chunks, model, chunk_surum, seq, built_at.
+
+    H8: `model` = embedding model adi (model_adi()), `chunk_surum` = CHUNK_SURUM ("v2").
+    Bu iki alan stamp'ta yoksa/farkliysa tazelik_karari "yeniden_gom" doner.
+    """
     md = Path(md)
     return {
         "md_sha1": dosya_sha1(md),
         "md_mtime": float(md.stat().st_mtime),
         "chunks": int(chunks),
-        "model": MODEL_ADI,
+        "model": model or model_adi(),
+        "chunk_surum": chunk_surum or CHUNK_SURUM,
         "seq": MAX_SEQ,
         "built_at": built_at or simdi_iso(),
     }
@@ -478,24 +515,29 @@ def tazelik_karari(md: Path, npy: Path, met: Path, stamp: dict | None = None) ->
     """Kitap icin "atla" | "yeniden_gom" karari (saf; model gerektirmez).
 
     - npy veya meta yoksa: "yeniden_gom".
-    - stamp.md_sha1 == md dosya sha1'i: "atla" (metin ayni; mtime degismis olsa bile).
-    - stamp yok/bayatsa eski davranis: md mtime <= npy mtime ve <= meta mtime ise "atla".
-    - aksi halde: "yeniden_gom".
+    - stamp yoksa (eski stampsiz indeks; or. makine-ogrenmesi petegi): "yeniden_gom" — indeksin
+      hangi chunk surumu/model ile uretildigi bilinmez, guvenilmez (H8).
+    - stamp varsa ve `chunk_surum` != CHUNK_SURUM ("v2") ya da `model` != model_adi():
+      "yeniden_gom" (eski stamp'larda bu alanlar yoktur -> yeniden gomulur; H8).
+    - stamp.md_sha1 != md dosya sha1'i: "yeniden_gom" (metin degismis).
+    - aksi halde: "atla".
     stamp verilmezse npy'nin yanindaki <slug>.stamp.json okunur.
     """
     md, npy, met = Path(md), Path(npy), Path(met)
     if not (npy.is_file() and met.is_file()):
         return "yeniden_gom"
-    md_sha = dosya_sha1(md)
     if stamp is None:
         slug = npy.name[:-4] if npy.name.endswith(".npy") else md.parent.name
         stamp = stamp_oku(npy.parent, slug)
-    if isinstance(stamp, dict) and stamp.get("md_sha1") == md_sha:
-        return "atla"
-    md_m = md.stat().st_mtime
-    if md_m <= npy.stat().st_mtime and md_m <= met.stat().st_mtime:
-        return "atla"
-    return "yeniden_gom"
+    if not isinstance(stamp, dict):
+        return "yeniden_gom"
+    if stamp.get("chunk_surum") != CHUNK_SURUM:
+        return "yeniden_gom"
+    if stamp.get("model") != model_adi():
+        return "yeniden_gom"
+    if stamp.get("md_sha1") != dosya_sha1(md):
+        return "yeniden_gom"
+    return "atla"
 
 
 # ------------------------------------------------------- satir dogrulama / _all dedupe
@@ -584,14 +626,17 @@ def _indeksle(model, idxd: Path, clean: Path, root: Path | None = None, yenile=(
     model.encode(texts, batch_size=64, normalize_embeddings=True, show_progress_bar=False)
     sozlesmesini saglamalidir. Donen ozet:
       {"kitap_sayisi", "gomulen": [...], "atlanan": [...], "bos_kitaplar": [...], "hatalar": [...],
-       "all_satir": int, "all_boyut": [n, d] | None, "bos": bool (hic gecerli kitap yoksa True)}
+       "all_satir": int, "all_boyut": [n, d] | None, "bos": bool (hic gecerli kitap yoksa True),
+       "all_yazildi": bool, "all_korundu": bool}
+    H12: en az bir kitapta hata varsa `_all.npy` / `_all.meta.jsonl` YAZILMAZ (eski `_all` korunur),
+    `hatalar` dolu kalir; main bu durumda sifirdan farkli cikis kodu (1) dondurur.
     """
     idxd, clean = Path(idxd), Path(clean)
     idxd.mkdir(parents=True, exist_ok=True)
     yenile = set(yenile or ())
     t0 = time.time()
     ozet = {"kitap_sayisi": 0, "gomulen": [], "atlanan": [], "bos_kitaplar": [], "hatalar": [],
-            "all_satir": 0, "all_boyut": None, "bos": False}
+            "all_satir": 0, "all_boyut": None, "bos": False, "all_yazildi": False, "all_korundu": False}
     books = sorted(d for d in clean.iterdir() if d.is_dir()) if clean.is_dir() else []
     all_meta, all_emb = [], []
     seen = set()  # tam metin sha1 kumesi (eski 500-kar onek dedupe'u yerine)
@@ -667,6 +712,18 @@ def _indeksle(model, idxd: Path, clean: Path, root: Path | None = None, yenile=(
         (ozet["atlanan"] if atlandi else ozet["gomulen"]).append(slug)
         _all_ekle(all_meta, all_emb, seen, satirlar, E)
 
+    # H12: bir eser bile basarisizsa _all'a DOKUNMA; eski _all korunur, hatali eserler listelenir.
+    if ozet["hatalar"]:
+        hatali_adlar = [h["kitap"] for h in ozet["hatalar"]]
+        print(f"HATA: eski _all korundu, hatali eserler: [{', '.join(hatali_adlar)}] "
+              f"({len(hatali_adlar)} eser basarisiz; _all yazilmadi)", flush=True)
+        ozet["all_yazildi"] = False
+        ozet["all_korundu"] = True
+        ozet["all_satir"] = 0
+        ozet["all_boyut"] = None
+        if not all_emb:
+            ozet["bos"] = True
+        return ozet
     if not all_emb:
         print("HATA: _all icin gecerli kitap/chunk yok; _all yazilmadi", flush=True)
         ozet["bos"] = True
@@ -681,6 +738,7 @@ def _indeksle(model, idxd: Path, clean: Path, root: Path | None = None, yenile=(
     atomik_yaz_metin(idxd / "_all.meta.jsonl", jsonl_metni(all_meta))
     ozet["all_satir"] = int(E_all.shape[0])
     ozet["all_boyut"] = [int(x) for x in E_all.shape]
+    ozet["all_yazildi"] = True
     print(f"INDEX TAMAM: {E_all.shape} | {time.time()-t0:.0f} sn", flush=True)
 
     # altin sorular butun indekse karsi (eval/questions.yaml yoksa atlanir)
@@ -705,6 +763,11 @@ def main(argv=None) -> int:
     model.max_seq_length = MAX_SEQ
     print(f"model yuklendi {time.time()-t0:.0f} sn (seq={MAX_SEQ}, cihaz={kp.device()})", flush=True)
     ozet = _indeksle(model, IDXD, CLEAN, ROOT, yenile=args.yenile, rapor=True, rapor_yolu=RAPOR)
+    # H12: bos ya da en az bir eser hatali ise sifirdan farkli cikis kodu (1)
+    if ozet.get("hatalar"):
+        hatali = [h["kitap"] for h in ozet["hatalar"]]
+        print(f"HATA: {len(hatali)} eser indekslenemedi: {', '.join(hatali)}", flush=True)
+        return 1
     return 1 if ozet.get("bos") else 0
 
 

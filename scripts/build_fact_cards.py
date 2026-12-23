@@ -8,14 +8,18 @@ Girdi : outputs/logs/graph_entities_clean.jsonl + graph_edges_clean.jsonl
 
 Kart = varlık adı + tip + açıklama(lar) + en iyi ilişkiler (kanıt kısaltmalı) + kaynak kitaplar.
 Seçim: TÜM varlıklar (eski "deg >= 1 veya açıklama >= 40 kar" süzgeci kaldırıldı). Varlıklar
-eskisi gibi `name.lower()` ile gruplanır (aynı adın büyük/küçük harf varyantları tek kartta;
-88.000 kayıt → 86.171 kart). İlişkisiz/kısa açıklamalı varlıklarda da metin anlamlıdır:
-"ad (tip). [açıklama.] [Kaynak: kitaplar.]".
+fold(ad) ile gruplanır (aynı adın büyük/küçük harf/diakritik varyantları tek kartta).
+İlişkisiz/kısa açıklamalı varlıklarda da metin anlamlıdır: "ad (tip). [açıklama.] [Kaynak: kitaplar.]".
+H7: temiz graftaki `kaynaklar` (varlık + komşu ilişkiler) kartta birleştirilir; kart alanları:
+  name, type, text, books, deg, kaynaklar [{book,page}], kaynak_kitaplar [slug...] (TÜM kaynak
+  kitaplar), kaynak_sayisi (len(kaynaklar)), es_anlamli [eş anlamlı adlar].
+  Metindeki "Kaynak:" satırı ilk 3 kitabı verir; >3 kitapta "(+N kitap)" eklenir; tam liste
+  `kaynak_kitaplar` alanındadır. H18: kimlikler.json'daki kisisel/belirsiz eserlerin satırları atlanır.
 Embedding float16 kaydedilir (dosya ~yarı boyut; ask_kovan.py float16 mmap'i destekler).
 
 Kullanım: py build_fact_cards.py [--limit N]   (limit: sadece ilk N kart — hızlı test)
 """
-import argparse, json, sys, time
+import argparse, json, sys, time, unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -29,6 +33,47 @@ LOGS = ROOT / "outputs" / "logs"
 OUT = ROOT / "index" / "fact_cards"
 MODEL = kp.resolve_model_dir(kp.MODEL_EMB_REPO, default=None)
 EMB_DTYPE = np.float16          # cards.npy dtype'i (float32 → float16: ~340 MB → ~170 MB)
+KAYNAK_DISI_KULLANIMLAR = ("kisisel", "belirsiz")
+
+
+def _fold(s):
+    """Türkçe-duyarlı fold (space_pack/graf_norm ile aynı): Uçak == ucak."""
+    tbl = {"ı": "i", "\u0307": None}
+    for cp in range(0x00C0, 0x0250):
+        ch = chr(cp)
+        base = "".join(c for c in unicodedata.normalize("NFD", ch) if not unicodedata.combining(c))
+        if base != ch and base.isascii() and base.isalpha():
+            tbl[ch] = base
+    return (s or "").casefold().translate(str.maketrans(tbl))
+
+
+def kimlik_haric_sluglar(space_root):
+    """<space>/kimlikler.json → kisisel/belirsiz eser slug kümesi (H18); dosya yoksa boş küme."""
+    if space_root is None:
+        return set()
+    p = Path(space_root) / "kimlikler.json"
+    if not p.is_file():
+        return set()
+    try:
+        veri = json.loads(p.read_text(encoding="utf-8"))
+    except Exception as e:
+        print(f"UYARI: kimlikler.json okunamadi ({type(e).__name__}: {e}) -> kimlik filtresi yok", flush=True)
+        return set()
+    eserler = veri.get("eserler") if isinstance(veri, dict) else None
+    ciftler = []
+    if isinstance(eserler, dict):
+        ciftler = [(str(k), v) for k, v in eserler.items()]
+    elif isinstance(eserler, list):
+        ciftler = [(str(v.get("slug") or ""), v) for v in eserler if isinstance(v, dict)]
+    haric = set()
+    for slug, rec in ciftler:
+        if not isinstance(rec, dict):
+            continue
+        if _fold(str(rec.get("kullanim") or "").strip()) in KAYNAK_DISI_KULLANIMLAR:
+            ad = str(rec.get("slug") or slug).strip()
+            if ad:
+                haric.add(ad)
+    return haric
 
 
 def load_jsonl(p):
@@ -42,8 +87,34 @@ def load_jsonl(p):
     return rows, bad
 
 
-def build_cards(max_edges=5, edge_chars=110, desc_chars=260, logs_dir=None):
+def _kaynak_ekle(liste, gorulen, kaynak, haric=None):
+    """kaynaklar listesine {"book","page"} ekler (tekrar yok; haric kitap atlanır)."""
+    if not isinstance(kaynak, dict):
+        return
+    k = {"book": kaynak.get("book"), "page": kaynak.get("page")}
+    if not k["book"]:
+        return
+    if haric and k["book"] in haric:
+        return
+    imza = (k["book"], k["page"])
+    if imza in gorulen:
+        return
+    gorulen.add(imza)
+    liste.append(k)
+
+
+def _kaynaklari_al(rec, haric=None):
+    """Kayıt kaynakları: H7 `kaynaklar` listesi varsa ondan, yoksa eski {file, page} alanından."""
+    if isinstance(rec.get("kaynaklar"), list) and rec["kaynaklar"]:
+        return [k for k in rec["kaynaklar"] if isinstance(k, dict)]
+    return [{"book": rec.get("file"), "page": rec.get("page")}]
+
+
+def build_cards(max_edges=5, edge_chars=110, desc_chars=260, logs_dir=None, haric_sluglar=None):
     logs = Path(logs_dir) if logs_dir is not None else LOGS
+    if haric_sluglar is None:
+        haric_sluglar = kimlik_haric_sluglar(logs.parent.parent)   # <space>/outputs/logs → <space>
+    haric = set(haric_sluglar or ())
     ents, ebad = load_jsonl(logs / "graph_entities_clean.jsonl")
     edges, rbad = load_jsonl(logs / "graph_edges_clean.jsonl")
     print(f"okunan: varlik {len(ents)} (bozuk {ebad}) | iliski {len(edges)} (bozuk {rbad})", flush=True)
@@ -51,31 +122,59 @@ def build_cards(max_edges=5, edge_chars=110, desc_chars=260, logs_dir=None):
     names = defaultdict(Counter)     # key -> isim varyantlari
     types = defaultdict(Counter)
     descs = defaultdict(list)
-    books = defaultdict(Counter)
+    books = defaultdict(Counter)     # key -> {kitap: varlık kayıt sayısı}
+    kaynaklar = defaultdict(list)    # key -> [{"book","page"}]
+    kaynak_gorulen = defaultdict(set)
+    es_anlamli = defaultdict(list)
+    haric_ent = 0
     for e in ents:
         nm = (e.get("name") or "").strip()
         if not nm:
             continue
-        k = nm.lower()
+        if e.get("file") in haric:
+            haric_ent += 1
+            continue
+        k = _fold(nm)
         names[k][nm] += 1
         types[k][e.get("type", "?")] += 1
-        d = (e.get("desc") or "").strip()
-        if d and d not in descs[k]:
-            descs[k].append(d)
-        if e.get("file"):
-            books[k][e["file"]] += 1
+        for d in [e.get("desc")] + list(e.get("ek_aciklamalar") or []):
+            d = (d or "").strip() if isinstance(d, str) else ""
+            if d and all(_fold(x) != _fold(d) for x in descs[k]):
+                descs[k].append(d)
+        for kk in _kaynaklari_al(e):
+            _kaynak_ekle(kaynaklar[k], kaynak_gorulen[k], kk, haric)
+            bk = kk.get("book")
+            if bk and bk not in haric:
+                books[k][bk] += 1
+        for alias in (e.get("es_anlamli") or []):
+            if isinstance(alias, str) and alias.strip() and alias.strip() not in es_anlamli[k]:
+                es_anlamli[k].append(alias.strip())
 
     adj = defaultdict(list)          # key -> [(other, tip, kanit, dosya)]
+    edge_books = defaultdict(Counter)
+    haric_edge = 0
     for r in edges:
         fr = (r.get("from") or "").strip()
         to = (r.get("to") or "").strip()
         if not fr or not to:
             continue
-        fk, tk = fr.lower(), to.lower()
+        if r.get("file") in haric:
+            haric_edge += 1
+            continue
+        fk, tk = _fold(fr), _fold(to)
         tip = r.get("type", "?")
         ev = (r.get("evidence") or "").strip()
         adj[fk].append((to, tip, ev, r.get("file", "")))
         adj[tk].append((fr, tip, ev, r.get("file", "")))
+        for kk in _kaynaklari_al(r):
+            for key in {fk, tk}:
+                _kaynak_ekle(kaynaklar[key], kaynak_gorulen[key], kk, haric)
+                bk = kk.get("book")
+                if bk and bk not in haric:
+                    edge_books[key][bk] += 1
+    if haric:
+        print(f"kimlik: {len(haric)} eser paylasim disi (kisisel/belirsiz) -> kartlara alinmadi "
+              f"(varlik {haric_ent}, iliski {haric_edge})", flush=True)
 
     cards = []
     for k, nmc in names.items():
@@ -96,16 +195,28 @@ def build_cards(max_edges=5, edge_chars=110, desc_chars=260, logs_dir=None):
             rel.append(f"{other} —[{tip}]→ {evk}" if evk else f"{other} —[{tip}]")
             if len(rel) >= max_edges:
                 break
-        bk = ", ".join(b for b, _ in books[k].most_common(3))
+        # kaynak kitaplar: TÜM kitaplar (varlık + komşu ilişkiler; sıklık sırası, sonra ilk görülme)
+        kitap_sayaci = Counter(books[k])
+        kitap_sayaci.update(edge_books[k])
+        for kk in kaynaklar[k]:
+            bk2 = kk.get("book")
+            if bk2 and bk2 not in kitap_sayaci:
+                kitap_sayaci[bk2] = 0
+        kaynak_kitaplar = [b for b, _ in kitap_sayaci.most_common()]
+        bk = ", ".join(kaynak_kitaplar[:3])
         parts = [f"{name} ({typ})."]
         if dtext:
             parts.append(dtext + ("" if dtext.endswith((".", "!", "?")) else "."))
         if rel:
             parts.append("İlişkiler: " + "; ".join(rel) + ".")
         if bk:
-            parts.append(f"Kaynak: {bk}.")
+            parts.append(f"Kaynak: {bk}" + (f" (+{len(kaynak_kitaplar) - 3} kitap)" if len(kaynak_kitaplar) > 3 else "") + ".")
         text = " ".join(parts)
-        cards.append({"name": name, "type": typ, "text": text, "books": bk, "deg": deg})
+        cards.append({
+            "name": name, "type": typ, "text": text, "books": bk, "deg": deg,
+            "kaynaklar": kaynaklar[k], "kaynak_kitaplar": kaynak_kitaplar,
+            "kaynak_sayisi": len(kaynaklar[k]), "es_anlamli": es_anlamli[k],
+        })
 
     # önem sırası: derece + açıklama uzunluğu (önemli olanlar başta; kesme yok)
     cards.sort(key=lambda c: (-(c["deg"] * 2 + min(len(c["text"]), 400) / 50), c["name"].lower()))

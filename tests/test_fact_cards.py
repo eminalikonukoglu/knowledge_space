@@ -95,12 +95,19 @@ class TestBuildCards(unittest.TestCase):
 
     def test_card_schema_preserved(self):
         for c in self.cards:
-            self.assertEqual(list(c.keys()), ["name", "type", "text", "books", "deg"])
+            self.assertEqual(list(c.keys()), ["name", "type", "text", "books", "deg", "kaynaklar",
+                                              "kaynak_kitaplar", "kaynak_sayisi", "es_anlamli"])
             self.assertIsInstance(c["name"], str)
             self.assertIsInstance(c["type"], str)
             self.assertIsInstance(c["text"], str)
             self.assertIsInstance(c["books"], str)
             self.assertIsInstance(c["deg"], int)
+            self.assertIsInstance(c["kaynaklar"], list)
+            self.assertIsInstance(c["kaynak_kitaplar"], list)
+            self.assertIsInstance(c["kaynak_sayisi"], int)
+            self.assertEqual(c["kaynak_sayisi"], len(c["kaynaklar"]))
+            self.assertIsInstance(c["es_anlamli"], list)
+            self.assertTrue(all(isinstance(x["book"], str) and "page" in x for x in c["kaynaklar"]))
             self.assertTrue(c["name"].strip())
             self.assertTrue(c["text"].startswith(c["name"] + " (" + c["type"] + ")."))
 
@@ -160,6 +167,114 @@ class TestBuildCards(unittest.TestCase):
         self.assertEqual(c["books"], "b1, b2, b3")          # en fazla 3 kitap
         self.assertNotIn("d3", c["text"])                   # en fazla 2 aciklama
         self.assertIn("d1 | d2", c["text"])
+
+
+class TestH7KartKaynaklari(unittest.TestCase):
+    """H7: kartlar kaynaklar/kaynak_kitaplar/kaynak_sayisi/es_anlamli alanlarını taşır; Uçak kartı bütün kitapları gösterir."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="kovan_cards_h7_"))
+        self.space = self.tmp / "space"
+        self.logs = self.space / "outputs" / "logs"
+        self.logs.mkdir(parents=True)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_ucak_karti_butun_kaynak_kitaplarini_gosterir(self):
+        kitaplar = ["kitap-a", "kitap-b", "kitap-c", "kitap-d", "kitap-e"]
+        write_jsonl(self.logs / "graph_entities_clean.jsonl", [
+            {"h": "h1", "file": "kitap-a", "name": "Uçak", "type": "UCUS_ARACI", "desc": "hava aracı",
+             "kaynaklar": [{"book": b, "page": None} for b in kitaplar], "kaynak_sayisi": 5,
+             "kitaplar": kitaplar, "es_anlamli": ["Aircraft"]},
+            {"h": "h2", "file": "kitap-a", "name": "Kanat", "type": "UCUS_ARACI", "desc": "kanat",
+             "kaynaklar": [{"book": "kitap-a", "page": None}], "kaynak_sayisi": 1, "kitaplar": ["kitap-a"]},
+        ])
+        write_jsonl(self.logs / "graph_edges_clean.jsonl", [
+            {"h": "e1", "file": "kitap-f", "from": "Kanat", "to": "Uçak", "type": "ETKILER",
+             "evidence": "kanat uçağı etkiler", "kaynaklar": [{"book": "kitap-f", "page": 7}],
+             "kaynak_sayisi": 1, "kitaplar": ["kitap-f"], "kanitlar": ["kanat uçağı etkiler"], "kanit_sayisi": 1},
+        ])
+        cards = quiet_build(logs_dir=self.logs)
+        by_key = {c["name"].lower(): c for c in cards}
+        u = by_key["uçak"]
+        # 5 varlık kaynağı + komşu ilişkiden gelen kitap-f → 6 kaynak, 6 kitap
+        self.assertEqual(u["kaynak_kitaplar"], kitaplar + ["kitap-f"])
+        self.assertEqual(u["kaynak_sayisi"], 6)
+        self.assertEqual([k["book"] for k in u["kaynaklar"]], kitaplar + ["kitap-f"])
+        self.assertIn({"book": "kitap-f", "page": 7}, u["kaynaklar"])
+        self.assertEqual(u["es_anlamli"], ["Aircraft"])
+        self.assertEqual(u["books"], "kitap-a, kitap-b, kitap-c")     # eski alan: ilk 3
+        self.assertIn("Kaynak: kitap-a, kitap-b, kitap-c (+3 kitap).", u["text"])
+        # Kanat kartı da komşu ilişkinin kitabını kaynak listesinde taşır
+        ka = by_key["kanat"]
+        self.assertEqual(ka["kaynak_kitaplar"], ["kitap-a", "kitap-f"])
+        self.assertEqual(ka["kaynak_sayisi"], 2)
+
+    def test_az_kaynakta_eski_metin_bicimi_korunur(self):
+        write_jsonl(self.logs / "graph_entities_clean.jsonl", [
+            {"h": "h1", "file": "kitap-a", "name": "Phugoid", "type": "DINAMIK_MOD", "desc": "mod",
+             "kaynaklar": [{"book": "kitap-a", "page": None}], "kaynak_sayisi": 1, "kitaplar": ["kitap-a"]},
+        ])
+        write_jsonl(self.logs / "graph_edges_clean.jsonl", [])
+        c = quiet_build(logs_dir=self.logs)[0]
+        self.assertEqual(c["text"], "Phugoid (DINAMIK_MOD). mod. Kaynak: kitap-a.")
+        self.assertEqual(c["kaynak_kitaplar"], ["kitap-a"])
+        self.assertEqual(c["kaynak_sayisi"], 1)
+        self.assertEqual(c["es_anlamli"], [])
+
+    def test_kimlik_haric_kartlara_girmez(self):
+        write_jsonl(self.logs / "graph_entities_clean.jsonl", [
+            {"h": "h1", "file": "acik", "name": "Uçak", "type": "UCUS_ARACI", "desc": "açık"},
+            {"h": "h2", "file": "gizli", "name": "GizliKavram", "type": "OLGU_KOSUL", "desc": "kişisel"},
+            {"h": "h3", "file": "belirsiz", "name": "BelirsizKavram", "type": "OLGU_KOSUL", "desc": "?"},
+        ])
+        write_jsonl(self.logs / "graph_edges_clean.jsonl", [
+            {"h": "e1", "file": "gizli", "from": "GizliKavram", "to": "Uçak", "type": "ETKILER", "evidence": "x"},
+        ])
+        (self.space / "kimlikler.json").write_text(json.dumps({"eserler": {
+            "acik": {"kullanim": "acik"},
+            "gizli": {"kullanim": "kisisel"},
+            "belirsiz": {"kullanim": "belirsiz"},
+        }}, ensure_ascii=False), encoding="utf-8")
+        cards = quiet_build(logs_dir=self.logs)
+        self.assertEqual([c["name"] for c in cards], ["Uçak"])
+        self.assertEqual(cards[0]["deg"], 0)                       # gizli kenar kartlara girmedi
+        self.assertEqual(cards[0]["kaynak_kitaplar"], ["acik"])
+        # açıkça geçersiz kılınabilir (haric_sluglar=set())
+        cards2 = quiet_build(logs_dir=self.logs, haric_sluglar=set())
+        self.assertEqual(len(cards2), 3)
+
+    def test_graf_norm_ve_kart_uctan_uca_ucak(self):
+        import graf_norm as GN
+        (self.space / "ontology.yaml").write_text(
+            "entities:\n  - name: UCUS_ARACI\n  - name: DINAMIK_MOD\nrelations:\n"
+            "  - name: MODELLENER\n    from: UCUS_ARACI\n    to: DINAMIK_MOD\n", encoding="utf-8")
+        raw_ents = [
+            {"h": "a1", "file": "book-a", "name": "Uçak", "type": "UCUS_ARACI", "desc": "hava aracı"},
+            {"h": "b1", "file": "book-b", "name": "uçak", "type": "UCUS_ARACI", "desc": "uçan araç"},
+            {"h": "c1", "file": "book-c", "name": "Aircraft", "type": "UCUS_ARACI", "desc": "air vehicle"},
+            {"h": "d1", "file": "book-d", "name": "Uçak", "type": "UCUS_ARACI", "desc": "uçak"},
+            {"h": "e1", "file": "book-e", "name": "Kanat", "type": "UCUS_ARACI", "desc": "kanat"},
+        ]
+        raw_edges = [
+            {"h": "e2", "file": "book-e", "from": "Aircraft", "to": "Kanat", "type": "MODELLENER",
+             "evidence": "aircraft wing model"},
+        ]
+        write_jsonl(self.logs / "graph_entities.jsonl", raw_ents)
+        write_jsonl(self.logs / "graph_edges.jsonl", raw_edges)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            GN.normalize(self.logs, self.space)
+        cards = quiet_build(logs_dir=self.logs)
+        by_key = {c["name"].lower(): c for c in cards}
+        self.assertNotIn("aircraft", by_key)                       # eş anlamlı ayrı kart değil
+        u = by_key["uçak"]
+        self.assertEqual(u["es_anlamli"], ["Aircraft"])
+        self.assertEqual(u["kaynak_kitaplar"], ["book-a", "book-b", "book-c", "book-d", "book-e"])
+        self.assertEqual(u["kaynak_sayisi"], 5)
+        self.assertEqual(u["deg"], 1)                              # Aircraft→Kanat kenarı Uçak→Kanat oldu
+        self.assertIn("(+2 kitap)", u["text"])
 
 
 class TestSaveVectors(unittest.TestCase):

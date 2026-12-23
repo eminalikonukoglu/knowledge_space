@@ -85,6 +85,43 @@ def fold(s):
     return (s or "").casefold().translate(FOLD_TABLE)
 
 
+# H18 — paylaşılan pakete girmeyecek kullanım koşulları (kimlikler.json).
+PAYLASIM_DISI_KULLANIMLAR = ("kisisel", "belirsiz")
+
+
+def kimlik_haric_sluglar(space):
+    """<space>/kimlikler.json → paylaşılan pakete alınmayacak eser slug kümesi (H18).
+
+    Sözleşme: {"eserler": {"<slug>": {"kullanim": "mevcut"|"acik"|"kisisel"|"belirsiz", ...}}}.
+    `kullanim` 'kisisel' veya 'belirsiz' olan eserler paket çıktılarına (manifest, space_map,
+    SPACE_GUIDE, README, toc.jsonl, entity_index.tsv) girmez; yerel index/ (vector, lexical,
+    fact_cards) dosyalarına dokunulmaz. Dosya yoksa eski davranış: boş küme (kısıt yok).
+    """
+    p = Path(space) / "kimlikler.json"
+    if not p.is_file():
+        return set()
+    try:
+        veri = json.loads(p.read_text(encoding="utf-8"))
+    except Exception as e:
+        print(f"uyarı: kimlikler.json okunamadı ({type(e).__name__}: {e}) → paylaşım filtresi yok", flush=True)
+        return set()
+    eserler = veri.get("eserler") if isinstance(veri, dict) else None
+    ciftler = []
+    if isinstance(eserler, dict):
+        ciftler = [(str(k), v) for k, v in eserler.items()]
+    elif isinstance(eserler, list):
+        ciftler = [(str(v.get("slug") or ""), v) for v in eserler if isinstance(v, dict)]
+    haric = set()
+    for slug, rec in ciftler:
+        if not isinstance(rec, dict):
+            continue
+        if fold(str(rec.get("kullanim") or "").strip()) in PAYLASIM_DISI_KULLANIMLAR:
+            ad = str(rec.get("slug") or slug).strip()
+            if ad:
+                haric.add(ad)
+    return haric
+
+
 def clean_cell(s):
     """TSV/tek satır hücresi: sekme ve satır sonlarını boşluğa çevirir, boşlukları toparlar."""
     return re.sub(r"\s+", " ", (s or "").replace("\t", " ")).strip()
@@ -226,17 +263,19 @@ def raw_has_any(raw, slug):
         return False
 
 
-def symbols_index_stats(space, top_n=TOP_FILES):
+def symbols_index_stats(space, top_n=TOP_FILES, haric=None):
     """index/symbols.tsv → (veri satırı, en çok sembollü dosyalar, var mı, bayt).
 
     Başlık satırı (`book\\tpath\\tname\\t…`) sayılmaz; en çok sembollü dosyalar
-    (book, path) başına satır sayısına göre ilk `top_n` tanedir.
+    (book, path) başına satır sayısına göre ilk `top_n` tanedir. `haric` (H18):
+    paylaşım dışı eserlerin satırları sayılmaz.
     """
     p = space / "index" / "symbols.tsv"
     if not p.is_file():
         return 0, [], False, 0
     n, first = 0, True
     per_file = Counter()
+    haric = haric or set()
     with open(p, encoding="utf-8", errors="replace") as f:
         for line in f:
             if not line.strip():
@@ -246,8 +285,10 @@ def symbols_index_stats(space, top_n=TOP_FILES):
                 first = False
                 if parts[:1] == ["book"] and (len(parts) < 2 or parts[1] == "path"):
                     continue
-            n += 1
             book = parts[0] if len(parts) > 0 else ""
+            if haric and book in haric:
+                continue
+            n += 1
             path = parts[1] if len(parts) > 1 else ""
             per_file[(book, path)] += 1
     top = [{"book": b, "path": pa, "symbols": c}
@@ -255,32 +296,36 @@ def symbols_index_stats(space, top_n=TOP_FILES):
     return n, top, True, file_size(p)
 
 
-def scan_slides_index(space):
-    """index/slides.jsonl → (satır sayısı, {book: satır sayısı}, var mı, bayt)."""
+def scan_slides_index(space, haric=None):
+    """index/slides.jsonl → (satır sayısı, {book: satır sayısı}, var mı, bayt); `haric` eserler sayılmaz."""
     p = space / "index" / "slides.jsonl"
     if not p.is_file():
         return 0, Counter(), False, 0
+    haric = haric or set()
     total, by_book = 0, Counter()
     with open(p, encoding="utf-8", errors="replace") as f:
         for line in f:
             if not line.strip():
                 continue
-            total += 1
             try:
                 r = json.loads(line)
             except Exception:
+                r = None
+            if haric and isinstance(r, dict) and (r.get("book") or "").strip() in haric:
                 continue
+            total += 1
             if isinstance(r, dict) and r.get("book"):
                 by_book[(r.get("book") or "").strip()] += 1
     return total, by_book, True, file_size(p)
 
 
-def repos_index_stats(space):
+def repos_index_stats(space, haric=None):
     """index/repos/*.json → (dosya sayısı, toplam bayt, adlar); repo_map.md bayt ayrı."""
     d = space / "index" / "repos"
     if not d.is_dir():
         return 0, 0, []
-    files = sorted(d.glob("*.json"))
+    haric = haric or set()
+    files = sorted(p for p in d.glob("*.json") if p.stem not in haric)
     return len(files), sum(file_size(p) for p in files), [p.stem for p in files]
 
 
@@ -395,6 +440,44 @@ def count_lines(path):
     return n
 
 
+def _jsonl_satir_haric(path, haric, alan="file"):
+    """JSONL satırlarını sayar; `alan` değeri `haric` kümesindeki bir eser olan satırlar sayılmaz.
+
+    `alan="books"` ise değer virgülle/listeyle verilen kitap adlarıdır: kart yalnız paylaşım dışı
+    kitaplara dayanıyorsa (tüm kitapları haric) sayılmaz. Bozuk/JSON olmayan satır sayılır
+    (count_lines ile aynı davranış). `haric` boşsa count_lines(path) ile birebir aynıdır.
+    """
+    if not haric:
+        return count_lines(path)
+    if not path.exists():
+        return 0
+    n = 0
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            try:
+                r = json.loads(line)
+            except Exception:
+                r = None
+            if isinstance(r, dict):
+                v = r.get(alan)
+                if alan == "books":
+                    if isinstance(v, str):
+                        kitaplar = [x.strip() for x in v.split(",") if x.strip()]
+                    elif isinstance(v, list):
+                        kitaplar = [str(x).strip() for x in v if str(x).strip()]
+                    else:
+                        kitaplar = []
+                    if kitaplar and all(k in haric for k in kitaplar):
+                        continue
+                elif isinstance(v, str):
+                    if v.strip() in haric:
+                        continue
+            n += 1
+    return n
+
+
 def dir_size(path):
     if not path.exists():
         return 0
@@ -419,7 +502,8 @@ def meta_files(space):
 # --------------------------------------------------------------------------- #
 # Meta taraması: kitap başına chunk / sayfa / örnek sayfa
 # --------------------------------------------------------------------------- #
-def scan_meta(space):
+def scan_meta(space, haric=None):
+    haric = haric or set()
     books, total, zero_page = {}, 0, 0
     for mf in meta_files(space):
         with open(mf, encoding="utf-8", errors="replace") as f:
@@ -431,8 +515,10 @@ def scan_meta(space):
                     r = json.loads(line)
                 except Exception:
                     continue
-                total += 1
                 slug = (r.get("book") or "").strip()
+                if slug in haric:
+                    continue
+                total += 1
                 if not slug:
                     continue
                 b = books.setdefault(slug, {"chunks": 0, "pages": 0, "p0s": []})
@@ -456,7 +542,8 @@ def scan_meta(space):
 # --------------------------------------------------------------------------- #
 # Graf taraması: ada göre birleştirilmiş varlıklar + kenarlardan derece
 # --------------------------------------------------------------------------- #
-def scan_graph(space):
+def scan_graph(space, haric=None):
+    haric = haric or set()
     logs = space / "outputs" / "logs"
     ents_path = logs / "graph_entities_clean.jsonl"
     edges_path = logs / "graph_edges_clean.jsonl"
@@ -472,11 +559,15 @@ def scan_graph(space):
                     r = json.loads(line)
                 except Exception:
                     continue
+                if not isinstance(r, dict):
+                    continue
+                file_ = (r.get("file") or "").strip()
+                if file_ in haric:
+                    continue
                 a = fold((r.get("from") or "").strip())
                 b = fold((r.get("to") or "").strip())
                 if not a or not b:
                     continue
-                file_ = (r.get("file") or "").strip()
                 deg[a] += 1
                 if file_:
                     edge_books[a][file_] += 1
@@ -496,11 +587,15 @@ def scan_graph(space):
                     r = json.loads(line)
                 except Exception:
                     continue
+                if not isinstance(r, dict):
+                    continue
                 nm = (r.get("name") or "").strip()
                 if not nm:
                     continue
                 k = fold(nm)
                 file_ = (r.get("file") or "").strip()
+                if file_ in haric:
+                    continue
                 if file_:
                     book_ent[file_] += 1
                 d = ents.get(k)
@@ -890,37 +985,48 @@ def main(argv=None):
 
     slug, title = read_config(space)
     generated_at = datetime.now().isoformat(timespec="seconds")
+    # H18: kimlikler.json'daki kisisel/belirsiz eserler paylaşılan paket çıktılarına alınmaz.
+    haric = kimlik_haric_sluglar(space)
 
     # --- 1) meta / kitaplar -------------------------------------------------
-    meta_books, meta_total, zero_page_chunks = scan_meta(space)
+    meta_books, meta_total, zero_page_chunks = scan_meta(space, haric)
     clean_slugs = sorted(d.name for d in (space / "cleaned").iterdir()
-                         if d.is_dir() and (d / f"{d.name}.md").exists()) if (space / "cleaned").exists() else []
+                         if d.is_dir() and (d / f"{d.name}.md").exists() and d.name not in haric) \
+        if (space / "cleaned").exists() else []
     raw = scan_raw(space)
+    if haric:
+        raw = dict(raw)
+        for k in ("pdf_stems", "file_stems", "repo_dirs"):
+            raw[k] = {x for x in raw[k] if x not in haric}
+        norm_haric = {_slug_norm(h) for h in haric}
+        for k in ("pdf_norm", "file_norm", "repo_norm"):
+            raw[k] = raw[k] - norm_haric
+        raw["n_pdf"] = len(raw["pdf_stems"])
     raw_slugs = sorted(raw["pdf_stems"])
     print(f"meta: {fmt_n(meta_total)} chunk / {len(meta_books)} kitap (p0=0 chunk: {fmt_n(zero_page_chunks)})", flush=True)
 
     # --- 2) graf -------------------------------------------------------------
-    ent_rows, book_ent = scan_graph(space)
+    ent_rows, book_ent = scan_graph(space, haric)
     logs = space / "outputs" / "logs"
     edges_path = logs / "graph_edges_clean.jsonl"
     ents_path = logs / "graph_entities_clean.jsonl"
     cards_path = index_dir / "fact_cards" / "cards.jsonl"
-    n_entities = count_lines(ents_path)
-    n_relations = count_lines(edges_path)
-    n_cards = count_lines(cards_path)
+    n_entities = _jsonl_satir_haric(ents_path, haric, "file")
+    n_relations = _jsonl_satir_haric(edges_path, haric, "file")
+    n_cards = _jsonl_satir_haric(cards_path, haric, "books")
     print(f"graf: {fmt_n(n_entities)} varlık kaydı → {fmt_n(len(ent_rows))} tekil ad · {fmt_n(n_relations)} ilişki · {fmt_n(n_cards)} kart",
           flush=True)
 
     # --- 3) kitaplar (meta ∪ cleaned ∪ graf) + tür meta / yeni katman durumu --
     # Ham PDF tek başına kitap sayılmaz: cleaned/meta/grafı olan eserler kitaplıktır;
     # henüz dönüştürülmemiş ham PDF'ler notlarda "convert bekliyor" diye raporlanır.
-    all_slugs = sorted(set(meta_books) | set(clean_slugs) | set(book_ent))
-    slides_total_idx, slides_by_book, slides_exists, slides_size = scan_slides_index(space)
+    all_slugs = sorted((set(meta_books) | set(clean_slugs) | set(book_ent)) - haric)
+    slides_total_idx, slides_by_book, slides_exists, slides_size = scan_slides_index(space, haric)
     tables_path = index_dir / "tables" / "tables.jsonl"
     tables_exists, tables_size = tables_path.is_file(), file_size(tables_path)
-    n_tables = count_lines(tables_path) if tables_exists else 0
-    n_symbols_idx, top_symbol_files, symbols_exists, symbols_size = symbols_index_stats(space)
-    repos_n_idx, repos_dir_size, repo_names = repos_index_stats(space)
+    n_tables = _jsonl_satir_haric(tables_path, haric, "book") if tables_exists else 0
+    n_symbols_idx, top_symbol_files, symbols_exists, symbols_size = symbols_index_stats(space, haric=haric)
+    repos_n_idx, repos_dir_size, repo_names = repos_index_stats(space, haric)
     repo_map_path = index_dir / "repo_map.md"
     repo_map_size = file_size(repo_map_path)
     repos_exists = repo_map_path.is_file() or (index_dir / "repos").is_dir()
@@ -965,7 +1071,7 @@ def main(argv=None):
 
     # --- 5) sayımlar / boyutlar ---------------------------------------------
     mfs = meta_files(space)
-    n_chunks = sum(count_lines(m) for m in mfs) if mfs else 0
+    n_chunks = sum(_jsonl_satir_haric(m, haric, "book") for m in mfs) if mfs else 0
     kinds_counter = Counter(b["kind"] for b in books)
     kinds = dict(sorted(kinds_counter.items(), key=lambda kv: (-kv[1], kv[0])))
     sum_book_symbols = sum(kf["symbols"] for kf in book_kf.values())
@@ -1078,6 +1184,10 @@ def main(argv=None):
                      + "; ".join(meta_warnings) + ".")
     notes.append("lexical: index/lexical.sqlite (SQLite FTS5) — space_explore search hızlı yolu; "
                  "space_pack meta dosyalarının imzası değişince tazeler; db yoksa eski BM25 fallback.")
+    if haric:
+        notes.append(f"paylaşım dışı: {len(haric)} eser (kimlikler.json kullanım koşulu 'kisisel'/'belirsiz') "
+                     "paylaşılan pakete (manifest, space_map, SPACE_GUIDE, README, toc.jsonl, entity_index.tsv) "
+                     "alınmadı; yerel indeksler (index/vector, index/lexical.sqlite, index/fact_cards) değiştirilmedi.")
 
     layers = {
         # v1 anahtarları (düz yol metni) korunur
@@ -1204,14 +1314,17 @@ def main(argv=None):
             },
             "graph": {
                 "path": "outputs/logs/graph_entities_clean.jsonl + graph_edges_clean.jsonl",
-                "what": "varlık {h,file,name,type,desc} · ilişki {h,file,from,to,type,evidence}",
+                "what": "varlık {h,file,name,type,desc,kaynaklar,kaynak_sayisi,kitaplar,es_anlamli?} · "
+                        "ilişki {h,file,from,to,type,evidence,kaynaklar,kaynak_sayisi,kitaplar,kanitlar} "
+                        "(kaynaklar: [{book,page}]; H7 birleştirme)",
                 "entities": counts["entities"],
                 "relations": counts["relations"],
                 "command": "entity \"ad\"",
             },
             "cards": {
                 "path": "index/fact_cards/cards.jsonl + cards.npy",
-                "what": "fact-card {name,type,text,books,deg}; cards.npy satırı = cards.jsonl satırı; sayfa önerileri cards.pages.tsv (varsa)",
+                "what": "fact-card {name,type,text,books,deg,kaynaklar,kaynak_kitaplar,kaynak_sayisi,es_anlamli}; "
+                        "cards.npy satırı = cards.jsonl satırı; sayfa önerileri cards.pages.tsv (varsa)",
                 "cards": counts["cards"],
                 "command": "card \"ad\"",
             },
