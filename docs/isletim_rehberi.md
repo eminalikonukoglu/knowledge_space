@@ -24,9 +24,9 @@ junction g├Âr├╝l├╝r. Repoya `.gitignore` ile d─▒┼şlan─▒r.
 ## H─▒zl─▒ Komutlar
 
 ```bash
-# Paket kurulumunu yeniden ├╝ret (yeni makine):
-uv venv --python 3.11 && uv pip install -r requirements.txt
-# (torch ├Âzel: uv pip install --index-url https://download.pytorch.org/whl/cu126 torch==2.7.1+cu126)
+# Paket kurulumu (yeni makine; Python 3.11/3.12; torch cu126 kanali requirements.txt icindedir):
+uv venv --python 3.11 && uv pip install --index-strategy unsafe-best-match -r requirements.txt
+# (CPU-only: requirements.txt'teki cu126 kanalini cpu, torch pinini +cpu yapin; docs/olcum.md)
 
 # E┼şzamanl─▒l─▒k kalibrasyonu (API anahtar─▒ gerekir):
 scripts\calibrate_concurrency.py    ÔåÆ docs\hiz_kalibrasyon.md
@@ -53,21 +53,22 @@ scripts\sistem_durumu.py           ÔåÆ outputs\raporlar\sistem_durumu.md
 scripts\migrate_faz_b.py --apply
 ```
 
-## Faz Durumu (canl─▒ ÔÇö 2026-12-18 sabah)
+## Faz Durumu (guncel - 8. tur, 2026-12-23)
 
-- [x] Faz 0: iskelet, venv, ┼şablonlar, kalibrasyon scripti
-- [x] Petek #1: `spaces\aero-control` (u├ğu┼ş kontrol & dinami─şi) ÔÇö config+ontoloji+persona+eval haz─▒r
-- [x] torch 2.7.1+cu126 + bge-m3 + reranker: GPU sa─şl─▒k testleri OK
-- [x] Korpus: **44 do─şrulanm─▒┼ş PDF / 24.800+ sayfa** (SHA256 + derin ├Ârnekleme; 42 reddedilen: 17 DRM/EBX + 25 yanl─▒┼ş e┼şle┼şme/kapal─▒ PDF)
-- [x] 44 kitap Markdown'a d├Ân├╝┼şt├╝r├╝ld├╝ (`cleaned\`, sayfa i┼şaretli)
-- [x] **LLM kanal─▒: ivmeX harness ├╝zerinden GLM-5.3-Flash ÔÇö cost 0, 15 paralel / 0 hata** (`docs\api_kesif.md` + `kovan_llm.py`)
-- [x] Tam korpus vekt├Âr indeksi: **21.574 chunk ├ù 1024** (resume'lu) ÔåÆ `index\vector\`
-- [x] Bilgi grafi─şi: **29.037 varl─▒k / 22.178 ili┼şki** (14 kitap; ontology-constrained batch ├ğ─▒kar─▒m, `graf_norm` kanonikle┼ştirme)
-- [x] U├ğtan uca cevap hatt─▒: `ask_kovan.py` (aramaÔåÆrerankÔåÆal─▒nt─▒l─▒ cevap) + hal├╝sinasyon kap─▒s─▒ kan─▒t─▒ (`outputs\testler\cevap_raporu.md`)
-- [x] Faz 2 motor yar─▒┼ş─▒ (ilk ├Âl├ğ├╝m): KOVAN native vs LightRAG ÔÇö **iki motor 3/3**; karar: hibrit y├Ânlendirici (`docs\motor_yarisi_analiz.md`); LightRAG shim-├╝zerinden (5 kitap + hedefli pencereler)
-- [x] Faz-B junction migrasyonu Ô£ô: `runtime\spaces` ÔåÆ `D:\kovan\spaces`, `D:\kovan\shared\ingest` ÔåÆ repo `scripts\` (ingest_bak yede─şi sakl─▒)
-- [ ] 100/100 eser taramas─▒ kalan bo┼şluklar (archive.org --archive turu s├╝rd├╝r├╝lebilir)
-- [ ] Hibrit y├Ânlendirici ├╝retim entegrasyonu (rerank-e┼şikli fallback) + 6 soruluk tam eval ko┼şusu
+- [x] Faz 0: iskelet, venv, sablonlar, kalibrasyon scripti
+- [x] Petek #1: `spaces\aero-control` (ucus kontrol & dinamigi) - config+ontoloji+persona+eval hazir
+- [x] torch 2.7.1+cu126 + bge-m3 + reranker: GPU saglik testleri OK (`requirements.txt` cu126 kanalini ve tam pinleri icerir)
+- [x] Korpus: **90 eser** (87 dogrulanmis PDF / 25.965 PDF sayfasi + 3 md-kokenli eser; SHA256 + derin ornekleme; DRM/yanlis eslesmeler `rejected\` altinda ayri)
+- [x] 90 eser Markdown'a donusturuldu (`cleaned\`, sayfa isaretli; chunk v2 <=1200 kar)
+- [x] LLM kanali: ivmeX harness uzerinden (cost 0; 15 paralel / 0 hata; KovanLLM otomatik gateway kesfi) - `docs\api_kesif.md` + `kovan_llm.py`
+- [x] Tam korpus vektor indeksi: **56.050 chunk x 1024** (`index\vector\`); lexical FTS5 `index/lexical.sqlite` (56.050 chunk; arama ~0,30 sn)
+- [x] Bilgi grafigi: **120.330 varlik / 91.314 iliski** (90 eser; `graf_norm` kanoniklestirme) + **117.631 kart** (117.631 x 1024d float16)
+- [x] Uctan uca cevap hatti: `ask_kovan.py` / `hybrid_ask.py` (arama -> rerank -> alintili cevap); altin 30 soru eval 30/30 (29 native + 1 fallback; esik 0,33; `docs\faz1_kabul_30.md`)
+- [x] Hafif panel (`scripts\kovan_panel.py`): kuyruk + kaynaklar + ciktilar + her tur yukleme; H11 guvenligi (`docs\panel.md`)
+- [x] 8. tur: icerik butunlugu (ofis/PDF/DOCX/kod/arsiv/medya/COM) - **708 test** (`docs\duzeltme_dogrulama_8_2026-12-23.md`)
+- [x] H6 olcum duzeni: `eval\ayar_seti.yaml` (28+22) - `eval\sinav_seti.yaml` (50+25) - `scripts\sinav_eval.py` - `scripts\hakem_puanla.py` - CI (`docs\olcum.md`, `docs\sinav_seti.md`)
+- [ ] 100/100 eser hedefi -> 90 eser; Dalga 2: 55 yeni eser + 21 duzeltme/ayirma (plan: `..\knowledge_space_plan.md`)
+- [ ] Dalga 3: sinav seti olcumu (gercek LLM + hakem), README veri sayilari guncellemesi, >=20 cevabin uzman kontrolu (insan)
 
 ## Script Envanteri
 
