@@ -175,6 +175,13 @@ def cevabi_normalle(r) -> dict:
         sources = [f"{k['kaynak']} (rr={h[1]:.2f})" if isinstance(h, (list, tuple)) and len(h) == 2
                    and isinstance(h[1], (int, float)) else k["kaynak"]
                    for h, k in zip(r["hits"], km)]
+    ik = r.get("ikinci_tur")
+    ik_kisa = None
+    if isinstance(ik, dict):
+        ik_kisa = {k: ik.get(k) for k in ("ceviri", "terimler", "lexical_sayisi", "kart_sayisi",
+                                           "rerank_ok") if k in ik}
+    gecersiz = r.get("gecersiz_atif")
+    gecersiz = [str(x) for x in gecersiz] if isinstance(gecersiz, (list, tuple)) else []
     return {
         "text": str(r.get("text") or ""),
         "motor": str(r.get("motor") or ""),
@@ -182,7 +189,14 @@ def cevabi_normalle(r) -> dict:
         "best_rr": r.get("best_rr"),
         "ret_s": r.get("ret_s"), "gen_s": r.get("gen_s"), "wall_s": r.get("wall_s"),
         "sources": sources,
+        "sources_note": r.get("sources_note"),
         "kaynak_metinleri": km,
+        # Ajan 3 cevap hattı alanları (yoksa None/boş kalır; eski biçimle de çalışır)
+        "ret": (bool(r.get("ret")) if "ret" in r else None),
+        "tur": r.get("tur"), "yol": r.get("yol"), "fallback": r.get("fallback"),
+        "gecersiz_atif": gecersiz, "gecerli": r.get("gecerli"), "uyari": r.get("uyari"),
+        "motor_uyari": r.get("motor_uyari"), "kaynak_turu": r.get("kaynak_turu"),
+        "ikinci_tur": ik_kisa,
         "error": r.get("error") or r.get("hata"),
     }
 
@@ -197,26 +211,37 @@ def hata_mi(cevap: dict) -> bool:
     return False
 
 
+RET_PENCERE = 500  # hybrid_ask.ret_mi ile aynı: ret imzaları yalnız cevabın başında aranır
+
+
 def ret_mi(cevap: dict) -> bool:
-    """Dürüst ret mi? (RED motoru/etiketi, 'Kaynaklarda yok' kalıbı, hybrid_ask ret imzaları)."""
+    """Dürüst ret mi? Cevap hattının `ret` alanı varsa O otoritedir (hybrid_ask ret imzalarını
+    cevabın ilk 500 karakterine uygular). Alan yoksa (eski biçim / sahte test verisi): motor/etiket
+    (KOVAN-ret, RED) ve 'Kaynaklarda yok' kalıbı yalnız ilk RET_PENCERE karakterde aranır."""
     if hata_mi(cevap):
         return False
+    if cevap.get("ret") is not None:
+        return bool(cevap.get("ret"))
     motor = str(cevap.get("motor") or "")
     etiket = str(cevap.get("etiket") or "")
-    if re.search(r"\bRED\b", motor.upper()) or re.search(r"\bRED\b", etiket.upper()):
+    mu, eu = motor.upper(), etiket.upper()
+    if (re.search(r"KOVAN-RET", mu) or re.search(r"\bRED\b", mu)
+            or re.search(r"KOVAN-RET", eu) or re.search(r"\bRED\b", eu)):
         return True
     t = str(cevap.get("text") or "")
     if not t.strip():
         return False
-    if _RET_RX[0].search(t):
+    bas = t[:RET_PENCERE]
+    if _RET_RX[0].search(bas):
         return True
     try:
         import hybrid_ask as ha
-        if hasattr(ha, "lr_red_mi") and ha.lr_red_mi(t):
+        fn = getattr(ha, "ret_mi", None) or getattr(ha, "lr_red_mi", None)
+        if callable(fn) and fn(t):
             return True
     except Exception:
         pass
-    return any(rx.search(t) for rx in _RET_RX[1:])
+    return any(rx.search(bas) for rx in _RET_RX[1:])
 
 
 # --------------------------------------------------------------------------- #
@@ -258,7 +283,9 @@ def satir_puanla(q: dict, cevap: dict, hakem_fn=None) -> dict:
     puan = {"dogru_kaynak": None, "dogru_ret": None, "ilk_sirada": None, "sayfa_eslesti": None,
             "sadakat_puan": None, "sadakat_01": None, "desteklenen": None,
             "desteklenmeyen_iddialar": [], "gerekce": "", "hakem_hata": None,
-            "hakem_model": None, "sadakat_atlandi": None}
+            "hakem_model": None, "sadakat_atlandi": None,
+            "gecersiz_atif": list(cevap.get("gecersiz_atif") or []),
+            "gecerli": cevap.get("gecerli"), "tur": cevap.get("tur"), "yol": cevap.get("yol")}
     if q["tip"] == "cevaplanabilir":
         if hata:
             puan["dogru_kaynak"] = False
@@ -326,6 +353,11 @@ def sinav_kos(qs, ask_fn, hakem_fn=None, limit=None, ilerleme=None) -> list:
     return rows
 
 
+def _sayi_ort(xs):
+    xs = [x for x in xs if isinstance(x, (int, float))]
+    return round(sum(xs) / len(xs), 2) if xs else None
+
+
 def ozet_hesapla(rows) -> dict:
     cev = [r for r in rows if r["tip"] == "cevaplanabilir"]
     ood = [r for r in rows if r["tip"] == "cevapsiz"]
@@ -339,6 +371,17 @@ def ozet_hesapla(rows) -> dict:
                   and r["puan"]["sadakat_01"] < SADAKAT_ESIK]
     hakem_hata = [r["id"] for r in rows if r["puan"].get("hakem_hata")]
     atlanan = [r["id"] for r in rows if r["puan"].get("sadakat_atlandi")]
+    gecersiz = [r["id"] for r in rows if r["puan"].get("gecersiz_atif")]
+    motor = {}
+    motor_cev, motor_ood = {}, {}
+    tur = {}
+    for r in rows:
+        m = r["cevap"].get("motor") or "(bos)"
+        motor[m] = motor.get(m, 0) + 1
+        hedef = motor_cev if r["tip"] == "cevaplanabilir" else motor_ood
+        hedef[m] = hedef.get(m, 0) + 1
+        t = str(r["cevap"].get("tur"))
+        tur[t] = tur.get(t, 0) + 1
     return {
         "toplam": len(rows), "cevaplanabilir": len(cev), "cevapsiz": len(ood),
         "dogru_kaynak": dogru_kaynak,
@@ -347,6 +390,9 @@ def ozet_hesapla(rows) -> dict:
         "dogru_ret_orani": round(dogru_ret / len(ood), 4) if ood else None,
         "uydurma_sayisi": len(uydurma), "uydurma_idler": uydurma,
         "hata_sayisi": len(hata_id), "hata_idler": hata_id,
+        "ret_sayisi": sum(1 for r in rows if r["ret"]),
+        "ret_cevaplanabilir_idler": [r["id"] for r in cev if r["ret"]],
+        "ret_cevapsiz": sum(1 for r in ood if r["ret"]),
         "sadakat_degerlendirilen": len(sad),
         "sadakat_ortalama_01": round(sum(sad) / len(sad), 4) if sad else None,
         "sadakat_ortalama_5": round(sum(sad5) / len(sad5), 3) if sad5 else None,
@@ -354,6 +400,17 @@ def ozet_hesapla(rows) -> dict:
         "sadakatsiz_sayisi": len(sadakatsiz), "sadakatsiz_idler": sadakatsiz,
         "hakem_hata_sayisi": len(hakem_hata), "hakem_hata_idler": hakem_hata,
         "sadakat_atlanan_idler": atlanan,
+        "gecersiz_atif_sayisi": len(gecersiz), "gecersiz_atif_idler": gecersiz,
+        "uyarili_sayisi": sum(1 for r in rows if r["cevap"].get("uyari")),
+        "motor_dagilimi": dict(sorted(motor.items())),
+        "motor_dagilimi_cevaplanabilir": dict(sorted(motor_cev.items())),
+        "motor_dagilimi_cevapsiz": dict(sorted(motor_ood.items())),
+        "tur_dagilimi": dict(sorted(tur.items())),
+        "ikinci_tur_sayisi": sum(1 for r in rows if r["cevap"].get("tur") == 2),
+        "fallback_sayisi": sum(1 for r in rows if r["cevap"].get("fallback")),
+        "sure_ortalama": {"ret_s": _sayi_ort([r["cevap"].get("ret_s") for r in rows]),
+                          "gen_s": _sayi_ort([r["cevap"].get("gen_s") for r in rows]),
+                          "wall_s": _sayi_ort([r["cevap"].get("wall_s") for r in rows])},
         "ilk_sirada_kaynak": sum(1 for r in cev if r["puan"].get("ilk_sirada")),
         "sayfa_eslesen": sum(1 for r in cev if r["puan"].get("sayfa_eslesti")),
     }
@@ -399,6 +456,16 @@ def rapor_md(sonuc: dict) -> str:
          f"- Sadakatsiz (hakem < {SADAKAT_ESIK}): **{o['sadakatsiz_sayisi']}** {o['sadakatsiz_idler'] or ''}",
          f"- Hakem puanı ayrıştırılamayan: **{o['hakem_hata_sayisi']}** {o['hakem_hata_idler'] or ''}",
          f"- Sadakat değerlendirilmeyen (ret/hata/boş): {len(o['sadakat_atlanan_idler'])}",
+         f"- Motor dağılımı (tümü): {o.get('motor_dagilimi')}",
+         f"- Motor dağılımı (cevaplanabilir): {o.get('motor_dagilimi_cevaplanabilir')}",
+         f"- Motor dağılımı (cevapsiz): {o.get('motor_dagilimi_cevapsiz')}",
+         f"- 2. arama turu: {o.get('ikinci_tur_sayisi')} · fallback (ilk tur eşik altı): {o.get('fallback_sayisi')} · "
+         f"ret (tümü): {o.get('ret_sayisi')} (cevapsız ret {o.get('ret_cevapsiz')})",
+         f"- Geçersiz atıf uyarısı: **{o.get('gecersiz_atif_sayisi')}** {o.get('gecersiz_atif_idler') or ''} · "
+         f"uyarılı cevap {o.get('uyarili_sayisi')}",
+         f"- Cevaplanabilir soruda ret (yanlış ret): {len(o.get('ret_cevaplanabilir_idler') or [])} "
+         f"{o.get('ret_cevaplanabilir_idler') or ''}",
+         f"- Süre ortalaması: {o.get('sure_ortalama')}",
          f"- Yardımcı: beklenen kaynak ilk sırada {o['ilk_sirada_kaynak']}/{o['cevaplanabilir']} · "
          f"beklenen sayfa (±1) eşleşen {o['sayfa_eslesen']}/{o['cevaplanabilir']}",
          "", "## Soru başına sonuçlar", "",
@@ -411,16 +478,26 @@ def rapor_md(sonuc: dict) -> str:
             puan_s, puan_5, not_ = "HATA-LLM", "—", "hata (ne cevap ne ret)"
         elif r["tip"] == "cevaplanabilir":
             puan_s = "✓" if p["dogru_kaynak"] else "✗"
-            not_ = "" if p["dogru_kaynak"] else ("ret: " + _kis(c["text"], 60) if r["ret"] else "")
+            if p["dogru_kaynak"]:
+                not_ = ""
+            elif r["ret"]:
+                not_ = "ret: " + _kis(c["text"], 60)
+            else:
+                not_ = ""
         else:
             puan_s = "✓ ret" if p["dogru_ret"] else "✗ uydurma"
             not_ = "" if p["dogru_ret"] else _kis(c["text"], 60)
+        if p.get("gecersiz_atif"):
+            not_ = (not_ + " " if not_ else "") + "geçersiz atıf: " + ", ".join(p["gecersiz_atif"])
         s01 = "—" if p["sadakat_01"] is None else f"{p['sadakat_01']:.2f}"
         s5 = "—" if p["sadakat_puan"] is None else f"{p['sadakat_puan']:.2f}"
         if p.get("hakem_hata"):
             s01 = "hakem-hatası"
         rr = "—" if c.get("best_rr") is None else f"{float(c['best_rr']):.2f}"
-        L.append(f"| {r['id']} | {r['tip']} | {r['zorluk']} | {c['motor'] or '—'} | {rr} | {puan_s} | "
+        motor_s = c['motor'] or '—'
+        if c.get("tur") == 2:
+            motor_s += " · 2. tur"
+        L.append(f"| {r['id']} | {r['tip']} | {r['zorluk']} | {motor_s} | {rr} | {puan_s} | "
                  f"{s01} | {s5} | {not_} |")
     L += ["", "---", "", "## Soru başına ham cevaplar, kaynaklar ve puanlar", ""]
     for r in sonuc["sorular"]:
@@ -435,9 +512,14 @@ def rapor_md(sonuc: dict) -> str:
             L.append(f"- **Neden cevapsız:** {r['beklenen_kisa']}")
         if r["hata"]:
             L.append(f"- **HATA-LLM:** {c['etiket']} {c.get('error') or ''}".rstrip())
-        L += [f"- **Motor:** {c['etiket'] or c['motor']} · en iyi rr={c.get('best_rr')} · "
-              f"arama {c.get('ret_s')} sn · üretim {c.get('gen_s')} sn · toplam {c.get('wall_s')} sn",
-              "", "**Cevap (ham):**", "", c["text"] or "(boş)", ""]
+        L += [f"- **Motor:** {c['etiket'] or c['motor']} · motor kodu `{c.get('motor') or ''}` · "
+              f"tur={c.get('tur')} · yol={c.get('yol')} · en iyi rr={c.get('best_rr')} · "
+              f"arama {c.get('ret_s')} sn · üretim {c.get('gen_s')} sn · toplam {c.get('wall_s')} sn"]
+        if c.get("gecersiz_atif") or c.get("uyari"):
+            L.append(f"- **Atıf/uyarı:** geçersiz atıf {c.get('gecersiz_atif')} · uyarı: {c.get('uyari')}")
+        if c.get("sources_note"):
+            L.append(f"- **Kaynak notu:** {c['sources_note']}")
+        L += ["", "**Cevap (ham):**", "", c["text"] or "(boş)", ""]
         L.append("**Kaynaklar (dönen):**")
         L += [f"- {s}" for s in c["sources"]] or ["- (yok)"]
         L += ["", "**Puan:**"]
@@ -473,44 +555,82 @@ def rapor_yaz(sonuc: dict, out_json, out_md) -> tuple:
 # --------------------------------------------------------------------------- #
 # Gerçek koşu kancaları (Ajan 3'ün ask_hibrit'i + hakem_puanla)
 # --------------------------------------------------------------------------- #
-def _gercek_ask(soru):
-    """hybrid_ask.ask_hibrit'i çağırır; retrieve_kovan sarmalanarak kaynak METİNLERİ yakalanır."""
-    import hybrid_ask as ha
-    yakalanan = []
-    orij = getattr(ha, "retrieve_kovan", None)
-    if callable(orij):
-        def _sarmal(q):
-            hits, sn = orij(q)
+def _tekille(hits) -> list:
+    tek, gorulen = [], set()
+    for h in hits or []:
+        try:
+            mt = h[0]
+            anahtar = (mt.get("book"), mt.get("p0"), mt.get("p1"), str(mt.get("text", ""))[:80])
+        except Exception:
+            continue
+        if anahtar in gorulen:
+            continue
+        gorulen.add(anahtar)
+        tek.append(h)
+    return tek
+
+
+def _kaynak_metinleri_sec(hits, sources) -> list:
+    """Yakalanan hit'lerden yalnız cevabın kaynak listesinde görünenlere karşılık gelenleri seç."""
+    tek = _tekille(hits)
+    if not tek:
+        return []
+    kaynak_metni = [str(s) for s in (sources or [])]
+    if kaynak_metni:
+        secili = []
+        for h in tek:
             try:
-                yakalanan.extend(list(hits or []))
+                mt = h[0]
+                etiket = f"{mt.get('book', '')} s.{mt.get('p0', '')}-{mt.get('p1', '')}"
+            except Exception:
+                continue
+            if any(etiket and etiket in s for s in kaynak_metni):
+                secili.append(h)
+        if secili:
+            tek = secili
+    return kaynak_metinleri_r({"hits": tek})
+
+
+def _gercek_ask(soru):
+    """hybrid_ask.ask_hibrit'i çağırır; cevaba giren hits (kovan_cevap çağrısı) ve ilk tur
+    hits'leri (retrieve_kovan) sarmalanarak kaynak METİNLERİ yakalanır (hakem için)."""
+    import hybrid_ask as ha
+    cevap_hits, ilk_hits = [], []
+    orij_cevap = getattr(ha, "kovan_cevap", None)
+    orij_ret = getattr(ha, "retrieve_kovan", None)
+    if callable(orij_cevap):
+        def _sarmal_cevap(*a, **k):
+            try:
+                h = a[1] if len(a) > 1 else k.get("hits")
+                cevap_hits.extend(list(h or []))
+            except Exception:
+                pass
+            return orij_cevap(*a, **k)
+        ha.kovan_cevap = _sarmal_cevap
+    if callable(orij_ret):
+        def _sarmal_ret(q):
+            hits, sn = orij_ret(q)
+            try:
+                ilk_hits.extend(list(hits or []))
             except Exception:
                 pass
             return hits, sn
-        ha.retrieve_kovan = _sarmal
-        try:
-            r = ha.ask_hibrit(soru)
-        finally:
-            ha.retrieve_kovan = orij
-    else:
+        ha.retrieve_kovan = _sarmal_ret
+    try:
         r = ha.ask_hibrit(soru)
+    finally:
+        if callable(orij_cevap):
+            ha.kovan_cevap = orij_cevap
+        if callable(orij_ret):
+            ha.retrieve_kovan = orij_ret
     r = dict(r or {})
     if not r.get("kaynak_metinleri"):
         if r.get("hits"):
             r["kaynak_metinleri"] = kaynak_metinleri_r({"hits": r.get("hits")})
-        elif yakalanan:
-            tek, gorulen = [], set()
-            for h in yakalanan:
-                try:
-                    mt = h[0]
-                    anahtar = (mt.get("book"), mt.get("p0"), mt.get("p1"),
-                               str(mt.get("text", ""))[:80])
-                except Exception:
-                    continue
-                if anahtar in gorulen:
-                    continue
-                gorulen.add(anahtar)
-                tek.append(h)
-            r["kaynak_metinleri"] = kaynak_metinleri_r({"hits": tek})
+        elif cevap_hits:
+            r["kaynak_metinleri"] = _kaynak_metinleri_sec(cevap_hits, r.get("sources"))
+        elif ilk_hits:
+            r["kaynak_metinleri"] = _kaynak_metinleri_sec(ilk_hits, r.get("sources"))
     return r
 
 
