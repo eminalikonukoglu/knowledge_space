@@ -1,0 +1,29 @@
+{
+  "aciklama": "KOVAN H7 — ELLE ONAYLI TR/EN eş anlam tablosu. Otomatik birleştirme YOKTUR: yalnız buradaki gruplar graf_norm.py tekilleştirmesinde aynı varlık anahtarına düşer. 'kanonik' tercih edilen görünen addır; aynı grubun diğer adları varlık kaydında 'es_anlamli' alanında listelenir ve ilişki uçları (from/to) kanonik ada çevrilir. Eşleşme Türkçe diakritik ve büyük/küçük harf duyarsızdır (fold). Yeni çift eklemek için ilgili gruba yazın; bir ad yalnız tek grupta bulunabilir.",
+  "gruplar": [
+    {"kanonik": "Mach sayısı", "es": ["Mach number"]},
+    {"kanonik": "Hücum açısı", "es": ["Angle of attack"]},
+    {"kanonik": "Yana kayma açısı", "es": ["Sideslip angle"]},
+    {"kanonik": "Yunuslama açısı", "es": ["Pitch angle"]},
+    {"kanonik": "Yatış açısı", "es": ["Roll angle"]},
+    {"kanonik": "Sapma açısı", "es": ["Yaw angle"]},
+    {"kanonik": "Ağırlık merkezi", "es": ["Center of gravity", "Centre of gravity"]},
+    {"kanonik": "Eylemsizlik momenti", "es": ["Moment of inertia"]},
+    {"kanonik": "Doğal frekans", "es": ["Natural frequency"]},
+    {"kanonik": "Sönümleme oranı", "es": ["Damping ratio"]},
+    {"kanonik": "Transfer fonksiyonu", "es": ["Transfer function"]},
+    {"kanonik": "Karakteristik denklem", "es": ["Characteristic equation"]},
+    {"kanonik": "Statik kararlılık", "es": ["Static stability"]},
+    {"kanonik": "Dinamik kararlılık", "es": ["Dynamic stability"]},
+    {"kanonik": "Kaldırma katsayısı", "es": ["Lift coefficient"]},
+    {"kanonik": "Sürükleme katsayısı", "es": ["Drag coefficient"]},
+    {"kanonik": "Kalman filtresi", "es": ["Kalman filter"]},
+    {"kanonik": "Kapalı çevrim", "es": ["Closed loop"]},
+    {"kanonik": "Açık çevrim", "es": ["Open loop"]},
+    {"kanonik": "PID kontrolörü", "es": ["PID controller"]},
+    {"kanonik": "Serbestlik derecesi", "es": ["Degree of freedom"]},
+    {"kanonik": "Geri besleme", "es": ["Feedback"]},
+    {"kanonik": "Uçak", "es": ["Aircraft"]},
+    {"kanonik": "Durum uzayı gösterimi", "es": ["State-space representation"]}
+  ]
+}
