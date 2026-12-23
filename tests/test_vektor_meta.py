@@ -15,6 +15,7 @@ import re
 import shutil
 import sys
 import tempfile
+import types
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -232,12 +233,89 @@ class TestTazelikStamp(unittest.TestCase):
         self.assertAlmostEqual(s["md_mtime"], md.stat().st_mtime, places=3)
         self.assertEqual(s["chunks"], 5)
         self.assertEqual(s["model"], "bge-m3")
+        self.assertEqual(s["chunk_surum"], "v2")
+        self.assertEqual(BVI.CHUNK_SURUM, "v2")
         self.assertEqual(s["seq"], 512)
         datetime.fromisoformat(s["built_at"])
         okunan = BVI.stamp_oku(self.idxd, "kitap-a")
         self.assertEqual(okunan, s)
         self.assertEqual(list(self.idxd.glob("*.tmp*")), [])
         self.assertIsNone(BVI.stamp_oku(self.idxd, "yok"))
+
+    def test_stamp_yaz_yeni_alanlari_dosyaya_yazar(self):
+        md, _, _ = self._dosyalar("kitap-yeni")
+        BVI.stamp_yaz(self.idxd, "kitap-yeni", md, 2)
+        disk = json.loads((self.idxd / "kitap-yeni.stamp.json").read_text(encoding="utf-8"))
+        self.assertEqual(disk["chunk_surum"], "v2")
+        self.assertEqual(disk["model"], "bge-m3")
+        self.assertIn("md_sha1", disk)
+
+    # --- H8: eski stamp (alanlar yok) / chunk_surum farkı / model farkı → yeniden_gom
+    def test_eski_stamp_alanlari_yoksa_yeniden_gom(self):
+        md, npy, met = self._dosyalar("a")
+        eski = {"md_sha1": hashlib.sha1(md.read_bytes()).hexdigest(), "md_mtime": md.stat().st_mtime,
+                "chunks": 1, "model": "bge-m3", "seq": 512, "built_at": "2026-12-01T00:00:00+00:00"}
+        (self.idxd / "a.stamp.json").write_text(json.dumps(eski), encoding="utf-8")
+        # md_sha aynı ve mtime eski olsa bile chunk_surum alanı yok → yeniden göm
+        self.assertEqual(BVI.tazelik_karari(md, npy, met), "yeniden_gom")
+        # chunk_surum var, model yok → yine yeniden
+        eski2 = {k: v for k, v in dict(eski, chunk_surum="v2").items() if k != "model"}
+        self.assertEqual(BVI.tazelik_karari(md, npy, met, stamp=eski2), "yeniden_gom")
+
+    def test_chunk_surum_farkli_yeniden_gom(self):
+        md, npy, met = self._dosyalar("a")
+        BVI.stamp_yaz(self.idxd, "a", md, 1)
+        self.assertEqual(BVI.tazelik_karari(md, npy, met), "atla")
+        st = BVI.stamp_oku(self.idxd, "a")
+        self.assertEqual(BVI.tazelik_karari(md, npy, met, stamp=dict(st, chunk_surum="v1")), "yeniden_gom")
+        self.assertEqual(BVI.tazelik_karari(md, npy, met, stamp=dict(st, chunk_surum=None)), "yeniden_gom")
+        (self.idxd / "a.stamp.json").write_text(json.dumps(dict(st, chunk_surum="v1")), encoding="utf-8")
+        self.assertEqual(BVI.tazelik_karari(md, npy, met), "yeniden_gom")
+
+    def test_model_farkli_yeniden_gom(self):
+        md, npy, met = self._dosyalar("a")
+        BVI.stamp_yaz(self.idxd, "a", md, 1)
+        self.assertEqual(BVI.tazelik_karari(md, npy, met), "atla")
+        st = BVI.stamp_oku(self.idxd, "a")
+        self.assertEqual(BVI.tazelik_karari(md, npy, met, stamp=dict(st, model="baska-model")), "yeniden_gom")
+        # güncel model adı değişti (ör. başka embedding modeli) → stamp eski modeli taşıyor → yeniden
+        with mock.patch.object(BVI, "model_adi", return_value="yeni-model"):
+            self.assertEqual(BVI.tazelik_karari(md, npy, met), "yeniden_gom")
+        with mock.patch.object(BVI, "model_adi", return_value="bge-m3"):
+            self.assertEqual(BVI.tazelik_karari(md, npy, met), "atla")
+
+    def test_model_adi_cozumleme(self):
+        with mock.patch.object(BVI, "MODELDIR", None), \
+                mock.patch.object(BVI.kp, "embedding_model_dir", side_effect=FileNotFoundError("yok")):
+            self.assertEqual(BVI.model_adi(), "bge-m3")
+        with mock.patch.object(BVI, "MODELDIR", Path("/modeller/models--BAAI--bge-m3/snapshots/abc123")):
+            self.assertEqual(BVI.model_adi(), "bge-m3")
+        with mock.patch.object(BVI, "MODELDIR", Path("/modeller/ozel-embed")):
+            self.assertEqual(BVI.model_adi(), "ozel-embed")
+        with mock.patch.object(BVI, "MODELDIR", Path("/modeller/snapshots/0123456789abcdef0123")):
+            self.assertEqual(BVI.model_adi(), "bge-m3")
+        with mock.patch.object(BVI, "MODELDIR", None), \
+                mock.patch.object(BVI.kp, "embedding_model_dir", return_value=Path("/x/bge-m3")):
+            self.assertEqual(BVI.model_adi(), "bge-m3")
+
+    def test_indeksle_eski_stamp_yeniden_gomer(self):
+        md = _md_yaz(self.clean, "kitap-a", [(1, "A" * 500)])
+        m1 = SahteModel()
+        _sessiz(BVI._indeksle, m1, self.idxd, self.clean, self.tmp, rapor=False)
+        # stamp'i eski biçime çevir (chunk_surum yok, md_sha aynı)
+        st = BVI.stamp_oku(self.idxd, "kitap-a")
+        eski = {k: v for k, v in st.items() if k != "chunk_surum"}
+        (self.idxd / "kitap-a.stamp.json").write_text(json.dumps(eski), encoding="utf-8")
+        m2 = SahteModel()
+        oz2, _ = _sessiz(BVI._indeksle, m2, self.idxd, self.clean, self.tmp, rapor=False)
+        self.assertEqual(oz2["gomulen"], ["kitap-a"])
+        self.assertEqual(len(m2.gorulen), 1)
+        self.assertEqual(BVI.stamp_oku(self.idxd, "kitap-a")["chunk_surum"], "v2")
+        # yeni stamp ile ikinci koşu atlar
+        m3 = SahteModel()
+        oz3, _ = _sessiz(BVI._indeksle, m3, self.idxd, self.clean, self.tmp, rapor=False)
+        self.assertEqual(oz3["atlanan"], ["kitap-a"])
+        self.assertEqual(m3.gorulen, [])
 
     def test_stamp_bozuk_dosya_yok_sayilir(self):
         (self.idxd / "bozuk.stamp.json").write_text("{bozuk", encoding="utf-8")
@@ -427,6 +505,12 @@ class TestSatirUyumsuzlugu(unittest.TestCase):
                     idxd / "bozuksatir.npy", idxd / "bozuksatir.meta.jsonl"]
         for p in dosyalar:
             _utime(p, 1000.0 if p.suffix == ".md" else 2000.0)
+        # eski _all (önceki başarılı koşudan) — hata varken DOKUNULMAMALI (H12)
+        eski_E = np.full((1, 8), 7.0, dtype=np.float32)
+        np.save(idxd / "_all.npy", eski_E)
+        (idxd / "_all.meta.jsonl").write_text('{"book":"eski","p0":1,"p1":1,"text":"eski"}\n', encoding="utf-8")
+        eski_npy_bayt = (idxd / "_all.npy").read_bytes()
+        eski_meta_bayt = (idxd / "_all.meta.jsonl").read_bytes()
         oz, out = _sessiz(BVI._indeksle, SahteModel(), idxd, clean, self.tmp, rapor=False)
         self.assertEqual(oz["gomulen"], [])
         self.assertEqual(oz["atlanan"], ["iyi"])
@@ -437,15 +521,19 @@ class TestSatirUyumsuzlugu(unittest.TestCase):
         self.assertIn("bozuk", nedenler["bozuksatir"])
         self.assertIn("HATA: uyumsuz", out)
         self.assertIn("HATA: bozuksatir", out)
-        all_lines = [json.loads(l) for l in (idxd / "_all.meta.jsonl").read_text(encoding="utf-8").splitlines()]
-        self.assertEqual(len(all_lines), 2)
-        self.assertTrue(all(x["book"] == "iyi" for x in all_lines))
-        E_all = np.load(idxd / "_all.npy")
-        self.assertEqual(E_all.shape, (2, 8))
-        self.assertTrue(np.all(E_all == 1.0))
+        # H12: hata varken _all yazılmaz; eski _all bayt bayt korunur; hatalı eserler listelenir
+        self.assertFalse(oz["all_yazildi"])
+        self.assertTrue(oz["all_korundu"])
+        self.assertFalse(oz["bos"])                 # 'iyi' geçerli bir eser vardı
+        self.assertEqual(oz["all_satir"], 0)
+        self.assertIsNone(oz["all_boyut"])
+        self.assertEqual((idxd / "_all.npy").read_bytes(), eski_npy_bayt)
+        self.assertEqual((idxd / "_all.meta.jsonl").read_bytes(), eski_meta_bayt)
+        self.assertIn("eski _all korundu, hatali eserler: [bozuksatir, uyumsuz]", out)
         self.assertTrue((idxd / "iyi.stamp.json").is_file())
         self.assertFalse((idxd / "uyumsuz.stamp.json").exists())
         self.assertFalse((idxd / "bozuksatir.stamp.json").exists())
+        self.assertEqual(list(idxd.glob("*.tmp*")), [])
 
     def test_hepsi_gecersizse_all_yazilmaz(self):
         clean, idxd = self.tmp / "cleaned", self.tmp / "index" / "vector"
@@ -483,6 +571,143 @@ class TestSatirUyumsuzlugu(unittest.TestCase):
             self.assertIn(f"## [{qid}]", metin)
         self.assertIn("**kitap-a** s.", metin)
         self.assertIn("rapor:", out)
+
+
+class HataliModel(SahteModel):
+    """Sahte model: 'bozuk-kitap |' ile başlayan metin gömmesinde istisna fırlatır (H12 testi)."""
+
+    def encode(self, texts, batch_size=64, normalize_embeddings=True, show_progress_bar=False):
+        texts = list(texts)
+        if any(isinstance(t, str) and t.startswith("bozuk-kitap |") for t in texts):
+            raise RuntimeError("sahte encode hatasi")
+        return super().encode(texts, batch_size=batch_size, normalize_embeddings=normalize_embeddings,
+                              show_progress_bar=show_progress_bar)
+
+
+class TestH12HataVeEskiAllKorunur(unittest.TestCase):
+    """H12: bir eser bile başarısızsa _all yazılmaz (eski _all korunur), hatalar listelenir, main rc=1."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="kovan_h12_"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.clean = self.tmp / "cleaned"
+        self.idxd = self.tmp / "index" / "vector"
+        self.idxd.mkdir(parents=True)
+
+    def _eski_all_yaz(self):
+        np.save(self.idxd / "_all.npy", np.full((1, 8), 5.0, dtype=np.float32))
+        (self.idxd / "_all.meta.jsonl").write_text('{"book":"eski","p0":1,"p1":1,"text":"eski"}\n', encoding="utf-8")
+        return (self.idxd / "_all.npy").read_bytes(), (self.idxd / "_all.meta.jsonl").read_bytes()
+
+    def test_encode_hatasi_hatalar_listesine_all_korunur(self):
+        _md_yaz(self.clean, "iyi-kitap", [(1, "I" * 400)])
+        _md_yaz(self.clean, "bozuk-kitap", [(1, "B" * 400)])
+        eski_npy, eski_meta = self._eski_all_yaz()
+        oz, out = _sessiz(BVI._indeksle, HataliModel(), self.idxd, self.clean, self.tmp, rapor=False)
+        self.assertEqual(oz["gomulen"], ["iyi-kitap"])
+        self.assertEqual(oz["atlanan"], [])
+        self.assertEqual([h["kitap"] for h in oz["hatalar"]], ["bozuk-kitap"])
+        neden = oz["hatalar"][0]["neden"]
+        self.assertIn("gomme hatasi", neden)
+        self.assertIn("sahte encode hatasi", neden)
+        self.assertFalse(oz["all_yazildi"])
+        self.assertTrue(oz["all_korundu"])
+        self.assertFalse(oz["bos"])
+        self.assertEqual(oz["all_satir"], 0)
+        self.assertIsNone(oz["all_boyut"])
+        # eski _all dokunulmadan kaldı
+        self.assertEqual((self.idxd / "_all.npy").read_bytes(), eski_npy)
+        self.assertEqual((self.idxd / "_all.meta.jsonl").read_bytes(), eski_meta)
+        self.assertIn("HATA: bozuk-kitap", out)
+        self.assertIn("eski _all korundu, hatali eserler: [bozuk-kitap]", out)
+        # per-book yazım: yalnız başarılı eser yazıldı; hatalı eser için yarım dosya/stamp yok
+        self.assertTrue((self.idxd / "iyi-kitap.npy").is_file())
+        self.assertTrue((self.idxd / "iyi-kitap.meta.jsonl").is_file())
+        self.assertTrue((self.idxd / "iyi-kitap.stamp.json").is_file())
+        self.assertFalse((self.idxd / "bozuk-kitap.npy").exists())
+        self.assertFalse((self.idxd / "bozuk-kitap.meta.jsonl").exists())
+        self.assertFalse((self.idxd / "bozuk-kitap.stamp.json").exists())
+        self.assertEqual(list(self.idxd.glob("*.tmp*")), [])
+
+        # hata giderilince: tümü başarılı (iyi zaten güncel → atla, bozuk gömülür) → _all güncellenir
+        oz2, out2 = _sessiz(BVI._indeksle, SahteModel(), self.idxd, self.clean, self.tmp, rapor=False)
+        self.assertEqual(oz2["gomulen"], ["bozuk-kitap"])
+        self.assertEqual(oz2["atlanan"], ["iyi-kitap"])
+        self.assertEqual(oz2["hatalar"], [])
+        self.assertTrue(oz2["all_yazildi"])
+        self.assertFalse(oz2["all_korundu"])
+        self.assertEqual(oz2["all_satir"], 2)
+        all_lines = [json.loads(l) for l in (self.idxd / "_all.meta.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(sorted(x["book"] for x in all_lines), ["bozuk-kitap", "iyi-kitap"])
+        self.assertEqual(np.load(self.idxd / "_all.npy").shape, (2, 8))
+        self.assertIn("INDEX TAMAM", out2)
+
+    def test_main_hata_cikis_kodu_1_basarida_0(self):
+        _md_yaz(self.clean, "iyi-kitap", [(1, "I" * 400)])
+        _md_yaz(self.clean, "bozuk-kitap", [(1, "B" * 400)])
+        eski_npy, eski_meta = self._eski_all_yaz()
+
+        def _st_modulu(model_sinifi):
+            mod = types.ModuleType("sentence_transformers")
+            mod.SentenceTransformer = model_sinifi
+            return mod
+
+        class HatalayanST:
+            def __init__(self, model_dir, device=None):
+                self.max_seq_length = None
+            def encode(self, texts, batch_size=64, normalize_embeddings=True, show_progress_bar=False):
+                return HataliModel().encode(texts, batch_size=batch_size,
+                                            normalize_embeddings=normalize_embeddings,
+                                            show_progress_bar=show_progress_bar)
+
+        class CalisanST(HatalayanST):
+            def encode(self, texts, batch_size=64, normalize_embeddings=True, show_progress_bar=False):
+                return SahteModel().encode(texts, batch_size=batch_size,
+                                           normalize_embeddings=normalize_embeddings,
+                                           show_progress_bar=show_progress_bar)
+
+        with mock.patch.object(BVI, "IDXD", self.idxd), mock.patch.object(BVI, "CLEAN", self.clean), \
+                mock.patch.object(BVI, "ROOT", self.tmp), mock.patch.object(BVI, "RAPOR", self.tmp / "rap.md"), \
+                mock.patch.object(BVI, "MODELDIR", "bge-m3"), \
+                mock.patch.object(BVI.kp, "device", return_value="cpu"):
+            with mock.patch.dict(sys.modules, {"sentence_transformers": _st_modulu(HatalayanST)}):
+                rc1, out1 = _sessiz(BVI.main, [])
+            self.assertEqual(rc1, 1, out1)
+            self.assertIn("eski _all korundu, hatali eserler: [bozuk-kitap]", out1)
+            self.assertIn("1 eser indekslenemedi: bozuk-kitap", out1)
+            self.assertEqual((self.idxd / "_all.npy").read_bytes(), eski_npy)
+            self.assertEqual((self.idxd / "_all.meta.jsonl").read_bytes(), eski_meta)
+
+            with mock.patch.dict(sys.modules, {"sentence_transformers": _st_modulu(CalisanST)}):
+                rc2, out2 = _sessiz(BVI.main, [])
+            self.assertEqual(rc2, 0, out2)
+            self.assertIn("INDEX TAMAM", out2)
+            self.assertEqual(np.load(self.idxd / "_all.npy").shape, (2, 8))
+            all_lines = [json.loads(l) for l in (self.idxd / "_all.meta.jsonl").read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(sorted(x["book"] for x in all_lines), ["bozuk-kitap", "iyi-kitap"])
+            # başarısız koşudan kalan stamp yoktu; ikinci koşu ikisini de yazdı (chunk_surum v2)
+            for slug in ("iyi-kitap", "bozuk-kitap"):
+                st = BVI.stamp_oku(self.idxd, slug)
+                self.assertEqual(st["chunk_surum"], "v2")
+                self.assertEqual(st["model"], "bge-m3")
+
+    def test_npy_okunamazsa_hata_ve_eski_all_korunur(self):
+        _md_yaz(self.clean, "kitap-a", [(1, "A" * 400)])
+        oz, _ = _sessiz(BVI._indeksle, SahteModel(), self.idxd, self.clean, self.tmp, rapor=False)
+        self.assertTrue(oz["all_yazildi"])
+        eski_npy = (self.idxd / "_all.npy").read_bytes()
+        eski_meta = (self.idxd / "_all.meta.jsonl").read_bytes()
+        # npy'yi boz: stamp md_sha eşleştiği için "atla" kararı verilir, np.load patlar
+        (self.idxd / "kitap-a.npy").write_bytes(b"bu bir npy degil")
+        oz2, out2 = _sessiz(BVI._indeksle, SahteModel(), self.idxd, self.clean, self.tmp, rapor=False)
+        self.assertEqual([h["kitap"] for h in oz2["hatalar"]], ["kitap-a"])
+        self.assertIn("npy okunamadi", oz2["hatalar"][0]["neden"])
+        self.assertTrue(oz2["all_korundu"])
+        self.assertFalse(oz2["all_yazildi"])
+        self.assertTrue(oz2["bos"])                  # hiç geçerli eser kalmadı
+        self.assertEqual((self.idxd / "_all.npy").read_bytes(), eski_npy)
+        self.assertEqual((self.idxd / "_all.meta.jsonl").read_bytes(), eski_meta)
+        self.assertIn("eski _all korundu, hatali eserler: [kitap-a]", out2)
 
 
 class TestChunkBook(unittest.TestCase):
