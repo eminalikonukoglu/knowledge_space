@@ -43,8 +43,9 @@ try:
 except Exception:
     pass
 
-BASE = (os.environ.get("KOVAN_GATEWAY_URL", "http://127.0.0.1:4096") or "http://127.0.0.1:4096").rstrip("/")
-USER = os.environ.get("KOVAN_GATEWAY_USER", "opencode")
+# H13: bos/yalniz bosluk KOVAN_GATEWAY_USER -> varsayilan "opencode"; bos URL -> varsayilan adres.
+BASE = (os.environ.get("KOVAN_GATEWAY_URL", "") or "").strip().rstrip("/") or "http://127.0.0.1:4096"
+USER = (os.environ.get("KOVAN_GATEWAY_USER", "") or "").strip() or "opencode"
 PW = os.environ.get("KOVAN_GATEWAY_PASSWORD", os.environ.get("OPENCODE_PASSWORD", ""))
 AUTH = {"Authorization": "Basic " + base64.b64encode(f"{USER}:{PW}".encode()).decode()}
 
@@ -84,7 +85,7 @@ def discover_gateways(service_files=None):
             continue
         if not url:
             url = "http://127.0.0.1:4096"
-        user = d.get("username") or USER
+        user = str(d.get("username") or "").strip() or USER
         key = (url, user, pw)
         if key in seen:
             continue
