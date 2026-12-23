@@ -522,5 +522,120 @@ class PackHasRaw(unittest.TestCase):
         self.assertEqual(sm["layers"]["sources"]["pending_pdfs"], 1)
 
 
+class PackPaylasimDisi(unittest.TestCase):
+    """H18: kimlikler.json kisisel/belirsiz eserler paylaşılan pakete girmez; yerel index/ dokunulmaz."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="kovan_pack_kimlik_"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def _kimlik_yaz(self, root, eserler):
+        write(root / "kimlikler.json", json.dumps({"eserler": eserler}, ensure_ascii=False))
+
+    def test_kisisel_ve_belirsiz_pakete_girmez_yerel_index_korunur(self):
+        root = self.tmp / "space"
+        build_full(root)
+        self._kimlik_yaz(root, {
+            "kitap-a": {"kullanim": "acik"},
+            "tablo-x": {"kullanim": "mevcut"},
+            "kod-y": {"kullanim": "belirsiz"},
+            "repo-z": {"kullanim": "mevcut"},
+            "sunum-s": {"kullanim": "acik"},
+            "bozuk-b": {"kullanim": "KİŞİSEL"},
+        })
+        # yerel indeks dosyaları (pack dokunmamalı)
+        import lexical_indeks as LEX
+        LEX.kur(root, sessiz=True)
+        (root / "index" / "vector" / "_all.npy").write_bytes(b"NPY-SENTETIK")
+        (root / "index" / "fact_cards" / "cards.npy").write_bytes(b"NPC-SENTETIK")
+        yerel = ["index/vector/_all.npy", "index/vector/_all.meta.jsonl", "index/fact_cards/cards.npy",
+                 "index/fact_cards/cards.jsonl", "index/lexical.sqlite"]
+        once = {f: (root / f).read_bytes() for f in yerel}
+
+        rc, out = run_pack(root)
+        self.assertEqual(rc, 0, out)
+
+        m = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+        sm = json.loads((root / "index" / "space_map.json").read_text(encoding="utf-8"))
+        c = m["counts"]
+        self.assertEqual(c["books"], 4)
+        self.assertEqual(c["chunks"], 5)       # 7 - bozuk-b(1) - kod-y(1)
+        self.assertEqual(c["entities"], 2)     # Kontrol (bozuk-b) çıktı
+        self.assertEqual(c["relations"], 1)    # bozuk-b kenarı çıktı
+        self.assertEqual(c["cards"], 2)
+        self.assertEqual(c["symbols"], 3)      # kod-y sembolü (1) çıktı
+        self.assertEqual(c["tables"], 2)
+        self.assertEqual(c["slides"], 2)
+        self.assertEqual(c["repos"], 1)
+        self.assertEqual(c["code_files"], 3)   # kod-y (py, 1) çıktı; repo-z 3 kaldı
+        self.assertEqual(c["code_lines"], 120)
+        self.assertEqual(m["kinds"], {"book": 1, "pptx": 1, "repo": 1, "xlsx": 1})
+        self.assertEqual(sorted(b["slug"] for b in m["books"]),
+                         ["kitap-a", "repo-z", "sunum-s", "tablo-x"])
+        self.assertEqual(sorted(b["slug"] for b in sm["books"]),
+                         ["kitap-a", "repo-z", "sunum-s", "tablo-x"])
+        self.assertEqual(sm["counts"], c)
+        self.assertEqual(sorted(e["name"] for e in sm["top_entities"]), ["Phugoid", "Uçak"])
+
+        # paket dosyalarında paylaşım dışı eser adı/grafik kaydı yok
+        paket_metinleri = {
+            "manifest.json": (root / "manifest.json").read_text(encoding="utf-8"),
+            "space_map.json": (root / "index" / "space_map.json").read_text(encoding="utf-8"),
+            "SPACE_GUIDE.md": (root / "SPACE_GUIDE.md").read_text(encoding="utf-8"),
+            "README.md": (root / "README.md").read_text(encoding="utf-8"),
+            "toc.jsonl": (root / "index" / "toc.jsonl").read_text(encoding="utf-8"),
+            "entity_index.tsv": (root / "index" / "entity_index.tsv").read_text(encoding="utf-8"),
+        }
+        for ad, metin in paket_metinleri.items():
+            self.assertNotIn("bozuk-b", metin, ad)
+            self.assertNotIn("kod-y", metin, ad)
+        self.assertNotIn("Kontrol", paket_metinleri["entity_index.tsv"])
+        self.assertNotIn("Kontrol", paket_metinleri["space_map.json"])
+        toc_books = {json.loads(ln)["book"] for ln in paket_metinleri["toc.jsonl"].splitlines() if ln.strip()}
+        self.assertEqual(toc_books, {"kitap-a", "repo-z", "sunum-s", "tablo-x"})
+        self.assertTrue(any("paylaşım dışı: 2 eser" in n for n in m["notes"]))
+        self.assertIn("4 eser", paket_metinleri["SPACE_GUIDE.md"])
+
+        # yerel indeks dosyaları bayt bayt aynı (dokunulmadı; paylaşım dışı eserler yerel aramada kalır)
+        for f in yerel:
+            self.assertTrue((root / f).is_file(), f)
+            self.assertEqual((root / f).read_bytes(), once[f], f)
+        # lexical.sqlite yerel aramada bozuk-b/kod-y chunk'larını hâlâ taşır (7 chunk)
+        import sqlite3
+        con = sqlite3.connect(str(root / "index" / "lexical.sqlite"))
+        try:
+            kitaplar = {r[0] for r in con.execute("SELECT DISTINCT book FROM chunks")}
+        finally:
+            con.close()
+        self.assertIn("bozuk-b", kitaplar)
+        self.assertIn("kod-y", kitaplar)
+        self.assertEqual(len(kitaplar), 6)   # 7 chunk / 6 eser (kitap-a 2 chunk)
+
+    def test_kimlikler_yoksa_eski_davranis_hepsi_pakette(self):
+        root = self.tmp / "kimliksiz"
+        build_full(root)
+        rc, out = run_pack(root)
+        self.assertEqual(rc, 0, out)
+        m = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(m["counts"]["books"], 6)
+        self.assertEqual(m["counts"]["chunks"], 7)
+        self.assertEqual(m["counts"]["entities"], 3)
+        self.assertEqual(m["counts"]["relations"], 2)
+        self.assertEqual(m["counts"]["symbols"], 4)
+        self.assertFalse(any("paylaşım dışı" in n for n in m["notes"]))
+        self.assertEqual(sorted(b["slug"] for b in m["books"]),
+                         ["bozuk-b", "kitap-a", "kod-y", "repo-z", "sunum-s", "tablo-x"])
+
+    def test_bozuk_kimlikler_uyari_kisit_yok(self):
+        root = self.tmp / "bozukkimlik"
+        build_full(root)
+        write(root / "kimlikler.json", "{bu json degil")
+        rc, out = run_pack(root)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("kimlikler.json okunamadı", out)
+        m = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(m["counts"]["books"], 6)
+
+
 if __name__ == "__main__":
     unittest.main()
