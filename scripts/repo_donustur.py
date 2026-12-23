@@ -21,9 +21,15 @@ service_account*.json, *.kdbx ...). Gizli dosyaların içeriği ASLA okunmaz/yaz
 kind=secret, converted=0 görünür.
 
 Sınıflandırma: .py → kod_donustur (AST sembol); .py çözümlenemezse (SyntaxError) düz metin sayfası;
-metin/yapılandırma/kod uzantıları (.md .txt .rst .json .yaml .yml .toml .ini .cfg .html .sh .bat
-.ps1 .js .ts .c .h .go .rs ...) → `## <yol>` + içerik (≤2400 blok); diğerleri atlanır (files.tsv
-kind=atlandi). `gizlilik_tara` varsa md + sembol doc/imzası redakte edilir (meta["redacted"]).
+geniş metin/kod ailesi (METIN_UZANTILAR + OZEL_ADLAR; .md .txt .rst .json .jsonl .yaml .yml .toml
+.ini .log .xml .svg .sql .js .ts .c .h .cpp .go .rs .sh .ps1 .tex .rtf ...; 7. tur: metin_donustur
+.GENEL_METIN_UZANTILARI / UZANTISIZ_ADLAR varsa birleştirilir) → `## <yol>` + içerik (≤2400 blok);
+ikili uzantılar ve tanınmayanlar atlanır (files.tsv kind=atlandi). `gizlilik_tara` varsa md + sembol
+doc/imzası redakte edilir (meta["redacted"]).
+
+Güvenli zip: zip_coz(zip_path, hedef_dir, max_uyeler=5000, max_boyut_mb=200) → {dosya, bayt,
+atlanan, kok_kirpildi}; U5 intake'i .zip dosyalarını sources/repos/<slug>/'e bununla açar, sonra
+repo_donustur normal repo gibi işler.
 
 Kullanım:
   python repo_donustur.py [<space>] --repo <klasör> [--ad <slug>] [--max-dosya-mb 5] [--max-dosya 5000]
@@ -42,6 +48,7 @@ import shutil
 import subprocess
 import sys
 import time
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -62,41 +69,121 @@ DIR_ATLA = {
 }
 
 IKILI_UZANTILAR = {
-    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".svg", ".webp", ".tif", ".tiff",
+    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp", ".tif", ".tiff",
     ".pdf", ".zip", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".tar", ".whl", ".egg",
     ".exe", ".dll", ".so", ".dylib", ".pyd", ".pyc", ".pyo", ".pdb", ".class", ".jar", ".war",
     ".o", ".a", ".lib", ".obj", ".npy", ".npz", ".pt", ".pth", ".ckpt", ".bin", ".onnx", ".pb",
     ".h5", ".hdf5", ".parquet", ".feather", ".arrow", ".pkl", ".pickle", ".joblib",
     ".woff", ".woff2", ".ttf", ".otf", ".eot", ".mp3", ".mp4", ".mov", ".avi", ".mkv", ".wav",
     ".ogg", ".flac", ".webm", ".db", ".sqlite", ".sqlite3", ".lock", ".map", ".swp", ".DS_Store",
+    ".doc", ".xls", ".ppt", ".odt", ".ods", ".odp",
 }
 
+# Geniş metin/kod ailesi (7. tur): .py disindaki tum kod/metin/yapilandirma/belge uzantilari
+# duz metin sayfasi olur (AST sembolu yok; cok dil sembolleri P1 tree-sitter). Deger = kisa dil etiketi.
 METIN_UZANTILAR = {
-    ".md": "md", ".markdown": "md", ".mdx": "md", ".txt": "txt", ".rst": "rst", ".adoc": "txt",
-    ".json": "json", ".jsonc": "json", ".json5": "json", ".yaml": "yaml", ".yml": "yaml",
-    ".toml": "toml", ".ini": "ini", ".cfg": "ini", ".conf": "ini", ".properties": "ini",
-    ".html": "html", ".htm": "html", ".xml": "xml", ".css": "css", ".scss": "css", ".less": "css",
-    ".sh": "sh", ".bash": "sh", ".zsh": "sh", ".bat": "bat", ".cmd": "bat", ".ps1": "ps1",
-    ".sql": "sql", ".c": "c", ".h": "c", ".cpp": "cpp", ".cc": "cpp", ".cxx": "cpp", ".hpp": "cpp",
-    ".hh": "cpp", ".go": "go", ".rs": "rs", ".java": "java", ".kt": "kotlin", ".kts": "kotlin",
-    ".rb": "rb", ".php": "php", ".cs": "cs", ".swift": "swift", ".m": "objc",
+    # belge / duz metin
+    ".md": "md", ".markdown": "md", ".mdx": "md", ".txt": "txt", ".text": "txt", ".rst": "rst",
+    ".adoc": "adoc", ".asciidoc": "adoc", ".org": "org", ".textile": "textile", ".wiki": "wiki",
+    ".rtf": "rtf", ".log": "log", ".tex": "tex", ".sty": "tex", ".cls": "tex", ".bib": "bib",
+    ".vtt": "vtt", ".srt": "srt", ".diff": "diff", ".patch": "diff",
+    # veri / yapilandirma
+    ".json": "json", ".jsonc": "json", ".json5": "json", ".jsonl": "jsonl", ".ndjson": "jsonl",
+    ".yaml": "yaml", ".yml": "yaml", ".toml": "toml", ".ini": "ini", ".cfg": "ini", ".conf": "ini",
+    ".properties": "ini", ".csv": "csv", ".tsv": "tsv", ".ipynb": "ipynb",
+    ".xml": "xml", ".xsd": "xml", ".xsl": "xml", ".xslt": "xml", ".svg": "svg", ".plist": "xml",
+    # web
+    ".html": "html", ".htm": "html", ".css": "css", ".scss": "css", ".less": "css",
     ".js": "js", ".mjs": "js", ".cjs": "js", ".jsx": "jsx", ".ts": "ts", ".tsx": "tsx",
-    ".vue": "vue", ".svelte": "svelte", ".lua": "lua", ".r": "r", ".pl": "pl",
-    ".csv": "csv", ".tsv": "tsv", ".ipynb": "ipynb",
+    ".vue": "vue", ".svelte": "svelte", ".graphql": "graphql", ".gql": "graphql",
+    # veritabani / sema
+    ".sql": "sql", ".proto": "proto",
+    # kabuk / betik
+    ".sh": "sh", ".bash": "sh", ".zsh": "sh", ".bat": "bat", ".cmd": "bat", ".ps1": "ps1",
+    # derlenen diller
+    ".c": "c", ".h": "c", ".cpp": "cpp", ".cc": "cpp", ".cxx": "cpp", ".hpp": "cpp", ".hh": "cpp",
+    ".hxx": "cpp", ".java": "java", ".kt": "kotlin", ".kts": "kotlin", ".scala": "scala",
+    ".go": "go", ".rs": "rs", ".rb": "rb", ".php": "php", ".cs": "cs", ".swift": "swift",
+    ".m": "objc", ".mm": "objc", ".dart": "dart", ".jl": "julia", ".lua": "lua",
+    ".pl": "pl", ".pm": "pl", ".r": "r",
+    ".f": "fortran", ".f90": "fortran", ".f95": "fortran", ".for": "fortran",
+    ".vhd": "vhdl", ".vhdl": "vhdl", ".sv": "sv", ".asm": "asm", ".s": "asm",
 }
 
+# Uzantisiz bilinen adlar (kucuk harf basename) -> "text"; citation.cff uzantili oldugu icin yaml kalir.
 OZEL_ADLAR = {
-    "makefile": "makefile", "dockerfile": "dockerfile", "containerfile": "dockerfile",
-    "license": "text", "licence": "text", "copying": "text", "notice": "text", "authors": "text",
-    "readme": "md", "changelog": "md", "changes": "md", "citation.cff": "yaml",
-    ".gitignore": "text", ".gitattributes": "text", ".dockerignore": "text",
-    ".editorconfig": "ini", "procfile": "text", "rakefile": "rb", "gemfile": "rb",
+    "makefile": "text", "gnumakefile": "text", "dockerfile": "text", "containerfile": "text",
+    "readme": "text", "license": "text", "licence": "text", "copying": "text", "notice": "text",
+    "authors": "text", "changelog": "text", "changes": "text", "contributing": "text",
+    "gemfile": "text", "rakefile": "text", "procfile": "text", "vagrantfile": "text",
+    "justfile": "text", "brewfile": "text", "jenkinsfile": "text", "pipfile": "text",
+    ".gitignore": "text", ".gitattributes": "text", ".dockerignore": "text", ".editorconfig": "text",
+    ".npmrc": "text", ".prettierrc": "text", ".babelrc": "text", ".eslintrc": "text",
+    ".flake8": "text", ".coveragerc": "text", ".mailmap": "text", "citation.cff": "yaml",
 }
+
+
+def _uyum_etiketi(deger, ext: str = "") -> str:
+    """metin_donustur sabitlerindeki degeri kisa dil etiketine cevir (uygun degilse uzantidan turet)."""
+    if isinstance(deger, str):
+        s = deger.strip().lower()
+        if s and len(s) <= 24 and " " not in s:
+            return s
+    return ext.lstrip(".").lower() or "text"
+
+
+def _uyum_listeleri(yerel_uzanti: dict, yerel_adlar: dict) -> tuple[dict, dict]:
+    """Yerel METIN_UZANTILAR/OZEL_ADLAR + varsa metin_donustur.GENEL_METIN_UZANTILARI/UZANTISIZ_ADLAR.
+
+    Boylece U1'in genel metin ailesi listesiyle iki taraf senkron kalir (import yoksa/bozuksa yerel
+    listeler yeter). U1'in sozlugu deger (dil etiketi) veya yalniz uzanti koleksiyonu olabilir.
+    """
+    uzanti = dict(yerel_uzanti)
+    adlar = dict(yerel_adlar)
+    try:
+        import metin_donustur as _md
+    except Exception:
+        return uzanti, adlar
+    genel = getattr(_md, "GENEL_METIN_UZANTILARI", None)
+    if isinstance(genel, dict):
+        for k, v in genel.items():
+            ext = "." + str(k).strip().lower().lstrip(".")
+            if ext not in uzanti:
+                uzanti[ext] = _uyum_etiketi(v, ext)
+    elif genel:
+        try:
+            for k in genel:
+                ext = "." + str(k).strip().lower().lstrip(".")
+                if ext not in uzanti:
+                    uzanti[ext] = _uyum_etiketi(None, ext)
+        except TypeError:
+            pass
+    adsiz = getattr(_md, "UZANTISIZ_ADLAR", None)
+    if isinstance(adsiz, dict):
+        for k, v in adsiz.items():
+            ad = str(k).strip().lower()
+            if ad and ad not in adlar:
+                adlar[ad] = _uyum_etiketi(v, "")
+    elif adsiz:
+        try:
+            for k in adsiz:
+                ad = str(k).strip().lower()
+                if ad and ad not in adlar:
+                    adlar[ad] = "text"
+        except TypeError:
+            pass
+    return uzanti, adlar
+
+
+METIN_UZANTILAR, OZEL_ADLAR = _uyum_listeleri(METIN_UZANTILAR, OZEL_ADLAR)
 
 GIRIS_ADLARI = {"main.py", "app.py", "__main__.py"}
-GIZLI_ADLAR = {".env", ".npmrc", ".pypirc", ".netrc", ".htpasswd"}
-GIZLI_ONEKLER = ("id_rsa", "id_ed25519", "id_dsa", "id_ecdsa")
-GIZLI_SONLAR = (".pem", ".key", ".p12", ".pfx", ".kdbx", ".jks", ".keystore")
+# Gizli ad kurali (gizlilik_tara.dosya_adi_reddi ile ayni kume; modul yoksa yedek liste devrede):
+# .env, .env.*, id_rsa(.*), id_ed25519(.*), *.pem, *.key, *.p12, *.pfx, *.kdbx,
+# credentials*.json, service_account*.json. (.npmrc vb. metin sayfasidir; icerik redakte edilir.)
+GIZLI_ADLAR = {".env"}
+GIZLI_ONEKLER = ("id_rsa", "id_ed25519")
+GIZLI_SONLAR = (".pem", ".key", ".p12", ".pfx", ".kdbx")
 
 
 # --------------------------------------------------------------------------- #
@@ -117,15 +204,18 @@ def _gizli_ad(rel: str) -> tuple[bool, str]:
                 pass
     except Exception:
         pass
-    low = ad.lower()
+    low = ad.lower().rstrip(" .")
     if low in GIZLI_ADLAR or low.startswith(".env."):
-        return True, "gizli dosya adi (.env)"
-    if low.startswith(GIZLI_ONEKLER):
-        return True, "gizli anahtar dosyasi (id_*)"
-    if low.endswith(GIZLI_SONLAR):
+        return True, "gizli dosya adi (.env/.env.*)"
+    if any(low == p or low.startswith(p + ".") for p in GIZLI_ONEKLER):
+        return True, "gizli anahtar dosyasi (id_rsa/id_ed25519)"
+    uz = Path(low).suffix
+    if uz in GIZLI_SONLAR:
         return True, "gizli anahtar/sertifika uzantisi"
-    if fnmatch.fnmatchcase(low, "credentials*.json") or fnmatch.fnmatchcase(low, "service_account*.json"):
-        return True, "kimlik bilgisi json"
+    if low.startswith("credentials") and low.endswith(".json"):
+        return True, "kimlik bilgisi json (credentials*.json)"
+    if low.startswith("service_account") and low.endswith(".json"):
+        return True, "servis hesabi anahtari json (service_account*.json)"
     return False, ""
 
 
@@ -148,8 +238,17 @@ def _dil_bul(rel: str) -> tuple[str | None, str]:
 
 
 def _ikili_uzanti(rel: str) -> bool:
+    """Ikili/kisaltilmis dosya mi? Metin/kod listesi (METIN_UZANTILAR + OZEL_ADLAR) her zaman onceliklidir."""
     low = rel.lower()
-    return _uzanti(rel) in IKILI_UZANTILAR or low.endswith(".min.js") or low.endswith(".min.css")
+    if low.endswith(".min.js") or low.endswith(".min.css"):
+        return True
+    ad = low.rsplit("/", 1)[-1]
+    if ad in OZEL_ADLAR:
+        return False
+    ext = _uzanti(rel)
+    if ext == ".py" or ext in METIN_UZANTILAR:
+        return False
+    return ext in IKILI_UZANTILAR
 
 
 # --------------------------------------------------------------------------- #
@@ -367,6 +466,169 @@ def _repo_kopyala(space: Path, repo_dir: Path, slug: str, uyarilar: list[str]) -
 
 
 # --------------------------------------------------------------------------- #
+# Guvenli zip acma (U5 intake: .zip -> sources/repos/<slug>/)
+# --------------------------------------------------------------------------- #
+ZIP_PARCA = 64 * 1024
+ZIP_MAKS_ORAN = 100.0
+ZIP_ORAN_ESIK_BAYT = 10 * 1024 * 1024
+ZIP_ATLANAN_MAX = 20
+
+
+def _zip_mb(bayt: int) -> str:
+    return f"{bayt / 1048576:.1f}"
+
+
+def _zip_guvenli_yol(ad: str) -> tuple:
+    """Zip uye adini guvenli parcalara cevir: (parcalar | None, atlama_nedeni).
+
+    `\\` -> `/`; mutlak yol/surucu (`/x`, `C:/x`) ve `..` bileseni -> None (atlanir);
+    `.` ve bos parcalar atilir; `__MACOSX/`, `.DS_Store`, `Thumbs.db` -> None.
+    """
+    s = (ad or "").replace("\\", "/")
+    if s.startswith("/") or re.match(r"^[A-Za-z]:", s):
+        return None, f"{ad} (mutlak yol)"
+    parcalar: list[str] = []
+    for p in s.split("/"):
+        if p in ("", "."):
+            continue
+        if p == "..":
+            return None, f"{ad} (ust dizin)"
+        parcalar.append(p)
+    if not parcalar:
+        return None, f"{ad} (bos ad)"
+    if any(p.lower() in (".ds_store", "thumbs.db") for p in parcalar):
+        return None, ad
+    if "__MACOSX" in parcalar:
+        return None, ad
+    return parcalar, ""
+
+
+def zip_coz(zip_path: Path, hedef_dir: Path, max_uyeler: int = 5000, max_boyut_mb: int = 200) -> dict:
+    """Guvenli zip acici (stdlib zipfile): tum guvenlik kontrolleri burada.
+
+    Limitler / kontroller:
+      - Bozuk veya acilamayan zip -> ValueError("geçersiz zip: …")
+      - Uye sayisi > max_uyeler veya acilmis toplam boyut > max_boyut_mb ->
+        ValueError("zip çok büyük: N üye / M MB")
+      - Sıkıştırma oranı > 100x (acilmis/sikistirilmis > 100 ve acilmis > 10 MB) ->
+        ValueError("zip bomb şüphesi")
+      - Şifreli uye (flag_bits & 0x1) -> ValueError("zip şifreli")
+      - Yol guvenligi: `\\` -> `/`; `..` bileseni, mutlak yol/surucu (`/x`, `C:/x`) -> uye atlanir;
+        yalniz dosya uyeleri (dizinler sessizce atlanir); `__MACOSX/`, `.DS_Store`, `Thumbs.db` atlanir.
+      - Tek kok klasor: tum gecerli dosyalar tek bir ust klasorun altindaysa (ör. `proje-main/...`)
+        o klasor kirpilir (icerik dogrudan hedef_dir'e cikar), `kok_kirpildi=True`.
+      - Parca parca (64 KB) kopyalama; hedef yol `hedef_dir.resolve()` altinda mi dogrulanir;
+        var olan dosyanin uzerine yazilmaz, tekil ad uretilir (`ad-2`, `ad-3`…).
+
+    Donus: {"dosya": int, "bayt": int, "atlanan": [uye adlari…] (en fazla 20), "kok_kirpildi": bool}
+    """
+    zip_path = Path(zip_path)
+    hedef_dir = Path(hedef_dir)
+    try:
+        max_uye = int(max_uyeler)
+    except (TypeError, ValueError):
+        max_uye = 5000
+    try:
+        max_bayt = int(float(max_boyut_mb) * 1024 * 1024)
+    except (TypeError, ValueError):
+        max_bayt = 200 * 1024 * 1024
+    max_bayt = max(0, max_bayt)
+    try:
+        zf = zipfile.ZipFile(zip_path, "r")
+    except (zipfile.BadZipFile, OSError, ValueError) as e:
+        raise ValueError(f"geçersiz zip: {e}") from e
+    with zf:
+        try:
+            infolar = zf.infolist()
+        except Exception as e:
+            raise ValueError(f"geçersiz zip: {e}") from e
+        n_uye = len(infolar)
+        bildirilen = sum(max(0, int(i.file_size or 0)) for i in infolar)
+        if n_uye > max_uye or bildirilen > max_bayt:
+            raise ValueError(f"zip çok büyük: {n_uye} üye / {_zip_mb(bildirilen)} MB")
+        for info in infolar:
+            if int(getattr(info, "flag_bits", 0) or 0) & 0x1:
+                raise ValueError("zip şifreli")
+        for info in infolar:
+            if info.is_dir():
+                continue
+            boyut = max(0, int(info.file_size or 0))
+            sikis = max(0, int(info.compress_size or 0))
+            if boyut > ZIP_ORAN_ESIK_BAYT and (sikis == 0 or (boyut / sikis) > ZIP_MAKS_ORAN):
+                raise ValueError("zip bomb şüphesi")
+        atlanan: list[str] = []
+        adaylar: list[tuple] = []
+        for info in infolar:
+            if info.is_dir():
+                continue
+            parcalar, neden = _zip_guvenli_yol(info.filename)
+            if parcalar is None:
+                atlanan.append(neden or info.filename)
+                continue
+            adaylar.append((info, parcalar))
+        kok_kirpildi = False
+        if adaylar and all(len(p) >= 2 for _i, p in adaylar):
+            if len({p[0] for _i, p in adaylar}) == 1:
+                kok_kirpildi = True
+                adaylar = [(i, p[1:]) for i, p in adaylar]
+        hedef_dir.mkdir(parents=True, exist_ok=True)
+        kok_r = hedef_dir.resolve()
+        dosya = 0
+        toplam = 0
+        for info, parcalar in adaylar:
+            try:
+                hedef = (kok_r / Path(*parcalar)).resolve()
+                hedef.relative_to(kok_r)
+            except (ValueError, OSError):
+                atlanan.append(info.filename)
+                continue
+            if hedef == kok_r or hedef.is_dir():
+                atlanan.append(info.filename)
+                continue
+            if hedef.exists():
+                kok_ad, uzanti = hedef.stem, hedef.suffix
+                i = 2
+                while True:
+                    aday = hedef.with_name(f"{kok_ad}-{i}{uzanti}")
+                    if not aday.exists():
+                        hedef = aday
+                        break
+                    i += 1
+            try:
+                hedef.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(info, "r") as kaynak, open(hedef, "wb") as cikis:
+                    while True:
+                        parca = kaynak.read(ZIP_PARCA)
+                        if not parca:
+                            break
+                        if toplam + len(parca) > max_bayt:
+                            cikis.close()
+                            try:
+                                hedef.unlink()
+                            except OSError:
+                                pass
+                            raise ValueError(
+                                f"zip çok büyük: {n_uye} üye / {_zip_mb(toplam + len(parca))} MB")
+                        cikis.write(parca)
+                        toplam += len(parca)
+                dosya += 1
+            except ValueError:
+                raise
+            except RuntimeError as e:
+                if "encrypted" in str(e).lower() or "şifre" in str(e).lower():
+                    raise ValueError("zip şifreli") from e
+                atlanan.append(info.filename)
+            except NotImplementedError:
+                atlanan.append(info.filename)
+            except (zipfile.BadZipFile, EOFError) as e:
+                raise ValueError(f"geçersiz zip: {e}") from e
+            except OSError:
+                atlanan.append(info.filename)
+    return {"dosya": dosya, "bayt": toplam, "atlanan": atlanan[:ZIP_ATLANAN_MAX],
+            "kok_kirpildi": kok_kirpildi}
+
+
+# --------------------------------------------------------------------------- #
 # Siniflandirma + md kurulumu
 # --------------------------------------------------------------------------- #
 def _bos_kayit(rel: str, slug: str, kind: str, lang: str) -> dict:
@@ -381,11 +643,13 @@ def _dosya_isle(repo_dir: Path, rel: str, slug: str, max_bayt: int) -> dict:
     if gizli:
         r = _bos_kayit(rel, slug, "secret", lang_tahmin)
         return r
-    if _ikili_uzanti(rel):
+    # metin/kod listesi oncelikli: listede olan uzanti ikili listesinde de olsa metin sayfasi olur
+    low = rel.lower()
+    if low.endswith(".min.js") or low.endswith(".min.css"):
         return _bos_kayit(rel, slug, "atlandi", _uzanti(rel).lstrip(".") or "-")
     dil, sinif = _dil_bul(rel)
     if dil is None:
-        return _bos_kayit(rel, slug, "atlandi", lang_tahmin)
+        return _bos_kayit(rel, slug, "atlandi", (_uzanti(rel).lstrip(".") or "-") if _ikili_uzanti(rel) else lang_tahmin)
     p = repo_dir / rel
     try:
         st = p.stat()

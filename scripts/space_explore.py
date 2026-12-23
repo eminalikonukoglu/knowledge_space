@@ -656,6 +656,7 @@ def make_context(orig, qset, width=CONTEXT_CHARS):
 
 
 def cmd_search(space, query, k, budget, kind_filter=None):
+    """Lexical arama: `index/lexical.sqlite` (FTS5) güncelse hızlı yol; değilse eski BM25 (fallback)."""
     t0 = time.time()
     mfs = meta_files(space)
     if not mfs:
@@ -674,51 +675,72 @@ def cmd_search(space, query, k, budget, kind_filter=None):
         return 2
     qset = set(qterms)
     N = 0
-    total_len = 0
     df = {t: 0 for t in qterms}
-    matched = []
-    for mf in mfs:
-        with open(mf, encoding="utf-8", errors="replace") as f:
-            for idx, line in enumerate(f):
-                if not line.strip():
+    top = []
+    matched_count = 0
+    hizli = False
+    # 1) FTS5 hızlı yolu (lazy import; db yok/eski/hata → sessizce fallback)
+    try:
+        import lexical_indeks as li
+        if li.db_hazir_mi(space):
+            res = li.ara(space, qterms, k=k, kind=kind_filter)
+            N = int(res.get("N") or 0)
+            df_res = res.get("df") if isinstance(res.get("df"), dict) else {}
+            df = {t: int(df_res.get(t, 0) or 0) for t in qterms}
+            matched_count = int(res.get("eslesen") or 0)
+            top = list(res.get("top") or [])
+            hizli = True
+    except Exception:
+        hizli = False
+    if not hizli:
+        # 2) eski yol: _all.meta.jsonl satır satır BM25 (db yoksa/eskiyse/hatalıysa)
+        N = 0
+        total_len = 0
+        df = {t: 0 for t in qterms}
+        matched = []
+        for mf in mfs:
+            with open(mf, encoding="utf-8", errors="replace") as f:
+                for idx, line in enumerate(f):
+                    if not line.strip():
+                        continue
+                    try:
+                        r = json.loads(line)
+                    except Exception:
+                        continue
+                    if not isinstance(r, dict):
+                        continue
+                    if not _kind_eslesir(r.get("kind"), kind_filter):
+                        continue
+                    N += 1
+                    toks = tokens(r.get("text") or "")
+                    dl = len(toks)
+                    total_len += dl
+                    hits = {}
+                    for tok in toks:
+                        if tok in qset:
+                            hits[tok] = hits.get(tok, 0) + 1
+                    if hits:
+                        for t in hits:
+                            df[t] += 1
+                        matched.append((idx, dl, hits, r))
+        avgdl = total_len / max(1, N)
+        scored = []
+        for idx, dl, hits, r in matched:
+            sc = 0.0
+            for t, tf in hits.items():
+                if df[t] <= 0:
                     continue
-                try:
-                    r = json.loads(line)
-                except Exception:
-                    continue
-                if not isinstance(r, dict):
-                    continue
-                if not _kind_eslesir(r.get("kind"), kind_filter):
-                    continue
-                N += 1
-                toks = tokens(r.get("text") or "")
-                dl = len(toks)
-                total_len += dl
-                hits = {}
-                for tok in toks:
-                    if tok in qset:
-                        hits[tok] = hits.get(tok, 0) + 1
-                if hits:
-                    for t in hits:
-                        df[t] += 1
-                    matched.append((idx, dl, hits, r))
-    avgdl = total_len / max(1, N)
-    scored = []
-    for idx, dl, hits, r in matched:
-        sc = 0.0
-        for t, tf in hits.items():
-            if df[t] <= 0:
-                continue
-            idf = math.log(1.0 + (N - df[t] + 0.5) / (df[t] + 0.5))
-            sc += idf * (tf * (K1 + 1.0)) / (tf + K1 * (1.0 - B + B * dl / avgdl))
-        scored.append((sc, idx, r))
-    scored.sort(key=lambda x: (-x[0], x[1]))
+                idf = math.log(1.0 + (N - df[t] + 0.5) / (df[t] + 0.5))
+                sc += idf * (tf * (K1 + 1.0)) / (tf + K1 * (1.0 - B + B * dl / avgdl))
+            scored.append((sc, idx, r))
+        scored.sort(key=lambda x: (-x[0], x[1]))
+        top = scored[:k]
+        matched_count = len(matched)
     elapsed = time.time() - t0
-    term_str = ", ".join(f"{t} (df {fmt_n(df[t])})" for t in qterms)
+    term_str = ", ".join(f"{t} (df {fmt_n(df.get(t, 0))})" for t in qterms)
     kind_head = f" · [kind={str(kind_filter).strip().lower()}]" if kind_filter else ""
     head = (f"sorgu: \"{clean_text(query)}\" · {fmt_n(N)} chunk{kind_head} · terimler: {term_str} · "
-            f"{fmt_n(len(matched))} eşleşme · {elapsed:.2f} sn")
-    top = scored[:k]
+            f"{fmt_n(matched_count)} eşleşme · {elapsed:.2f} sn")
     lines = [head]
     if not top:
         lines += [
@@ -730,7 +752,7 @@ def cmd_search(space, query, k, budget, kind_filter=None):
         ]
         finish("\n".join(lines), budget)
         return 0
-    missing = [t for t in qterms if df[t] == 0]
+    missing = [t for t in qterms if df.get(t, 0) == 0]
     if missing:
         lines.append(f"not: eşleşmeyen terim(ler): {', '.join(missing)} (df 0)")
     for rank, (sc, _idx, r) in enumerate(top, 1):
@@ -741,8 +763,8 @@ def cmd_search(space, query, k, budget, kind_filter=None):
         loc_s = f" · {loc}" if loc else ""
         lines.append(f"{rank}. [{sc:.2f}] {book} {page_tag(r)}{kind_s}{loc_s}")
         lines.append(f"   {make_context(r.get('text') or '', qset)}")
-    if len(matched) > len(top):
-        lines.append(f"(ilk {len(top)} / {fmt_n(len(matched))} eşleşme; --k N ile artırın)")
+    if matched_count > len(top):
+        lines.append(f"(ilk {len(top)} / {fmt_n(matched_count)} eşleşme; --k N ile artırın)")
     lines.append("atıf: [K: kitap, s.X] · Excel: [K: kitap, s.Sayfa!C2] · kod: [K: repo/yol, Lx-Ly] — tam metin için: read <kitap> <sayfa>")
     finish("\n".join(lines), budget)
     return 0

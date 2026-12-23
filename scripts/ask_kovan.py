@@ -38,8 +38,8 @@ KAR_PER_TOKEN = 4
 # Reranker pencere duzeltmesi (Dalga C): tam metin meta sonrasi CrossEncoder(max_length=512) uzun
 # chunk'ta skorlari cokertiyordu (xtra17: 0.8461 -> 0.0213). Her aday W=500 kar / adim=250 kar
 # pencerelere bolunur, tum (soru, pencere) ciftleri tek predict'te skorlanir; aday skoru = max.
-RERANK_PENCERE_KAR = 500
-RERANK_ADIM_KAR = 250
+RERANK_PENCERE_KAR = 700
+RERANK_ADIM_KAR = 350
 
 def pencere_bol(text, W=RERANK_PENCERE_KAR, stride=RERANK_ADIM_KAR):
     """Metni W karakterlik, stride adimli kayan pencerelere boler (reranker icin).

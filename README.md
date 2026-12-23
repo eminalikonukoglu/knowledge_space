@@ -26,8 +26,8 @@ PDF Toplama ──► Bütünlük Denetimi ──► Markdown ──► Çift İ
 ```
 
 **Hibrit yönlendirici (proje kalbi):**
-1. Vektör arama (bge-m3) + çapraz-encoder rerank (bge-reranker-v2-m3; tam chunk 500 kar / 250 adım pencerelerle taranır, skor = pencere max'ı)
-2. En iyi rerank skoru ≥ **etkin eşik** → **KOVAN native**: sayfa kanıtlı, `[K1..K5]` alıntılı cevap (`KOVAN_RR_ESIK` env > `outputs/logs/esik_kalibrasyon.json` > 0,15; aero-control **0,19**, makine-ogrenmesi **0,03**)
+1. Vektör arama (bge-m3) + çapraz-encoder rerank (bge-reranker-v2-m3; chunk 700 kar / 350 adım pencerelerle taranır, skor = pencere max'ı)
+2. En iyi rerank skoru ≥ **etkin eşik** → **KOVAN native**: sayfa kanıtlı, `[K1..K5]` alıntılı cevap (`KOVAN_RR_ESIK` env > `outputs/logs/esik_kalibrasyon.json` > 0,15; aero-control **0,33**, makine-ogrenmesi **0,03**)
 3. Skor < etkin eşik → **LightRAG fallback**: graf-topluluk sentezi (OpenAI-uyumlu shim üzerinden)
 4. İkisi de boşsa → **dürüst red** ("kaynaklarda yok") — halüsinasyon kapısı
 
@@ -36,11 +36,13 @@ PDF Toplama ──► Bütünlük Denetimi ──► Markdown ──► Çift İ
 | Katman | Ölçüm | Doğrulama |
 |--------|-------|-----------|
 | Korpus | **90 eser** — 87 doğrulanmış PDF / 25.965 sayfa + 3 md-kökenli eser | SHA256 örnekleme; DRM/yanlış eşleşmeler `rejected\` altında ayrı; 44 açık erişimli PDF 3 dalgada eklendi (`korpus_genisletme*.md`); naval OCR 420 s. (`docs/naval_ocr.md`) |
-| Vektör indeks | **24.216 chunk × 1024** (90 eser, **90/90 sayfa/blok işaretli**, tam metin meta) | md↔indeks 90/90 birebir uyum; `_all` tekil (24.219 − 3 kopya); meta 54,9 MB |
+| Vektör indeks | **56.050 chunk × 1024** (90 eser, **90/90 sayfa/blok işaretli**, tam metin meta, **chunk v2: her chunk ≤1200 kar**) | md↔indeks 90/90 uyum; `_all` tekil (56.286 − 236 kopya); meta 57,0 MB · npy 218,9 MB |
+| Kapsam (her şeyi işle) | **141 uzantı + repo klasörü + `.zip` + görseller + bilinmeyen (ikili katalog)** | ofis (xlsx/xlsm/xls/ods/pptx/csv/tsv/html/epub/ipynb), genel metin ~50 uzantı, `.py` AST, repo/zip, görseller model API'siyle **ayrıntılı Türkçe açıklama** (`kind:"image"`); `_desteklenmeyen` kalktı; `docs/veri_kapsami_7_2026-12-23.md` |
+| Lexical arama | **FTS5 `index/lexical.sqlite`** (56.050 chunk, 89,6 MB) — `search` **0,30 sn** (önce 12,2 sn) | `scripts/lexical_indeks.py`; `space_pack` otomatik tazeler; db yoksa eski BM25 fallback |
 | Bilgi grafiği | **120.330 varlık / 91.314 ilişki** (90 eser, %100 kanonik tip) | 14.066 `kind=book` penceresinden kanıt sütunlu çıkarım + `graf_norm` (LLM grafı yalnız book) |
 | Kanıt→sayfa | **91.314 kenar → %89,3 sayfa eşleşmesi** (81.534; `index/edge_pages.tsv`) | `kanit_sayfa.py`; `entity` çıktısı `kitap s.N` gösterir |
 | Fact-cards (Kaldıraç 3) | **117.631 varlık kartı × 1024d float16** (229,7 MB) | tüm varlıklar kapsanır; kart→sayfa `cards.pages.tsv` (91.381 satır, %77,7) |
-| Altın soru eval | **30/30 atıflı doğru · 29 native + 1 fallback · 0 RED · 0 hata** (medyan 43,4 sn/soru; 90 eserli korpus; etkin eşik **0,19**) | `outputs/testler/faz1_kabul_30.md` · `docs/faz1_kabul_30.md` |
+| Altın soru eval | **30/30 atıflı doğru · 29 native + 1 fallback · 0 RED · 0 hata** (medyan 17,3 sn/soru; 90 eserli korpus; etkin eşik **0,33**) | `outputs/testler/faz1_kabul_30.md` · `docs/faz1_kabul_30.md` |
 | **İkinci petek** (`makine-ogrenmesi`) | 6 arXiv makalesi → **83 chunk · 926 varlık · 868 ilişki · 857 kart**; eval **10 soru: 6 native + 4 LightRAG-fallback, 0 RED** | `docs/ikinci_petek_kaniti.md` · `docs/ikinci_petek_eval.md` |
 | Motor yarışı | KOVAN native ↔ LightRAG: **ikisi de 3/3** | tamamlayıcı motorlar analizi (`docs/motor_yarisi_analiz.md`) |
 | LLM maliyeti | **0** (harness kanalı, 15 paralel / 0 hata) | `docs/hiz_kalibrasyon.md` |
@@ -113,10 +115,12 @@ python scripts/metin_donustur.py                  # .txt/.md/.docx/.xlsx/.pptx/.
 python scripts/kod_donustur.py                    # .py -> Python AST sembol sayfaları + symbols.jsonl (stdlib)
 python scripts/repo_donustur.py --repo <klasör> --ad <slug>   # repo klasörü -> cleaned + repo_map + files.tsv
 python scripts/gizlilik_tara.py spaces/aero-control --kuru-kosu   # secret redaksiyonu + makro/OLE/zip-bomb denetimi (salt okunur)
+python scripts/gorsel_donustur.py spaces/aero-control   # görseller -> model API'siyle ayrıntılı Türkçe açıklama (kind:image); metin_donustur de çağırır
 
 # 5) İndeksler
 python scripts/meta_onar.py spaces/aero-control   # eski 500-kar meta -> tam metin (yeniden gömme yok; npy'a dokunmaz)
-python scripts/build_vector_index.py              # bge-m3 embedding (stamp/md_sha1 tazelikli)
+python scripts/build_vector_index.py              # bge-m3 embedding (chunk v2 ≤1200 kar; stamp/md_sha1 tazelikli)
+python scripts/lexical_indeks.py spaces/aero-control   # FTS5 lexical arama indeksi (index/lexical.sqlite; space_pack de tazeler)
 python scripts/batch_extract.py --workers 12      # ontology-constrained graf çıkarımı
 python scripts/graf_norm.py                       # tip kanonikleştirme
 python scripts/build_fact_cards.py                # Kaldıraç 3: graf → varlık kartları + embedding
@@ -218,8 +222,9 @@ knowledge_space/
 | [`docs/ikinci_petek_eval.md`](docs/ikinci_petek_eval.md) | İkinci petek eval (10 soru) + LightRAG fallback kurulumu ve sonuçları |
 | [`docs/kart_verisi.md`](docs/kart_verisi.md) | Kart verisi: tüm varlıklar, float16, kart→sayfa (`cards.pages.tsv`) |
 | [`docs/kaynak_dogrulama.md`](docs/kaynak_dogrulama.md) | 30 altın sorunun `kaynak_yer` otomatik doğrulaması (24 OK · 6 düzeltildi · 0 açık) |
-| [`docs/esik_kalibrasyon.md`](docs/esik_kalibrasyon.md) | Hibrit rr eşiği otomatik kalibrasyonu: 6. tur (tam metin + reranker pencere) → öneri **0,19**, güvenli aralık [0,138, 0,260] (önceki 0,12); ikinci petek 0,03 |
-| [`docs/olcek_notu.md`](docs/olcek_notu.md) | Ölçek benchmark'ı: brute-force / mmap / LanceDB IVF-PQ + 500k projeksiyonu |
+| [`docs/esik_kalibrasyon.md`](docs/esik_kalibrasyon.md) | Hibrit rr eşiği otomatik kalibrasyonu: 7. tur (chunk v2 ≤1200 + pencere 700/350) → öneri **0,33**, güvenli aralık [0,258, 0,429] (önceki 0,19 → 0,12); ikinci petek 0,03 |
+| [`docs/olcek_notu.md`](docs/olcek_notu.md) | Ölçek benchmark'ı: brute-force / mmap / LanceDB IVF-PQ + 500k projeksiyonu; §5 boyutlar (chunk v2) + §5.1 FTS5 lexical arama |
+| [`docs/veri_kapsami_7_2026-12-23.md`](docs/veri_kapsami_7_2026-12-23.md) | **7. tur:** chunk v2 (≤1200 kar; 24.216 → 56.286 chunk) · kapsam 141 uzantı + repo + zip + görseller + ikili katalog · görsel tasviri (model API) · FTS5 arama · eşik 0,33 · eval 30/30 · 515 test |
 | [`docs/ram_analizi.md`](docs/ram_analizi.md) | Sistem RAM analizi: kaynak bazlı dağılım, KOVAN bileşen profili, kurallar (`scripts/ram_analizi.py`) |
 | [`docs/korpus_genisletme.md`](docs/korpus_genisletme.md) | Korpus genişletme 1. dalga: 14 yeni açık erişimli PDF + eksik başlık araştırması |
 | [`docs/korpus_genisletme_2.md`](docs/korpus_genisletme_2.md) | Korpus genişletme 2. dalga: 12 kısa açık erişimli PDF (276 sayfa; NASA NTRS + arXiv) |
@@ -234,7 +239,8 @@ knowledge_space/
 | [`docs/kod_donustur.md`](docs/kod_donustur.md) | Kod/repo: Python AST sembol sayfaları, `symbols.tsv`, repo haritası, `symbol/def/repo` |
 | [`docs/gizlilik_tara.md`](docs/gizlilik_tara.md) | Gizlilik tarayıcısı: secret redaksiyonu, dosya adı reddi, makro/OLE/zip-bomb/harici formül |
 | [`docs/butunluk_duzeltmeleri.md`](docs/butunluk_duzeltmeleri.md) | `marker_runner` tazelik + native kalite kapısı + dilimli OCR; `batch_extract` state budama/temizleme/kind filtresi |
-| [`docs/temsil_derinligi_uygulama.md`](docs/temsil_derinligi_uygulama.md) | Tam metin meta, tazelik damgası, `meta_onar`, prompt bütçesi, reranker pencere düzeltmesi |
+| [`docs/temsil_derinligi_uygulama.md`](docs/temsil_derinligi_uygulama.md) | Tam metin meta, tazelik damgası, `meta_onar`, prompt bütçesi, **chunk v2 (≤1200 kar)**, reranker pencere düzeltmesi (700/350) |
+| [`docs/gorsel_donustur.md`](docs/gorsel_donustur.md) | Görsel dönüştürücü: harness model API'si `files=[{"uri": "data:…"}]` ile ayrıntılı Türkçe tasvir (`kind:"image"`), hata sayfası, `--redo` |
 | [`docs/korpus_ogutme_3_2026-12-22.md`](docs/korpus_ogutme_3_2026-12-22.md) | 6. tur veri kapanışı: 18 PDF + naval OCR + tam metin + graf/kart + kalibrasyon + eval (72 → 90 eser) |
 | [`docs/sistem_denetimi_2026-12-21.md`](docs/sistem_denetimi_2026-12-21.md) | Vizyon uyum denetimi + boşluk listesi (P1-P4) + canlı test bulguları |
 
@@ -259,7 +265,8 @@ knowledge_space/
 - [x] **Korpus 72 → 90 eser (6. tur):** 18 açık PDF (12 NASA + 6 arXiv, 277 s.) + naval OCR md (420 s., 362 chunk) → 24.216 chunk · 120.330 varlık · 91.314 ilişki · 117.631 kart; eşik **0,19**; eval 30/30 (29 native + 1 fallback) (`docs/korpus_ogutme_3_2026-12-22.md`)
 - [x] **Hafif panel:** `scripts/kovan_panel.py` — kuyruk, kaynaklar (CPU/RAM/GPU/disk/süreçler), çıktılar, her tür dosya/klasör yükleme (`docs/panel.md`)
 - [ ] Korpusu 100 eser planına ulaştırmak — **90/100** (Johnson/Prouty, Kailath, Angelov için açık kopya yok — kanıtlı)
-- [ ] 5 bozuk OCR kitabın yeniden OCR'ı (gate işaretledi; ayrı GPU gece işi) · tree-sitter çok dil (P1-1) · çağrı grafiği / toc onarımı / kart kanıtı (P1)
+- [x] **7. tur — Chunk v2 + her şeyi işle + görsel + FTS5 (2026-12-23):** `MAX_CHARS 1200` (24.216 → **56.286 chunk**, `_all` 56.050; max 1.200; içerik kaybı 0) · kapsam **141 uzantı** + repo + `.zip` + **görseller (model API'siyle ayrıntılı Türkçe tasvir, `kind:"image"`)** + bilinmeyen (ikili katalog) — `_desteklenmeyen` kalktı · `gorsel_donustur.py` · `lexical_indeks.py` (FTS5; `search` 12,2 → 0,30 sn) · reranker pencere 700/350 → eşik **0,33** · eval **30/30** · **515 test** (`docs/veri_kapsami_7_2026-12-23.md`)
+- [ ] 5 bozuk OCR kitabın yeniden OCR'ı (gate işaretledi; ayrı GPU gece işi) · tree-sitter çok dil (P1-1) · çağrı grafiği / toc onarımı / kart kanıtı (P1) · zip içi Office/PDF · ses/video transkripsiyon
 - [x] **Hibrit eşik otomatik kalibrasyonu:** `esik_kalibrasyon.py` (in-domain 30 + OOD 25 sorgu) → öneri **0.12**, güvenli aralık [0.0569, 0.2551]; `hybrid_ask` etkin eşiği `env > kalibrasyon json > 0.15` önceliğiyle okur; 21 test
 - [x] **`kaynak_yer` doğrulaması:** 24 OK · 6 düzeltildi · 0 açık (ac002, xtra2, xtra3 yeni 14 kitapla çözüldü)
 - [ ] `kaynak_yer` insan onayı (otomatik doğrulama tamam; insan onayı sütunu boş) · eval setini 30→50 soruya büyütme

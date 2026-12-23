@@ -116,9 +116,11 @@ def _jsonl(p: Path):
     return [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines() if l.strip()]
 
 
+# chunk v2 (7. tur): MAX_CHARS=1200; sayfa metinleri <=1200 secildi ki her sayfa tek chunk olsun
+# (komsu sayfalar toplami >1200 -> ayri chunk; eski 3/2/1 chunk sayilari korunur).
 TEMEL = {
-    "alfa": [(1, "A1 " + "a" * 1300), (2, "A2 " + "b" * 1300), (3, "A3 " + "c" * 1300)],
-    "beta": [(1, "B1 " + "d" * 1400), (2, "B2 " + "e" * 1400)],
+    "alfa": [(1, "A1 " + "a" * 1150), (2, "A2 " + "b" * 1150), (3, "A3 " + "c" * 1150)],
+    "beta": [(1, "B1 " + "d" * 1150), (2, "B2 " + "e" * 1150)],
     "gama": [(1, "G1 " + "f" * 600)],
 }
 
@@ -253,7 +255,7 @@ class TestMetaOnarTemel(unittest.TestCase):
         self.assertEqual(r["satirlar"], {"kitap_toplami": 6, "all_oncesi": 6, "all_sonrasi": 6,
                                          "kopya_sayisi": 0})
         self.assertEqual(r["metin"]["satir_sayisi"], 6)
-        self.assertGreater(r["metin"]["max"], 1400)
+        self.assertGreater(r["metin"]["max"], 1000)
 
     def test_cli_kuru_kosu_ozet_ve_yazmama(self):
         _temel_space(self.tmp)
@@ -298,8 +300,8 @@ class TestMetaOnarTazelikVeMaske(unittest.TestCase):
         beta_npy_once = beta["npy"].read_bytes()
         # beta md'si degisti: 3 sayfa -> 3 chunk; eski npy 2 satir -> uyumsuz
         beta["md"].write_text(
-            "<!-- s.1 -->\n" + "Y1 " + "x" * 1300 + "\n\n<!-- s.2 -->\n" + "Y2 " + "y" * 1300 +
-            "\n\n<!-- s.3 -->\n" + "Y3 " + "z" * 1300 + "\n", encoding="utf-8")
+            "<!-- s.1 -->\n" + "Y1 " + "x" * 1150 + "\n\n<!-- s.2 -->\n" + "Y2 " + "y" * 1150 +
+            "\n\n<!-- s.3 -->\n" + "Y3 " + "z" * 1150 + "\n", encoding="utf-8")
         r = MO.isle(self.tmp)
         self.assertEqual(r["yeniden_gomme_gerekli"], ["beta"])
         self.assertIn("npy satiri 2 != chunk 3", r["yeniden_gomme_neden"]["beta"])
@@ -346,9 +348,9 @@ class TestMetaOnarTazelikVeMaske(unittest.TestCase):
     def test_tam_metin_dedupe_maskesi_500den_farkli(self):
         kok = self.tmp / "dup"
         onek = "P" * 600
-        x1 = onek + " X-kuyruk " + "a" * 700
-        x2 = onek + " Y-kuyruk " + "b" * 700     # ilk 500 ayni, tam metin farkli
-        y = "ayni-tam-metin " + "c" * 1300       # iki kitapta birebir ayni
+        x1 = onek + " X-kuyruk " + "a" * 560     # 1170 kar (tek sayfa/tek chunk)
+        x2 = onek + " Y-kuyruk " + "b" * 560     # ilk 500 ayni, tam metin farkli
+        y = "ayni-tam-metin " + "c" * 1100       # 1115 kar; iki kitapta birebir ayni
         k1 = _kitap_ekle(kok, "k1", [(1, x1), (2, y)], 1)
         k2 = _kitap_ekle(kok, "k2", [(1, x2), (2, y)], 2)
         self.assertEqual(len(k1["chunks"]), 2)
@@ -382,9 +384,9 @@ class TestMetaOnarTazelikVeMaske(unittest.TestCase):
     def test_bozuk_meta_satiri_ve_eksikler_cokmez(self):
         kok = self.tmp / "bozuk"
         vec = kok / "index" / "vector"
-        eslesen = _kitap_ekle(kok, "eslesen", [(1, "E1 " + "a" * 1300), (2, "E2 " + "b" * 1300)], 1,
+        eslesen = _kitap_ekle(kok, "eslesen", [(1, "E1 " + "a" * 1100), (2, "E2 " + "b" * 1100)], 1,
                               eski_meta=["{bozuk json", ""])
-        uyumsuz = _kitap_ekle(kok, "uyumsuz", [(1, "U1 " + "c" * 1300), (2, "U2 " + "d" * 1300)], 2,
+        uyumsuz = _kitap_ekle(kok, "uyumsuz", [(1, "U1 " + "c" * 1100), (2, "U2 " + "d" * 1100)], 2,
                               satir_sayisi=3, eski_meta=["{bozuk json", "ikinci", "ucuncu"])
         _kitap_ekle(kok, "bos", [], 3, satir_sayisi=0, eski_meta=[])
         (kok / "cleaned" / "mdsiz").mkdir(parents=True)
@@ -421,16 +423,16 @@ class TestMetaOnarTazelikVeMaske(unittest.TestCase):
     def test_v2_alanlari_py_xlsx_pptx(self):
         kok = self.tmp / "v2"
         py = _kitap_ekle(kok, "kod-py",
-                         [(1, "modul ozeti " + "m" * 1300), (2, "def slugify(s):\n" + "g" * 1300)], 1,
+                         [(1, "modul ozeti " + "m" * 1100), (2, "def slugify(s):\n" + "g" * 1100)], 1,
                          ek_meta={"kind": "py", "symbols": 1, "lines": 60, "lang": "py"},
                          semboller=[{"no": 2, "name": "slugify", "type": "function", "container": None,
                                      "line_start": 47, "line_end": 53, "signature": "def slugify(s):",
                                      "doc_chars": 3, "doc": "doc"}])
-        xl = _kitap_ekle(kok, "tablo", [(3, "| A | B |\n" + "t" * 1300)], 2,
+        xl = _kitap_ekle(kok, "tablo", [(3, "| A | B |\n" + "t" * 1100)], 2,
                          ek_meta={"kind": "xlsx", "redacted": 0, "sheets": [
                              {"no": 1, "name": "Özet", "pages": [1], "range": "A1:D12"},
                              {"no": 2, "name": "Formüller", "pages": [3], "range": "A1:D10"}]})
-        pp = _kitap_ekle(kok, "sunum", [(5, "## Slayt 1\n" + "s" * 1300)], 3,
+        pp = _kitap_ekle(kok, "sunum", [(5, "## Slayt 1\n" + "s" * 1100)], 3,
                          ek_meta={"kind": "pptx", "redacted": 0, "slides": [
                              {"no": 1, "title": "Giriş", "pages": [5], "has_notes": True}]})
         _all_kur(kok, {"kod-py": py, "tablo": xl, "sunum": pp})

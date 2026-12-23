@@ -3,7 +3,7 @@
 
 Tam metin meta sonrasi `ask_kovan.retrieve` reranker'a 2400+ kar chunk veriyordu; CrossEncoder
 (max_length=512) uzun metinde skorlari cokertiyordu (xtra17 0.8461 -> 0.0213). Cozum: aday chunk
-500 kar / stride 250 kar pencerelere bolunur, tum (soru, pencere) ciftleri TEK rr.predict
+700 kar / stride 350 kar pencerelere bolunur (chunk v2 sonrasi 2026-12-23: 500/250 yerine), tum (soru, pencere) ciftleri TEK rr.predict
 cagrisinda skorlanir, aday skoru = pencerelerinin MAKSIMUMU.
 
 Torch/model/GPU/LLM GEREKTIRMEZ: sahte emb/reranker nesneleri + temp mini index/cards.
@@ -62,39 +62,40 @@ def _metin_cak(uzunluk, parca, konum):
 
 class TestPencereBol(unittest.TestCase):
     def test_sabitler(self):
-        self.assertEqual(AK.RERANK_PENCERE_KAR, 500)
-        self.assertEqual(AK.RERANK_ADIM_KAR, 250)
+        self.assertEqual(AK.RERANK_PENCERE_KAR, 700)
+        self.assertEqual(AK.RERANK_ADIM_KAR, 350)
 
     def test_kisa_ve_bos_metin_tek_pencere(self):
         self.assertEqual(AK.pencere_bol("kisa metin"), ["kisa metin"])
         self.assertEqual(AK.pencere_bol(""), [""])
         self.assertEqual(AK.pencere_bol(None), [""])
-        tam = "x" * 500
+        tam = "x" * 700
         self.assertEqual(AK.pencere_bol(tam), [tam])
-        self.assertEqual(len(AK.pencere_bol("x" * 501)), 2)
+        self.assertEqual(len(AK.pencere_bol("x" * 701)), 2)
 
-    def test_1200_kar_dort_pencere(self):
+    def test_1200_kar_uc_pencere(self):
         t = "".join(chr(65 + (i % 26)) for i in range(1200))
-        p = AK.pencere_bol(t)   # W=500, stride=250
-        self.assertEqual(p, [t[0:500], t[250:750], t[500:1000], t[750:1200]])
-        self.assertEqual(len(p), 4)
-        self.assertEqual([len(x) for x in p], [500, 500, 500, 450])
+        p = AK.pencere_bol(t)   # W=700, stride=350
+        self.assertEqual(p, [t[0:700], t[350:1050], t[700:1200]])
+        self.assertEqual(len(p), 3)
+        self.assertEqual([len(x) for x in p], [700, 700, 500])
         self.assertTrue(all(len(x) <= AK.RERANK_PENCERE_KAR for x in p))
         self.assertTrue(p[-1].endswith(t[-50:]))
         self.assertEqual(p[-1][-1], t[-1])
-        self.assertEqual(p[0], t[:500])
-        # komsu pencereler stride kadar ortusu (250 kar)
-        self.assertEqual(p[0][250:], p[1][:250])
+        self.assertEqual(p[0], t[:700])
+        # komsu pencereler stride kadar ortusu (350 kar)
+        self.assertEqual(p[0][350:], p[1][:350])
 
     def test_uzun_metin_son_pencere_sonu_icerir(self):
         t = "".join(chr(97 + (i % 26)) for i in range(5000))
         p = AK.pencere_bol(t)
-        self.assertEqual(len(p), 19)   # 0,250,...,4500
-        self.assertTrue(all(len(x) <= 500 for x in p))
-        self.assertEqual(p[0], t[:500])
-        self.assertEqual(p[-1], t[4500:5000])
+        self.assertEqual(len(p), 14)   # 0,350,...,4550
+        self.assertTrue(all(len(x) <= 700 for x in p))
+        self.assertEqual(p[0], t[:700])
+        self.assertEqual(p[-1], t[4550:5000])
         self.assertEqual(p[-1][-1], t[-1])
-        self.assertEqual(len(AK.pencere_bol("x" * 700)), 2)   # 0-500, 250-750->700
+        self.assertEqual(len(AK.pencere_bol("x" * 700)), 1)
+        self.assertEqual(len(AK.pencere_bol("x" * 701)), 2)   # 0-700, 350-701
 
     def test_ozel_W_stride_ve_atlamali(self):
         self.assertEqual(AK.pencere_bol("abcdefghij", W=4, stride=2),
@@ -114,8 +115,8 @@ class TestRerankPuanla(unittest.TestCase):
         q = "phugoid nedir?"
         metinler = [
             _metin_cak(300, "AAA", 297),            # kisa (1 pencere) -> 0.20
-            _metin_cak(1200, "HEDEF", 745),         # uzun: 250-750 penceresi HEDEF ile biter -> 0.95
-            _metin_cak(800, "ZZZ", 797),            # son penceresi ZZZ -> 0.10
+            _metin_cak(1200, "HEDEF", 1045),        # uzun: 350-1050 penceresi HEDEF ile biter -> 0.95
+            _metin_cak(800, "ZZZ", 797),            # son penceresi (350-800) ZZZ ile biter -> 0.10
         ]
 
         def skor_fn(soru, pencere):
@@ -130,9 +131,9 @@ class TestRerankPuanla(unittest.TestCase):
 
         rr = SahteRR(skor_fn)
         skorlar = AK.rerank_puanla(rr, q, metinler)
-        # pencere sayilari: 1 + 4 + 3 = 8; tek predict cagrisi
-        self.assertEqual(rr.cagrilar, [8])
-        self.assertEqual(len(rr.ciftler), 8)
+        # pencere sayilari (W=700/350): 1 + 3 + 2 = 6; tek predict cagrisi
+        self.assertEqual(rr.cagrilar, [6])
+        self.assertEqual(len(rr.ciftler), 6)
         self.assertTrue(all(s == q for s, _p in rr.ciftler))
         # ciftler metin sirasiyla ve pencere sirasiyla
         beklenen_pencere = []
@@ -145,8 +146,8 @@ class TestRerankPuanla(unittest.TestCase):
         self.assertAlmostEqual(skorlar[0], 0.20, places=5)
         self.assertAlmostEqual(skorlar[1], 0.95, places=5)
         self.assertAlmostEqual(skorlar[2], 0.10, places=5)
-        # 1200'lik metnin 2. penceresi (250-750) tam HEDEF ile bitiyor
-        self.assertTrue(metinler[1][250:750].endswith("HEDEF"))
+        # 1200'lik metnin 2. penceresi (350-1050) tam HEDEF ile bitiyor
+        self.assertTrue(metinler[1][350:1050].endswith("HEDEF"))
         self.assertFalse(metinler[1].endswith("HEDEF"))
 
     def test_bos_liste_predict_cagirmaz(self):
@@ -183,9 +184,9 @@ class TestRetrievePencereAkisi(unittest.TestCase):
                       [0.8, 0.2, 0.0, 0.0]], dtype=np.float32)
         E /= np.linalg.norm(E, axis=1, keepdims=True)
         np.save(idxd / "_all.npy", E)
-        # 1300 kar uzun metin: 250-750 penceresi "JACKPOT" ile biter; metnin sonu 'a' (eski tam
+        # 1300 kar uzun metin: 350-1050 penceresi "JACKPOT" ile biter; metnin sonu 'a' (eski tam
         # metin skorlamasinda 0.01 alirdi, pencere max ile 0.95)
-        uzun = _metin_cak(1300, "JACKPOT", 743)
+        uzun = _metin_cak(1300, "JACKPOT", 1043)
         meta = [
             {"book": "uzun-kitap", "p0": 1, "p1": 1, "text": uzun},
             {"book": "kisa-bir", "p0": 2, "p1": 2, "text": "kisa parca KISA1"},
@@ -212,9 +213,9 @@ class TestRetrievePencereAkisi(unittest.TestCase):
         AK.emb_model = lambda: SahteEmb([1.0, 0.0, 0.0, 0.0])
         AK.rerank_model = lambda: rr
         hits = AK.retrieve("phugoid nedir?", top_k=3, cand=3)
-        # tek predict cagrisi; cift sayisi = 5 (uzun) + 1 + 1 = 7
-        self.assertEqual(rr.cagrilar, [7])
-        self.assertEqual(len(rr.ciftler), 7)
+        # tek predict cagrisi; cift sayisi = 3 (uzun, W=700/350) + 1 + 1 = 5
+        self.assertEqual(rr.cagrilar, [5])
+        self.assertEqual(len(rr.ciftler), 5)
         self.assertTrue(all(s == "phugoid nedir?" for s, _p in rr.ciftler))
         self.assertTrue(any(p.endswith("JACKPOT") for _s, p in rr.ciftler))
         # uzun chunk (vektor benzerligi zaten ilk) penceredeki 0.95 ile ilk sirada
@@ -242,7 +243,7 @@ class TestRetrievePencereAkisi(unittest.TestCase):
         AK.emb_model = lambda: SahteEmb([1.0, 0.0, 0.0, 0.0])
         AK.rerank_model = lambda: rr
         hits = AK.retrieve("soru", top_k=3, cand=3)
-        self.assertEqual(rr.cagrilar, [7])
+        self.assertEqual(rr.cagrilar, [5])
         self.assertEqual([m["book"] for m, _s in hits], ["uzun-kitap", "kisa-bir", "kisa-iki"])
         self.assertAlmostEqual(hits[0][1], 0.95, places=5)
 
@@ -250,7 +251,7 @@ class TestRetrievePencereAkisi(unittest.TestCase):
         """2 kart: 0 uzun (gizli MUHTESEM penceresi 0.90), 1 kisa (KISA -> 0.03)."""
         fc = self.tmp / "fact_cards"
         fc.mkdir(parents=True, exist_ok=True)
-        uzun_kart = _metin_cak(1200, "MUHTESEM", 742)   # 250-750 penceresi MUHTESEM ile biter
+        uzun_kart = _metin_cak(1200, "MUHTESEM", 1042)   # 350-1050 penceresi MUHTESEM ile biter
         meta = [
             {"name": "Uzun kart", "type": "OLGU", "text": uzun_kart, "books": "b1", "deg": 2},
             {"name": "Kisa kart", "type": "OLGU", "text": "kisa kart KISA", "books": "b2", "deg": 1},
@@ -280,8 +281,8 @@ class TestRetrievePencereAkisi(unittest.TestCase):
         AK.rerank_model = lambda: rr
         # esik 0.05: yalniz uzun kart (pencere max 0.90) gecer; kisa kart 0.03 < 0.05 elenir
         got = AK.retrieve_cards("soru", top_k=3, cand=2, esik=0.05)
-        self.assertEqual(rr.cagrilar, [5])   # 1200 kar uzun kart 4 pencere + kisa kart 1 pencere
-        self.assertEqual(len(rr.ciftler), 5)
+        self.assertEqual(rr.cagrilar, [4])   # 1200 kar uzun kart 3 pencere (W=700/350) + kisa kart 1 pencere
+        self.assertEqual(len(rr.ciftler), 4)
         self.assertEqual([(m["name"], round(s, 4)) for m, s in got], [("Uzun kart", 0.9)])
         # esik 0.0: ikisi de gelir, uzun kart 0.90 ile ilk sirada
         rr2 = SahteRR(skor_fn)

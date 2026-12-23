@@ -579,6 +579,70 @@ def make_zengin_docx(path: Path) -> None:
         z.writestr("word/comments.xml", comments)
 
 
+def _ods_hucre_xml(deger) -> str:
+    if deger is None or deger == "":
+        return "<table:table-cell/>"
+    if isinstance(deger, bool):
+        b = "true" if deger else "false"
+        return ('<table:table-cell office:value-type="boolean" office:boolean-value="' + b
+                + '"><text:p>' + ("TRUE" if deger else "FALSE") + "</text:p></table:table-cell>")
+    if isinstance(deger, dict) and "f" in deger:
+        v = str(deger["f"]).replace(",", ".")
+        return ('<table:table-cell table:formula="of:=SUM([.B2:.B3])" office:value-type="float" '
+                f'office:value="{v}"><text:p>{v}</text:p></table:table-cell>')
+    if isinstance(deger, (int, float)):
+        v = str(deger).replace(",", ".")
+        return (f'<table:table-cell office:value-type="float" office:value="{v}">'
+                f"<text:p>{v}</text:p></table:table-cell>")
+    if isinstance(deger, datetime.date):
+        iso = deger.isoformat()
+        return (f'<table:table-cell office:value-type="date" office:date-value="{iso}">'
+                f"<text:p>{iso}</text:p></table:table-cell>")
+    return (f'<table:table-cell office:value-type="string"><text:p>{xml_esc(str(deger))}</text:p>'
+            "</table:table-cell>")
+
+
+def make_ods(path: Path, sheets: list) -> None:
+    """Minimal gecerli ODS (mimetype + META-INF/manifest.xml + content.xml).
+    sheets: [{"name": "...", "rows": [[hucre, ...], ...]}] (deger: str/num/bool/date/{"f": n})."""
+    tablolar = []
+    for sy in sheets:
+        rows = "".join("<table:table-row>" + "".join(_ods_hucre_xml(h) for h in row) + "</table:table-row>"
+                       for row in (sy.get("rows") or []))
+        tablolar.append(f"<table:table table:name={quoteattr(sy['name'])}>" + rows + "</table:table>")
+    content = ('<?xml version="1.0" encoding="UTF-8"?>'
+               '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+               'xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" '
+               'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" office:version="1.2">'
+               "<office:body><office:spreadsheet>" + "".join(tablolar)
+               + "</office:spreadsheet></office:body></office:document-content>")
+    manifest = ('<?xml version="1.0" encoding="UTF-8"?>'
+                '<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" '
+                'manifest:version="1.2">'
+                '<manifest:file-entry manifest:full-path="/" '
+                'manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/>'
+                '<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>'
+                "</manifest:manifest>")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w") as z:
+        zi = zipfile.ZipInfo("mimetype")
+        zi.compress_type = zipfile.ZIP_STORED
+        z.writestr(zi, "application/vnd.oasis.opendocument.spreadsheet")
+        z.writestr("META-INF/manifest.xml", manifest, compress_type=zipfile.ZIP_DEFLATED)
+        z.writestr("content.xml", content, compress_type=zipfile.ZIP_DEFLATED)
+
+
+def ornek_ods_sayfalari() -> list:
+    return [
+        {"name": "Özet", "rows": [
+            ["Ürün", "Adet", "Tarih"],
+            ["Kalem", 5, datetime.date(2024, 3, 5)],
+            ["Defter", 7.5, {"f": 12.5}],
+        ]},
+        {"name": "İkinci Sayfa", "rows": [["Not", True]]},
+    ]
+
+
 def ornek_seti(raw: Path) -> None:
     """Gecerli ornek dosyalar: xlsx, pptx, cp1254 ';' csv, html, epub, ipynb, txt, docx."""
     raw.mkdir(parents=True, exist_ok=True)
@@ -808,6 +872,86 @@ class DonusumTests(unittest.TestCase):
         if _b_kutuphaneleri_var():
             self.assertEqual(b["meta"].get("engine"), "python-pptx")
         self.assertEqual(a["meta"].get("engine"), "stdlib")
+
+    def test_ods_calamine_donustur_intake_ve_meta(self):
+        p = self.tmp / "tablo.ods"
+        make_ods(p, ornek_ods_sayfalari())
+        self.assertEqual(self.ofis.intake_dogrula(p), (True, "ok"))
+        r = self.ofis.donustur_eser(p, "tablo")
+        md, meta = r["md"], r["meta"]
+        self.assertEqual(meta["kind"], "xlsx")
+        self.assertEqual(meta["engine"], "calamine")
+        self.assertEqual(meta.get("ext"), ".ods")
+        self.assertEqual(meta["redacted"], 0)
+        self.assertEqual([n for n, _ in page_markers(md)], [1, 2])
+        self.assertIn("<!-- s.1 -->\n## Sayfa 1: Özet", md)
+        self.assertIn("<!-- s.2 -->\n## Sayfa 2: İkinci Sayfa", md)
+        self.assertIn("| 1 | Ürün | Adet | Tarih |", md)
+        self.assertIn("| 2 | Kalem | 5 | 2024-03-05 |", md)
+        self.assertIn("| 3 | Defter | 7.5 | 12.5 |", md)
+        self.assertIn("| 1 | Not | TRUE |", md)
+        s0, s1 = meta["sheets"]
+        self.assertEqual((s0["no"], s0["name"], s0["pages"], s0["range"]), (1, "Özet", [1], "A1:C3"))
+        self.assertEqual((s0["rows"], s0["cols"], s0["formulas"], s0["hidden"]), (3, 3, 0, False))
+        self.assertEqual((s1["no"], s1["name"], s1["pages"], s1["range"]), (2, "İkinci Sayfa", [2], "A1:B1"))
+        self.assertEqual(len(r["tables"]), 2)
+        t0 = r["tables"][0]
+        self.assertEqual(t0["kind"], "xlsx")
+        self.assertEqual(t0["sheet"], "Özet")
+        self.assertEqual(t0["headers"], ["Ürün", "Adet", "Tarih"])
+        self.assertEqual((t0["n_rows"], t0["n_cols"], t0["formulas"]), (2, 3, 0))
+        self.assertTrue(md[t0["md_offset"]:].startswith("| satır | A | B | C |"))
+        self.assertEqual(r["slides"], [])
+        self.assertEqual(self.ofis.ods_donustur(p, "tablo")["meta"]["ext"], ".ods")
+        self.assertTrue(callable(self.ofis.xls_donustur))
+        self.assertEqual(self.ofis.kind_algila(Path("a.xls")), "xlsx")
+        self.assertEqual(self.ofis.kind_algila(Path("a.ods")), "xlsx")
+        # bozuk / eksik / yanlis ODS -> red
+        bozuk = self.tmp / "bozuk.ods"
+        bozuk.write_bytes(b"PK\x03\x04 bozuk")
+        k, n = self.ofis.intake_dogrula(bozuk)
+        self.assertFalse(k)
+        self.assertIn("zip", n.lower())
+        eksik = self.tmp / "eksik.ods"
+        with zipfile.ZipFile(eksik, "w") as z:
+            z.writestr("mimetype", "application/vnd.oasis.opendocument.spreadsheet")
+        k, n = self.ofis.intake_dogrula(eksik)
+        self.assertFalse(k)
+        self.assertIn("content.xml", n)
+        xbozuk = self.tmp / "xbozuk.ods"
+        with zipfile.ZipFile(xbozuk, "w") as z:
+            z.writestr("mimetype", "application/vnd.oasis.opendocument.spreadsheet")
+            z.writestr("content.xml", "<office:document-content><bozuk")
+        k, n = self.ofis.intake_dogrula(xbozuk)
+        self.assertFalse(k)
+        self.assertIn("bozuk XML", n)
+        yanlis = self.tmp / "yanlis.ods"
+        with zipfile.ZipFile(yanlis, "w") as z:
+            z.writestr("mimetype", "application/vnd.oasis.opendocument.spreadsheet")
+            z.writestr("content.xml", "<x/>")
+        k, n = self.ofis.intake_dogrula(yanlis)
+        self.assertFalse(k)
+        self.assertIn("bozuk ods", n)
+        ole_ods = self.tmp / "ole.ods"
+        ole_ods.write_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 32)
+        k, n = self.ofis.intake_dogrula(ole_ods)
+        self.assertFalse(k)
+        self.assertIn("OLE", n)
+        # .xls: OLE basligi gecerli bicim; calamine acamazsa bozuk/şifreli red
+        sahte_xls = self.tmp / "sahte.xls"
+        sahte_xls.write_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 400)
+        k, n = self.ofis.intake_dogrula(sahte_xls)
+        self.assertFalse(k)
+        self.assertTrue(("bozuk xls" in n) or ("sifreli xls" in n), n)
+        metin_xls = self.tmp / "metin.xls"
+        metin_xls.write_text("bu xls degil", encoding="utf-8")
+        k, n = self.ofis.intake_dogrula(metin_xls)
+        self.assertFalse(k)
+        self.assertIn("bozuk xls", n)
+        (self.tmp / "bos.xls").write_bytes(b"")
+        self.assertFalse(self.ofis.intake_dogrula(self.tmp / "bos.xls")[0])
+        with self.assertRaises(ValueError):
+            self.ofis.calamine_donustur(sahte_xls, "sahte", ".xls")
 
     def test_csv_cp1254_noktali_ayirici_ve_tsv(self):
         p = self.tmp / "veri.csv"
@@ -1356,6 +1500,50 @@ class UctanUcaTests(unittest.TestCase):
         self.assertIn("=A2*B2 (önbellek: 12)", out)
         self.assertIn("=SUM(C2:C3) (önbellek: 42)", out)
         self.assertIn("## Slayt 3: Başlık 3", self.space_ofis.cmd_slide(space2, "sunum", 3))
+
+    def test_ods_xls_ve_ikili_katalog_metin_isle_uctan_uca(self):
+        space = make_space(self.tmp / "space_k7")
+        raw = space / "sources" / "raw"
+        make_ods(raw / "tablo.ods", ornek_ods_sayfalari())
+        (raw / "resim.png").write_bytes(PNG_1X1)
+        (raw / "eski.doc").write_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 64)
+        (raw / "bozuk.xls").write_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 400)
+        (raw / "notlar.json").write_text('{"konu": "kanat", "deger": 3}', encoding="utf-8")
+        # gorsel_donustur yokmus gibi: PNG eski ikili katalog davranisina duser (LLM cagrilmaz)
+        from unittest import mock
+        with mock.patch.object(self.metin, "_gorsel", return_value=None):
+            n = self.metin.isle(space, sessiz=True)
+        self.assertEqual(n, {"islenen": 4, "atlanan": 0, "hatali": 1})
+        meta = json.loads((space / "cleaned" / "tablo" / "_meta.json").read_text(encoding="utf-8"))
+        self.assertEqual((meta["kind"], meta["engine"], meta["ext"]), ("xlsx", "calamine", ".ods"))
+        tables = self._jsonl_b(space, "index/tables/tables.jsonl")
+        self.assertEqual([(t["book"], t["sheet"]) for t in tables],
+                         [("tablo", "Özet"), ("tablo", "İkinci Sayfa")])
+        out = self.space_ofis.cmd_table(space, "tablo", "Özet")
+        self.assertFalse(out.startswith("hata:"), out)
+        self.assertIn("sayfa 1/2: Özet", out)
+        self.assertIn("| 2 | Kalem | 5 | 2024-03-05 |", out)
+        self.assertIn("formül yok", self.space_ofis.cmd_table(space, "tablo", "Özet", formula=True))
+        res_md = (space / "cleaned" / "resim" / "resim.md").read_text(encoding="utf-8")
+        self.assertIn("# resim.png", res_md)
+        self.assertIn("- tür: ikili dosya (içerik çıkarılamadı)", res_md)
+        try:
+            import PIL  # noqa: F401
+            self.assertIn("- görsel: PNG 1×1", res_md)
+        except ImportError:
+            pass
+        self.assertEqual(json.loads((space / "cleaned" / "resim" / "_meta.json").read_text(encoding="utf-8")),
+                         {"kind": "binary", "ext": ".png", "redacted": 0})
+        eski_md = (space / "cleaned" / "eski" / "eski.md").read_text(encoding="utf-8")
+        self.assertIn("eski Office ikili biçimi (OLE)", eski_md)
+        self.assertEqual(json.loads((space / "cleaned" / "notlar" / "_meta.json").read_text(encoding="utf-8")),
+                         {"kind": "text", "ext": ".json", "redacted": 0})
+        csv_text = (space / "outputs" / "logs" / "metin_donustur.csv").read_text(encoding="utf-8")
+        self.assertIn("bozuk.xls,bozuk,hata", csv_text)
+        hata_satiri = [ln for ln in csv_text.splitlines() if ln.startswith("bozuk.xls,")][0]
+        self.assertTrue(("bozuk xls" in hata_satiri) or ("sifreli xls" in hata_satiri), hata_satiri)
+        self.assertIn("tablo.ods,tablo,ok", csv_text)
+        self.assertFalse((space / "cleaned" / "bozuk").exists())
 
     @staticmethod
     def _jsonl_b(space, rel):

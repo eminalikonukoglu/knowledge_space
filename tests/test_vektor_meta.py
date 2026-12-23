@@ -11,6 +11,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -49,6 +50,11 @@ def _sessiz(fn, *a, **kw):
     with contextlib.redirect_stdout(buf):
         sonuc = fn(*a, **kw)
     return sonuc, buf.getvalue()
+
+
+def _norm_ws(s: str) -> str:
+    """Bosluk normalizasyonu: ardil bosluk/satir sonlari tek bosluga iner (icerik karsilastirmasi)."""
+    return re.sub(r"\s+", " ", s).strip()
 
 
 class SahteModel:
@@ -283,7 +289,8 @@ class TestTazelikStamp(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in (self.tmp / "x").iterdir()), ["a.npy", "a.txt"])
 
     def test_indeksle_gomme_atlama_degisim_ve_yenile(self):
-        md = _md_yaz(self.clean, "kitap-a", [(1, "A" * 1300), (2, "B" * 1300)])
+        # chunk v2: sayfa metinleri <=1200; 1100+2+1100 > 1200 -> iki ayri chunk (p0=p1=1,2)
+        md = _md_yaz(self.clean, "kitap-a", [(1, "A" * 1100), (2, "B" * 1100)])
         m1 = SahteModel()
         oz1, out1 = _sessiz(BVI._indeksle, m1, self.idxd, self.clean, self.tmp, rapor=False)
         self.assertEqual(oz1["gomulen"], ["kitap-a"])
@@ -294,7 +301,7 @@ class TestTazelikStamp(unittest.TestCase):
         met = self.idxd / "kitap-a.meta.jsonl"
         self.assertTrue(npy.is_file() and met.is_file() and (self.idxd / "kitap-a.stamp.json").is_file())
         lines = [json.loads(l) for l in met.read_text(encoding="utf-8").splitlines()]
-        self.assertEqual([len(x["text"]) for x in lines], [1300, 1300])  # 500'de kesik YOK
+        self.assertEqual([len(x["text"]) for x in lines], [1100, 1100])  # 500'de kesik YOK
         self.assertEqual([(x["p0"], x["p1"]) for x in lines], [(1, 1), (2, 2)])
         self.assertEqual([x["loc"] for x in lines], ["s.1", "s.2"])
         st = BVI.stamp_oku(self.idxd, "kitap-a")
@@ -311,7 +318,7 @@ class TestTazelikStamp(unittest.TestCase):
         self.assertIn("ATLA (hazir)", out2)
 
         # md icerigi degisti -> yeniden gomulur, yeni tam metin meta'ya yazilir
-        md.write_text("<!-- s.1 -->\n" + "Y" * 1500 + "\n\n<!-- s.2 -->\n" + "Z" * 1500 + "\n",
+        md.write_text("<!-- s.1 -->\n" + "Y" * 1100 + "\n\n<!-- s.2 -->\n" + "Z" * 1100 + "\n",
                       encoding="utf-8")
         _utime(md, md.stat().st_mtime + 50.0)
         m3 = SahteModel()
@@ -353,12 +360,13 @@ class TestDedupeVeAll(unittest.TestCase):
 
     def test_tam_metin_dedupe_500_onek_farkli_kuyruk(self):
         clean, idxd = self.tmp / "cleaned", self.tmp / "index" / "vector"
+        # chunk v2: her sayfa <=1200 kar (tek parca, bolunmez) -> kitap basina 3 chunk
         onek = "P" * 600
-        a1 = onek + " A-kuyruk " + "a" * 700
-        a2 = "a2-tekil " + "b" * 1300
-        a3 = "ayni-tam-metin " + "c" * 1300
-        b1 = onek + " B-kuyruk " + "d" * 700
-        b2 = "b2-tekil " + "e" * 1300
+        a1 = onek + " A-kuyruk " + "a" * 560
+        a2 = "a2-tekil " + "b" * 1100
+        a3 = "ayni-tam-metin " + "c" * 1100
+        b1 = onek + " B-kuyruk " + "d" * 560
+        b2 = "b2-tekil " + "e" * 1100
         b3 = a3
         self.assertEqual(a1[:500], b1[:500])
         self.assertNotEqual(a1, b1)
@@ -375,7 +383,7 @@ class TestDedupeVeAll(unittest.TestCase):
         self.assertEqual([x["book"] for x in all_lines], ["kitap-a"] * 3 + ["kitap-b"] * 2)
         self.assertEqual([x["text"] for x in all_lines], [a1, a2, a3, b1, b2])
         # ilk 600 karakteri ayni olan a1 ve b1 ikisi de kaldi; birebir ayni a3/b3 bir kez
-        self.assertEqual(len(BVI.chunk_book(mda)[0][3]), 1310)
+        self.assertEqual(len(BVI.chunk_book(mda)[0][3]), 1170)
         E_all = np.load(idxd / "_all.npy")
         Ea = np.load(idxd / "kitap-a.npy")
         Eb = np.load(idxd / "kitap-b.npy")
@@ -460,7 +468,7 @@ class TestSatirUyumsuzlugu(unittest.TestCase):
 
     def test_eval_raporu_bicimi_korunur(self):
         clean, idxd = self.tmp / "cleaned", self.tmp / "index" / "vector"
-        _md_yaz(clean, "kitap-a", [(1, "Phugoid " + "A" * 1300), (2, "PID " + "B" * 1300)])
+        _md_yaz(clean, "kitap-a", [(1, "Phugoid " + "A" * 900), (2, "PID " + "B" * 900)])
         (self.tmp / "eval").mkdir()
         (self.tmp / "eval" / "questions.yaml").write_text(
             "- id: t1\n  soru: phugoid nedir\n- id: t2\n  soru: pid nedir\n", encoding="utf-8")
@@ -478,7 +486,7 @@ class TestSatirUyumsuzlugu(unittest.TestCase):
 
 
 class TestChunkBook(unittest.TestCase):
-    """chunk_book davranışı değişmedi: sayfa gruplama, >2400 sayfa bölünmez; gerçek cleaned salt okunur."""
+    """chunk_book v2 (7. tur): her chunk <= MAX_CHARS=1200; sayfa içi parça + sayfalar arası paketleme."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="kovan_chunk_"))
@@ -486,29 +494,182 @@ class TestChunkBook(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def test_sentetik_sayfa_grubu_ve_2400_ustu_sayfa_bolunmez(self):
-        md = _md_yaz(self.tmp / "cleaned", "kitap", [(1, "a" * 1000), (2, "b" * 1000), (3, "c" * 1000)])
-        ch = BVI.chunk_book(md)
-        self.assertEqual(len(ch), 2)
-        self.assertEqual(ch[0][:3], ("kitap", 1, 2))
-        self.assertEqual(len(ch[0][3]), 1000 + 2 + 1000)
-        self.assertEqual(ch[1][:3], ("kitap", 3, 3))
-        md2 = _md_yaz(self.tmp / "cleaned", "dev", [(1, "x" * 3000), (2, "y" * 1200), (3, "z" * 100)])
-        ch2 = BVI.chunk_book(md2)
-        self.assertEqual([(a, b) for _, a, b, _ in ch2], [(1, 1), (2, 3)])
-        self.assertEqual(len(ch2[0][3]), 3000)   # >2400 tek sayfa bölünmez (davranış korunur)
-        self.assertEqual(len(ch2[1][3]), 1200 + 2 + 100)
+    def _chunks(self, slug, sayfalar):
+        md = _md_yaz(self.tmp / "cleaned", slug, sayfalar)
+        return BVI.chunk_book(md), md
 
-    def test_isaretsiz_md_paragraflara_bolunur(self):
+    @staticmethod
+    def _sayfalar(md: Path):
+        raw = md.read_text(encoding="utf-8", errors="ignore")
+        parts = re.split(r"<!--\s*s\.(\d+)\s*-->", raw)
+        return [(int(parts[i]), parts[i + 1].strip()) for i in range(1, len(parts) - 1, 2)]
+
+    def test_sabit_1200(self):
+        self.assertEqual(BVI.MAX_CHARS, 1200)
+
+    def test_3000_kar_tek_sayfa_en_az_uc_chunk(self):
+        cumleler = [f"Cumle {i}: bu sayfadaki ornek metin devam eder." for i in range(1, 81)]
+        metin = " ".join(cumleler)
+        self.assertGreaterEqual(len(metin), 3000)
+        ch, md = self._chunks("tek-sayfa", [(1, metin)])
+        self.assertGreaterEqual(len(ch), 3)
+        self.assertTrue(all((a, b) == (1, 1) for _, a, b, _ in ch))
+        self.assertTrue(all(0 < len(t) <= BVI.MAX_CHARS for *_, t in ch))
+        self.assertEqual(_norm_ws("\n\n".join(t for *_, t in ch)), _norm_ws(metin))
+        # cümle sınırından bölünmüş: parçalar "." ile biter (son parça dahil), kelime ortasından kesilmez
+        self.assertTrue(all(t.endswith(".") for *_, t in ch))
+        self.assertTrue(all(t.startswith("Cumle ") for *_, t in ch))
+        # büyük sayfa + ardışık sayfa: büyük sayfanın son parçasına sığmayan sayfa ayrı chunk
+        ch2, _ = self._chunks("tek-sayfa-2", [(2, metin), (3, "y" * 1100)])
+        self.assertTrue(all((a, b) == (2, 2) for _, a, b, _ in ch2[:-1]))
+        self.assertEqual(ch2[-1][:3], ("tek-sayfa-2", 3, 3))
+        self.assertEqual(ch2[-1][3], "y" * 1100)
+
+    def test_paketleme_500_600_300_uc_sayfa(self):
+        ch, _ = self._chunks("paket", [(1, "a" * 500), (2, "b" * 600), (3, "c" * 300)])
+        self.assertEqual([(a, b) for _, a, b, _ in ch], [(1, 2), (3, 3)])
+        self.assertEqual([len(t) for *_, t in ch], [500 + 2 + 600, 300])
+        self.assertEqual(ch[0][3], "a" * 500 + "\n\n" + "b" * 600)
+        self.assertEqual(ch[1][3], "c" * 300)
+        self.assertTrue(all(len(t) <= BVI.MAX_CHARS for *_, t in ch))
+
+    def test_kucuk_ardisik_sayfalar_tek_chunk(self):
+        sayfalar = [(i, f"S{i} " + "x" * 200) for i in range(1, 6)]   # 203 kar x 5 + 4*2 = 1023
+        ch, _ = self._chunks("kucuk", sayfalar)
+        self.assertEqual(len(ch), 1)
+        self.assertEqual(ch[0][:3], ("kucuk", 1, 5))
+        self.assertEqual(ch[0][3], "\n\n".join(t for _, t in sayfalar))
+        self.assertLessEqual(len(ch[0][3]), BVI.MAX_CHARS)
+        # 4 sayfa x 303 kar: ilk 3'ü birleşir (913 <= 1200), 4. ayrı (303)
+        ch2, _ = self._chunks("kucuk2", [(i, chr(64 + i) * 303) for i in range(1, 5)])
+        self.assertEqual([(a, b) for _, a, b, _ in ch2], [(1, 3), (4, 4)])
+        self.assertEqual([len(t) for *_, t in ch2], [303 * 3 + 4, 303])
+
+    def test_sayfa_ici_paragraf_ve_cumle_bolme(self):
+        # tek sayfada 3 paragraf x ~620 kar: 620+2+620 > 1200 -> her paragraf ayri birim/chunk
+        p1 = ("Bir paragraf " + "kelime " * 100)[:620].strip()
+        p2 = ("Iki paragraf " + "sozcuk " * 100)[:620].strip()
+        p3 = ("Uc paragraf " + "deger " * 100)[:620].strip()
+        self.assertTrue(all(len(p) >= 600 for p in (p1, p2, p3)))
+        sayfa = "\n\n".join([p1, p2, p3])
+        self.assertGreater(len(sayfa), 1200)
+        ch, _ = self._chunks("paragraf", [(2, sayfa)])
+        self.assertEqual(len(ch), 3)
+        self.assertTrue(all((a, b) == (2, 2) for _, a, b, _ in ch))
+        self.assertEqual([t for *_, t in ch], [p1, p2, p3])
+        self.assertTrue(all(len(t) <= BVI.MAX_CHARS for *_, t in ch))
+        self.assertEqual(_norm_ws("\n\n".join(t for *_, t in ch)), _norm_ws(sayfa))
+        # uzun tek paragraf (cumle sinirli): cumle sinirindan <=1200 parcalara bolunur
+        uzun = "Cumle bir. " * 150
+        ch2, _ = self._chunks("cumle", [(3, uzun)])
+        self.assertEqual(len(ch2), 2)
+        self.assertTrue(all((a, b) == (3, 3) for _, a, b, _ in ch2))
+        self.assertTrue(all(0 < len(t) <= BVI.MAX_CHARS for *_, t in ch2))
+        self.assertTrue(all(t.endswith(".") for *_, t in ch2))
+        self.assertEqual(_norm_ws("\n\n".join(t for *_, t in ch2)), _norm_ws(uzun))
+        # noktalamasiz uzun paragraf (kelime siniri): kelime ortasindan bolunmez
+        kelimeli = "kelime " * 250   # 1750 kar
+        ch3, _ = self._chunks("kelime", [(4, kelimeli)])
+        self.assertEqual(len(ch3), 2)
+        self.assertTrue(all(0 < len(t) <= BVI.MAX_CHARS for *_, t in ch3))
+        self.assertTrue(all(set(t.split()) == {"kelime"} for *_, t in ch3))
+
+    def test_dev_kelime_karakterle_bolunur(self):
+        kelime = "w" * 2500   # bosluksuz tek "kelime" > 1200
+        ch, _ = self._chunks("devkelime", [(1, kelime)])
+        self.assertGreaterEqual(len(ch), 3)
+        self.assertTrue(all((a, b) == (1, 1) for _, a, b, _ in ch))
+        self.assertTrue(all(0 < len(t) <= BVI.MAX_CHARS for *_, t in ch))
+        self.assertEqual("".join(t for *_, t in ch), kelime)
+
+    def test_bos_sayfalar_atlanir_tumu_bossa_bos_liste(self):
+        md = self.tmp / "cleaned" / "bos" / "bos.md"
+        md.parent.mkdir(parents=True)
+        md.write_text("<!-- s.1 -->\n\n<!-- s.2 -->\n   \n\n<!-- s.3 -->\n\n<!-- s.4 -->\nonce\n\n"
+                      "<!-- s.5 -->\n", encoding="utf-8")
+        self.assertEqual(BVI.chunk_book(md), [("bos", 4, 4, "once")])
+        md2 = self.tmp / "cleaned" / "hepsi-bos" / "hepsi-bos.md"
+        md2.parent.mkdir(parents=True)
+        md2.write_text("<!-- s.1 -->\n \n<!-- s.2 -->\n\n<!-- s.3 -->\n", encoding="utf-8")
+        self.assertEqual(BVI.chunk_book(md2), [])
+        md3 = self.tmp / "cleaned" / "bos-isaretsiz" / "bos-isaretsiz.md"
+        md3.parent.mkdir(parents=True)
+        md3.write_text("   \n\n  \n", encoding="utf-8")
+        self.assertEqual(BVI.chunk_book(md3), [])
+
+    def test_isaretsiz_md_paragraflara_bolunur_ve_tavan(self):
         d = self.tmp / "cleaned" / "not"
         d.mkdir(parents=True)
         md = d / "not.md"
-        md.write_text(("p" * 1500 + "\n\n") * 4, encoding="utf-8")
+        kisa = [f"P{i} " + "kelime " * 80 for i in range(1, 6)]       # ~563 kar/paragraf
+        uzun = "Cumle uzun. " * 200                                     # 2400 kar tek paragraf
+        md.write_text("\n\n".join(kisa) + "\n\n" + uzun, encoding="utf-8")
         ch = BVI.chunk_book(md)
         self.assertTrue(ch)
-        self.assertTrue(all((a, b) == (0, 0) for _, a, b, _ in ch))
-        self.assertTrue(all(len(t) <= BVI.MAX_CHARS for *_, t in ch))
-        self.assertGreaterEqual(len(ch), 3)
+        self.assertTrue(all((a, b) == (0, 0) and s == "not" for s, a, b, _ in ch))
+        self.assertTrue(all(0 < len(t) <= BVI.MAX_CHARS for *_, t in ch))
+        self.assertGreaterEqual(len(ch), 4)
+        self.assertEqual(_norm_ws("\n\n".join(t for *_, t in ch)), _norm_ws(md.read_text(encoding="utf-8")))
+
+    def test_icerik_kaybi_yok_reconstruct(self):
+        sayfalar = [
+            (1, "Kisa sayfa metni."),
+            (2, ("Uzun paragraf cumlesi bir. " * 90) + "\n\n" + ("Ikinci paragraf " + "kelime " * 60).strip()),
+            (3, "Satir bir\nSatir iki\nSatir uc"),
+            (5, "Son sayfa " + "x" * 1150),
+        ]
+        ch, md = self._chunks("kayip", sayfalar)
+        self.assertTrue(ch)
+        self.assertTrue(all(0 < len(t) <= BVI.MAX_CHARS for *_, t in ch))
+        self.assertTrue(all(1 <= a <= b <= 5 for _, a, b, _ in ch))
+        beklenen = _norm_ws("\n\n".join(t.strip() for _, t in sayfalar if t.strip()))
+        kurulan = _norm_ws("\n\n".join(t for *_, t in ch))
+        self.assertEqual(kurulan, beklenen)
+        # her sayfanin metni kendi sayfa numarasiyla temsil edilir
+        pno = {a for _, a, _, _ in ch} | {b for _, _, b, _ in ch}
+        self.assertTrue({1, 2, 3, 5} <= pno)
+
+    def test_kod_ve_ofis_bloklari_bolunur_esleme_korunur(self):
+        # py: sayfa 2 (sembol govdesi) >1200 -> birden cok chunk; hepsi p0=p1=2, ayni sembol/loc
+        d = self.tmp / "cleaned" / "kod"
+        md = _md_yaz(self.tmp / "cleaned", "kod", [
+            (1, "modul ozeti " + "m" * 1100),
+            (2, "def uzun_fonksiyon():\n" + "".join(f"    satir {i} = {i} * 2\n" for i in range(1, 140))),
+        ])
+        self.assertGreater(len(self._sayfalar(md)[1][1]), 1200)
+        (d / "_meta.json").write_text(json.dumps({"kind": "py", "lang": "py", "symbols": 1}), encoding="utf-8")
+        (d / "symbols.jsonl").write_text(
+            json.dumps({"no": 2, "name": "uzun_fonksiyon", "type": "function",
+                        "line_start": 10, "line_end": 90}) + "\n", encoding="utf-8")
+        ch = BVI.chunk_book(md)
+        ek = BVI._meta_ek_bilgi(d)
+        satirlar = [BVI.meta_satiri(b, a, z, t, ek) for b, a, z, t in ch]
+        self.assertGreaterEqual(len(ch), 3)   # 1 modul ozeti + >=2 fonksiyon parcasi
+        self.assertEqual((satirlar[0]["kind"], satirlar[0]["loc"]), ("py", "s.1"))
+        self.assertNotIn("symbol", satirlar[0])
+        for s in satirlar[1:]:
+            self.assertEqual((s["p0"], s["p1"]), (2, 2))
+            self.assertEqual(s["kind"], "py")
+            self.assertEqual(s["loc"], "L10-L90")
+            self.assertEqual(s["symbol"], "uzun_fonksiyon")
+            self.assertEqual(s["symbol_type"], "function")
+            self.assertEqual(s["lang"], "py")
+            self.assertLessEqual(len(s["text"]), BVI.MAX_CHARS)
+        # xlsx: sayfa blogu >1200 -> birden cok chunk, hepsi ayni sheet loc'unu tasir
+        dx = self.tmp / "cleaned" / "tablo"
+        md2 = _md_yaz(self.tmp / "cleaned", "tablo", [
+            (3, "| satir | A | B |\n" + "".join(f"| {i} | {i} | {i * 2} |\n" for i in range(1, 80))),
+        ])
+        (dx / "_meta.json").write_text(json.dumps(
+            {"kind": "xlsx", "sheets": [{"no": 1, "name": "Formüller", "pages": [3], "range": "A1:D10"}]},
+            ensure_ascii=False), encoding="utf-8")
+        ch2 = BVI.chunk_book(md2)
+        self.assertGreaterEqual(len(ch2), 2)
+        ek2 = BVI._meta_ek_bilgi(dx)
+        s2 = [BVI.meta_satiri(b, a, z, t, ek2) for b, a, z, t in ch2]
+        self.assertTrue(all(s["loc"] == "Formüller!A1:D10" and s["kind"] == "xlsx"
+                            and (s["p0"], s["p1"]) == (3, 3) and len(s["text"]) <= BVI.MAX_CHARS
+                            for s in s2))
 
     def test_chunk_book_gercek_cleaned_salt_okunur(self):
         md_dirs = []
@@ -516,52 +677,47 @@ class TestChunkBook(unittest.TestCase):
             md_dirs = sorted(d for d in GERCEK_CLEANED.iterdir()
                              if d.is_dir() and (d / f"{d.name}.md").is_file())
         if not md_dirs:
-            # gerçek cleaned yoksa sentetik sayım
-            md = _md_yaz(self.tmp / "cleaned", "sentetik",
-                         [(1, "a" * 1300), (2, "b" * 1300), (3, "c" * 1300), (4, "d" * 1300)])
+            # gerçek cleaned yoksa sentetik sayım + tavan
+            sayfalar = [(1, "a" * 1300), (2, "b" * 700), (3, "c" * 400)]
+            md = _md_yaz(self.tmp / "cleaned", "sentetik", sayfalar)
             ch = BVI.chunk_book(md)
-            self.assertEqual(len(ch), 4)
-            self.assertEqual(sum(len(t) for *_, t in ch), 4 * 1300)
+            self.assertTrue(all(0 < len(t) <= BVI.MAX_CHARS for *_, t in ch))
+            self.assertEqual(_norm_ws("\n\n".join(t for *_, t in ch)),
+                             _norm_ws("\n\n".join(t for _, t in sayfalar)))
             return
-        vec = GERCEK_CLEANED.parent / "index" / "vector"
-        all_n = 0
-        if (vec / "_all.meta.jsonl").is_file():
-            all_n = len((vec / "_all.meta.jsonl").read_text(encoding="utf-8").splitlines())
-        toplam = hizali_kitap = hizali_satir = 0
+        toplam = 0
+        uzunluklar = []
         for d in md_dirs:
-            ch = BVI.chunk_book(d / f"{d.name}.md")
+            md = d / f"{d.name}.md"
+            ch = BVI.chunk_book(md)
             toplam += len(ch)
-            npy, met = vec / f"{d.name}.npy", vec / f"{d.name}.meta.jsonl"
-            if not (npy.is_file() and met.is_file()):
-                continue
-            try:
-                er = int(np.load(npy, mmap_mode="r").shape[0])
-                mlines = met.read_text(encoding="utf-8").splitlines()
-            except Exception:
-                continue
-            if not (er == len(ch) == len(mlines)):
-                continue
-            hizali_kitap += 1
-            for (b, a, z, t), ln in zip(ch, mlines):
-                try:
-                    m = json.loads(ln)
-                except Exception:
-                    self.fail(f"{d.name}: meta satiri JSON degil")
-                txt = m.get("text", "")
-                # birebir ayni chunk: eski meta t[:500], yeni (v2) meta tam metin
-                self.assertIn(txt, (t, t[:500]), f"{d.name} s.{a}-{z}: chunk_book != meta")
-                self.assertEqual(m.get("book"), d.name)
-                self.assertEqual((m.get("p0"), m.get("p1")), (a, z))
-                hizali_satir += 1
+            for s, a, b, t in ch:
+                self.assertEqual(s, d.name)
+                self.assertGreater(len(t), 0, f"{d.name} s.{a}: bos chunk")
+                self.assertLessEqual(len(t), BVI.MAX_CHARS,
+                                     f"{d.name} s.{a}-{b}: {len(t)} > {BVI.MAX_CHARS}")
+                uzunluklar.append(len(t))
+            # icerik kaybi yok: chunk metinleri "\n\n" ile normalize edilmis sayfa metinlerine esit
+            raw = md.read_text(encoding="utf-8", errors="ignore")
+            parts = re.split(r"<!--\s*s\.(\d+)\s*-->", raw)
+            if len(parts) > 1:
+                pages = [parts[i + 1].strip() for i in range(1, len(parts) - 1, 2)]
+                pages = [p for p in pages if p]
+            else:
+                pages = [raw]
+            self.assertEqual(_norm_ws("\n\n".join(t for *_, t in ch)),
+                             _norm_ws("\n\n".join(pages)), f"{d.name}: icerik kaybi")
         self.assertGreater(toplam, 0)
-        self.assertGreater(hizali_satir, 0)
-        # 22 Aralik 2026 tabani: cleaned'de 72 kitap -> chunk_book toplami 23.969
-        # (naval yeni md 362 chunk; index'te eski 21 satir). npy'siyle hizali 71 kitap
-        # 23.607 satir ve eski meta == tam[:500] (birebir). _all = 23.628 - 12 = 23.616.
-        if len(md_dirs) == 72 and toplam == 23969:
-            self.assertEqual(hizali_kitap, 71)
-            self.assertEqual(hizali_satir, 23607)
-            self.assertEqual(all_n, 23616)
+        L = sorted(uzunluklar)
+        asan = sum(1 for x in uzunluklar if x > BVI.MAX_CHARS)
+        print(f"\n[chunk_book v2 gercek cleaned] {len(md_dirs)} eser, {toplam} chunk, "
+              f"min={L[0]} medyan={L[len(L)//2]} max={L[-1]} >{BVI.MAX_CHARS}={asan}")
+        self.assertEqual(asan, 0)
+        self.assertTrue(all(0 < x <= BVI.MAX_CHARS for x in uzunluklar))
+        # 23 Aralik 2026: 90 eser -> 56.286 chunk (eski 24.216). Sabit sayi degil, makul aralik:
+        if len(md_dirs) >= 50:
+            self.assertGreater(toplam, 30000)
+            self.assertLessEqual(toplam, 60000)
 
 
 class TestAskKovanPromptButcesi(unittest.TestCase):

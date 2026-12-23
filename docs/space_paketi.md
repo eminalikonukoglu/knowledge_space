@@ -118,21 +118,33 @@ kullanım: python space_explore.py <space_kökü> <komut> [seçenekler]
   `phugoid == Phugoid`, `UÇUŞ == ucus`. Tüm komutlarda (search, card, entity, kitap adı çözümü, toc) aynı `fold` kullanılır.
 - **Kitap adı çözümü:** tam ad → fold eşleşmesi → tekil substring (`toc uav`, `read uav 10` çalışır); belirsizse aday listesi + rc 2.
 
-### 3.1 `search` — lexical BM25
+### 3.1 `search` — lexical BM25 (SQLite FTS5 hızlı yolu + meta fallback)
 
-- Veri: `index/vector/_all.meta.jsonl` (yoksa `index/vector/*.meta.jsonl`). Satır satır akış; `text` fold edilir,
-  `[^\W_]+` + camelCase sınırları ile tokenize edilir (`chunk_book`→chunk, book; `getHTTPResponse`→get, http, response,
-  özgün birleşik token da kalır; düz İngilizce/Türkçe sözcüklerde davranış değişmez); sorgu terimleri için tf sayılır,
-  df ve toplam uzunluk birikimlidir. `--kind K` süzgeci (satırdaki `kind`, yoksa `book`) N/df/skorlamada tutarlıdır:
-  `code` → `py` + `repo`, aksi halde tam eşleşme. Çıktıda `book` dışı sonuçlara `[kind=py]` gibi etiket ve varsa `loc`
-  (`Formuller!C2`, `L199-L293`, `slayt 4`) eklenir; `--kind K` verilince başlıkta `[kind=K]` görünür.
-- Skor: BM25 `k1=1.5, b=0.75`, `idf = ln(1 + (N - df + 0.5)/(df + 0.5))`; yalnız en az bir terimi geçen chunk'lar saklanır,
-  skor sonunda hesaplanır (tek geçiş). Sıralama: skor azalan, eşitlikte satır sırası.
-- Çıktı: terim başına df, toplam eşleşme, süre; her sonuçta sıra, skor, `kitap s.X` (p0=p1→`s.X`, aralık→`s.X-Y`, p0=0→`s.0 (sayfa yok)`)
-  ve sorgu teriminin **ilk geçtiği yerden ~300 kar bağlam** (orijinal metinden; fold konumu oransal geri eşlenir).
-- Eşleşme yoksa "Bulunamadı" + öneriler (İngilizce/özgün terim, `card`/`entity`, kısa kök, `--k`). Bazı terimler eşleşmezse `not: eşleşmeyen terim(ler)` satırı.
-- **Hız (ölçüldü, 22.477 chunk):** sorgu içi süre **0,63–0,97 sn** (`search "phugoid mode"` 0,63–0,71 sn; `trim` 0,65–0,75 sn; `"uçuş kontrolü"` 0,69–0,71 sn).
-  (Bu makinede `D:\kovan\.venv` python başlangıcı tek başına ~4,5–6 sn sürdüğünden komutun duvar süresi 6–10 sn görünür; script'in kendi işi < 1 sn.)
+- **Hızlı yol — `index/lexical.sqlite` (SQLite FTS5; yalnız stdlib `sqlite3`, ek paket yok):**
+  `scripts/lexical_indeks.py` meta dosyalarını (`space_explore.meta_files` sırası: `_all.meta.jsonl` varsa yalnız o,
+  yoksa `*.meta.jsonl`) aynı tokenizer (`space_explore.tokens`) ile indeksler: `chunks(id, book, p0, p1, text, kind, loc, dl)`
+  (id = meta satır sırası; fallback `idx` ile aynı), `chunks_fts USING fts5(tokens, content='', tokenize='unicode61')`
+  (contentless), `meta(surum, chunk, toplam_dl, kaynak_imza, olusturma)`. `kaynak_imza` = meta dosyalarının ad+boyut+mtime_ns
+  birleşimi. Yazım atomik (`lexical.sqlite.tmp_<pid>` + `os.replace`), WAL yok (`journal_mode=DELETE`).
+  `space_pack.py` her paketlemede imza değiştiyse db'yi tazeler (`lexical: N chunk · X MB · Y sn` satırı; hata paketi bozmaz;
+  meta yoksa no-op). Elle: `python scripts/lexical_indeks.py <space> [--zorla] [--sessiz]`.
+  `space_explore search` db güncelse (`gerekli_mi == False`) `li.ara()` ile FTS5 `bm25(chunks_fts)` kullanır; db yoksa,
+  imza eskiyse veya FTS5 yoksa/hatalıysa **eski yavaş yola (fallback)** sessizce düşer. Not: metin `text` yine tam metin
+  olarak `chunks` tablosunda durur (bağlam `make_context` orijinal metinden üretilir).
+- **Sorgu/çıktı biçimi aynı:** `sorgu: "<sorgu>" · {N} chunk [· [kind=K]] · terimler: t (df X), ... · {eşleşme} eşleşme · {süre} sn`;
+  sonuç satırı `{sıra}. [{skor:.2f}] {kitap} {s.X|s.X-Y} [· [kind=...]] [· loc]` + ~300 kar bağlam; eksik terim notu, "ilk k / N"
+  satırı, atıf satırı, `--kind K` (`code` → `py` + `repo`; aksi tam eşleşme) ve "Bulunamadı" önerileri aynen korunur.
+- **Skor:** FTS5 `bm25(chunks_fts)` negatiftir (küçük = daha iyi); dışa `skor = -bm25` (pozitif, büyük = daha iyi) verilir.
+  FTS5'in BM25 sabitleri eski el yazımı BM25'ten (`k1=1.5, b=0.75`) farklı olduğundan skor değerleri birebir aynı ölçekte
+  değildir; sıralama/çıktı tutarlılığı esastır (aero-control'da "phugoid mode" ilk 3 sonuç birebir aynı çıktı).
+- **Tokenizasyon:** `fold` (Türkçe-duyarlı) + `[^\W_]+` + camelCase sınırları (`chunk_book`→chunk, book; `getHTTPResponse`→
+  get, http, response, gethttpresponse); düz sözcüklerde değişmez; hem FTS kurulumu hem fallback hem `make_context` aynı
+  `tokens()` fonksiyonunu kullanır.
+- **Hız (ölçüldü, 23 Aralık 2026, geçici kopya):** 56.050 chunk / `_all.meta.jsonl` 59,8 MB (tam metin) üzerinde
+  `lexical_indeks.kur` **~15,2 sn**, `lexical.sqlite` **~89,6 MB**; FTS5 `ara("phugoid mode")` **~0,003 sn** (3 koşu ort.;
+  0,002–0,003 sn), in-process `space_explore search` ~0,009 sn; eski fallback aynı sorguda **~12,2 sn**. N=56.050,
+  df `phugoid 287 / mode 1.381`, 1.500 eşleşme ve ilk 3 sonuç (kitap/sayfa) FTS5 ile fallback'te birebir aynı.
+  (Python başlangıcı ayrıca ~4,5–6 sn sürer; `space_explore` içi süre < 0,5 sn hedefi fazlasıyla karşılanır.)
 - **Önemli veri gerçeği:** chunk metinleri İngilizce kitaplardan gelir; `search "uçuş kontrolü"` gibi Türkçe sorgular 0 eşleşme döndürür
   (bu durum test edildi ve "Bulunamadı + öneriler" mesajı verir). Türkçe kavram adları için `card` / `entity` kullanılmalıdır (kartlar Türkçe özet içerir).
 

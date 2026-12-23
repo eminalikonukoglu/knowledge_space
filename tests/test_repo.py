@@ -6,6 +6,10 @@ Git'li test `git` yoksa atlanır (skipTest).
 Kapsam: git'siz klasör (os.walk + .gitignore, gizli dosya reddi, ikili/boyut/limit atlama,
 .py sembolleri, metin sayfaları, kopyalama), files.tsv, repos/<slug>.json, repo_map.md ≤ 6 KB,
 çoklu repo, git ls-files + hot files, space_kod.cmd_repo (harita/tree/hot/file/symbols/hata).
+7. tur: geniş metin/kod kapsamı (js/ts/c/yaml/log/svg/jsonl/.npmrc/Makefile...; png/min.js atlanır,
+metin listesi ikiliyi yener, metin_donustur sabitleriyle birleşme) + güvenli zip_coz (normal, tek kök
+kırpma, yol güvenliği/__MACOSX, bozuk zip, üye/boyut/bomb limitleri, şifreli bayrak, üzerine yazmama)
++ zip uçtan uca (zip_coz → sources/repos/<slug> → isle(space) → cleaned/symbols/files/repo_map).
 
 Koşu (runtime kökünden):
   python -m unittest discover -s tests -p "test_repo.py" -v
@@ -17,9 +21,13 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
+import sys
 import tempfile
+import types
 import unittest
+import zipfile
 from pathlib import Path
 
 RUNTIME = Path(__file__).resolve().parent.parent
@@ -574,6 +582,338 @@ class GitRepoTests(RepoTestBase):
         self.assertNotIn(".git", "".join(ft.keys()))
         rm = json.loads((self.space / "index" / "repos" / "sahte-git.json").read_text(encoding="utf-8"))
         self.assertEqual(rm["hot_files"], [])
+
+
+# --------------------------------------------------------------------------- #
+# 7. tur: geniş metin/kod kapsamı (js/ts/c/yaml/log/svg/Makefile/.npmrc...) + zip_coz
+# --------------------------------------------------------------------------- #
+JS_KOD = "export function selam() {\n  return 1;\n}\nconst JS_MARKER = 'js-icerik';\n"
+SVG_KOD = '<svg xmlns="http://www.w3.org/2000/svg"><text>SVG_MARKER</text></svg>\n'
+
+
+def zip_yaz(yol: Path, uyeler: dict, sikistirma=zipfile.ZIP_DEFLATED) -> Path:
+    """Test için sentetik zip üret: uyeler={uye_adi: str|bytes}."""
+    with zipfile.ZipFile(yol, "w", sikistirma) as z:
+        for ad, veri in uyeler.items():
+            z.writestr(ad, veri)
+    return yol
+
+
+class MetinKapsamiTests(RepoTestBase):
+    def test_genis_metin_kod_uzantilari_ve_ikili(self):
+        repo = self.tmp / "kapsam-repo"
+        (repo / "src").mkdir(parents=True)
+        (repo / "src" / "kod.js").write_text(JS_KOD, encoding="utf-8")
+        (repo / "src" / "kisalt.min.js").write_text("MIN_JS_MARKER=1;\n", encoding="utf-8")
+        (repo / "ayar.yaml").write_text("ad: kapsam\n", encoding="utf-8")
+        (repo / "notlar.log").write_text("LOG_SATIRI_123\n", encoding="utf-8")
+        (repo / "Makefile").write_text("all:\n\techo merhaba\n", encoding="utf-8")
+        (repo / "stil.svg").write_text(SVG_KOD, encoding="utf-8")
+        (repo / "veri.jsonl").write_text('{"a": 1}\n', encoding="utf-8")
+        (repo / ".npmrc").write_text("registry=https://example.invalid\n", encoding="utf-8")
+        (repo / "resim.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" + b"PNG_ZIP_GOVDE_MARKER")
+        sonuc = self.rd.isle(self.space, repo_dir=repo, slug="kapsam-repo", sessiz=True)
+        self.assertEqual(sonuc["durum"], "ok")
+        self.assertEqual((sonuc["files"], sonuc["atlanan"], sonuc["secret"], sonuc["symbols"]),
+                         (7, 2, 0, 0))
+        d = self.space / "cleaned" / "kapsam-repo"
+        meta = json.loads((d / "_meta.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta["kind"], "repo")
+        self.assertEqual(meta["files"], 7)
+        self.assertEqual(meta["langs"], {"text": 2, "js": 1, "jsonl": 1, "log": 1, "svg": 1, "yaml": 1})
+        self.assertEqual(meta["symbols"], 0)
+
+        md = (d / "kapsam-repo.md").read_text(encoding="utf-8")
+        for beklenen in ("## src/kod.js", "JS_MARKER", "## ayar.yaml", "ad: kapsam",
+                         "## notlar.log", "LOG_SATIRI_123", "## Makefile", "echo merhaba",
+                         "## stil.svg", "SVG_MARKER", "## veri.jsonl", "## .npmrc"):
+            self.assertIn(beklenen, md, beklenen)
+        for yasak in ("PNG_ZIP_GOVDE_MARKER", "## resim.png", "## src/kisalt.min.js", "MIN_JS_MARKER"):
+            self.assertNotIn(yasak, md, yasak)
+
+        ft = self._files_tsv()
+        js = ft["kapsam-repo/src/kod.js"]
+        self.assertEqual((js["lang"], js["kind"], js["converted"], js["loc"]), ("js", "text", "1", str(loc(JS_KOD))))
+        self.assertEqual((ft["kapsam-repo/ayar.yaml"]["lang"], ft["kapsam-repo/ayar.yaml"]["kind"]), ("yaml", "text"))
+        self.assertEqual(ft["kapsam-repo/notlar.log"]["lang"], "log")
+        self.assertEqual((ft["kapsam-repo/Makefile"]["lang"], ft["kapsam-repo/Makefile"]["kind"]), ("text", "text"))
+        self.assertEqual(ft["kapsam-repo/stil.svg"]["lang"], "svg")
+        self.assertEqual(ft["kapsam-repo/.npmrc"]["kind"], "text")
+        self.assertEqual(ft["kapsam-repo/veri.jsonl"]["lang"], "jsonl")
+        png = ft["kapsam-repo/resim.png"]
+        self.assertEqual((png["kind"], png["converted"], png["lang"], png["sha256"]), ("atlandi", "0", "png", ""))
+        mjs = ft["kapsam-repo/src/kisalt.min.js"]
+        self.assertEqual((mjs["kind"], mjs["converted"]), ("atlandi", "0"))
+        # kök haritası: js sayfası dillerde görünür, giriş noktası yok, sembol yok
+        rm = json.loads((self.space / "index" / "repos" / "kapsam-repo.json").read_text(encoding="utf-8"))
+        self.assertEqual(rm["files"], 7)
+        self.assertEqual(rm["entry_points"], [])
+        self.assertEqual(rm["top_symbols"], [])
+        self.assertIn("js 1", (self.space / "index" / "repo_map.md").read_text(encoding="utf-8"))
+
+    def test_dil_tablosu_genis_kapsam(self):
+        gerekli = (" .json .jsonl .ndjson .yaml .yml .toml .ini .cfg .conf .properties .log .xml .xsd "
+                   ".xsl .xslt .sql .graphql .gql .proto .js .mjs .cjs .jsx .ts .tsx .vue .svelte .c .h "
+                   ".cpp .cc .cxx .hpp .hh .java .kt .kts .scala .go .rs .rb .php .cs .swift .m .mm .r "
+                   ".jl .lua .pl .pm .dart .f .f90 .for .vhd .vhdl .sv .asm .s .sh .bash .zsh .bat .cmd "
+                   ".ps1 .tex .sty .bib .rst .adoc .org .textile .wiki .mdx .svg .rtf .vtt .srt .diff .patch").split()
+        eksik = [e for e in gerekli if e not in self.rd.METIN_UZANTILAR]
+        self.assertEqual(eksik, [])
+        for e in gerekli:
+            dil, sinif = self.rd._dil_bul("ornek" + e)
+            self.assertEqual(sinif, "metin", e)
+            self.assertTrue(dil, e)
+            self.assertFalse(self.rd._ikili_uzanti("ornek" + e), e)   # metin listesi ikiliyi yener
+        for ad in ("Makefile", "Dockerfile", "Containerfile", "README", "LICENSE", "COPYING", "NOTICE",
+                   "AUTHORS", "CHANGELOG", "CONTRIBUTING", "Gemfile", "Rakefile", "Procfile",
+                   "Vagrantfile", "Justfile", ".gitignore", ".gitattributes", ".dockerignore",
+                   ".editorconfig", ".npmrc", ".prettierrc", ".babelrc"):
+            self.assertEqual(self.rd._dil_bul(ad), ("text", "metin"), ad)
+        self.assertEqual(self.rd._dil_bul("x.js"), ("js", "metin"))
+        self.assertEqual(self.rd._dil_bul("x.f90"), ("fortran", "metin"))
+        self.assertEqual(self.rd._dil_bul("x.patch"), ("diff", "metin"))
+        self.assertEqual(self.rd._dil_bul("x.png"), (None, ""))
+        self.assertFalse(self.rd._ikili_uzanti("x.svg"))
+        self.assertTrue(self.rd._ikili_uzanti("x.png"))
+        self.assertTrue(self.rd._ikili_uzanti("x.min.js"))
+        self.assertTrue(self.rd._ikili_uzanti("stil.min.css"))
+        self.assertTrue(self.rd._ikili_uzanti("x.bin"))
+
+    def test_metin_donustur_sabitleri_birlesir_ve_gercek_uyum(self):
+        sahte = types.ModuleType("metin_donustur")
+        sahte.GENEL_METIN_UZANTILARI = {".yeniuzanti": "yeni", "ozel": "ozel", ".json": "json"}
+        sahte.UZANTISIZ_ADLAR = ["justfile", "taskfile"]
+        eski = sys.modules.get("metin_donustur")
+        sys.modules["metin_donustur"] = sahte
+        try:
+            uz, ad = self.rd._uyum_listeleri({".json": "json"}, {"makefile": "text"})
+            self.assertEqual(uz[".yeniuzanti"], "yeni")
+            self.assertEqual(uz[".ozel"], "ozel")
+            self.assertEqual(uz[".json"], "json")
+            self.assertEqual(ad["justfile"], "text")
+            self.assertEqual(ad["taskfile"], "text")
+            self.assertEqual(ad["makefile"], "text")
+            self.assertEqual(self.rd._uyum_etiketi("  JS "), "js")
+            self.assertEqual(self.rd._uyum_etiketi(123, ".abc"), "abc")
+        finally:
+            if eski is None:
+                sys.modules.pop("metin_donustur", None)
+            else:
+                sys.modules["metin_donustur"] = eski
+        # U1'in gerçek sabitleri varsa modül importunda birleşmiş olmalı (yoksa atlanır)
+        try:
+            import metin_donustur as md
+        except Exception:
+            self.skipTest("metin_donustur import edilemedi")
+        genel = getattr(md, "GENEL_METIN_UZANTILARI", None)
+        if not genel:
+            self.skipTest("metin_donustur.GENEL_METIN_UZANTILARI henüz yok (U1 ekleyince koşar)")
+        anahtarlar = genel.keys() if isinstance(genel, dict) else list(genel)
+        for k in anahtarlar:
+            ext = "." + str(k).strip().lower().lstrip(".")
+            self.assertIn(ext, self.rd.METIN_UZANTILAR, k)
+        adsiz = getattr(md, "UZANTISIZ_ADLAR", None) or {}
+        for k in (adsiz.keys() if isinstance(adsiz, dict) else list(adsiz)):
+            self.assertIn(str(k).strip().lower(), self.rd.OZEL_ADLAR, k)
+
+
+class ZipCozTests(RepoTestBase):
+    def test_normal_zip_yapi_korunur(self):
+        app_b = APP_PY.encode("utf-8")
+        env_s = "API_KEY=" + GIZLI_DEGER + "\n"
+        z = zip_yaz(self.tmp / "normal.zip", {
+            "src/app.py": APP_PY, "README.md": "# Zip\n", "veri.bin": b"\x00\x01\x02", ".env": env_s})
+        h = self.tmp / "hedef"
+        sonuc = self.rd.zip_coz(z, h)
+        self.assertEqual(set(sonuc.keys()), {"dosya", "bayt", "atlanan", "kok_kirpildi"})
+        self.assertEqual(sonuc["dosya"], 4)
+        self.assertEqual(sonuc["bayt"], len(app_b) + len("# Zip\n") + 3 + len(env_s.encode("utf-8")))
+        self.assertEqual(sonuc["atlanan"], [])
+        self.assertFalse(sonuc["kok_kirpildi"])
+        self.assertEqual((h / "src" / "app.py").read_text(encoding="utf-8"), APP_PY)
+        self.assertEqual((h / "README.md").read_text(encoding="utf-8"), "# Zip\n")
+        self.assertEqual((h / "veri.bin").read_bytes(), b"\x00\x01\x02")
+        self.assertEqual((h / ".env").read_text(encoding="utf-8"), env_s)
+
+    def test_tek_kok_klasor_kirpilir(self):
+        z = zip_yaz(self.tmp / "kok.zip", {
+            "proje-main/src/app.py": APP_PY, "proje-main/README.md": "# R\n",
+            "proje-main/veri.bin": b"\x00", "proje-main/.env": "A=1\n",
+            "__MACOSX/proje-main/._app.py": b"x", "proje-main/.DS_Store": b"d"})
+        h = self.tmp / "hedef"
+        sonuc = self.rd.zip_coz(z, h)
+        self.assertTrue(sonuc["kok_kirpildi"])
+        self.assertEqual(sonuc["dosya"], 4)
+        self.assertEqual(sorted(sonuc["atlanan"]), ["__MACOSX/proje-main/._app.py", "proje-main/.DS_Store"])
+        self.assertTrue((h / "src" / "app.py").is_file())
+        self.assertTrue((h / "README.md").is_file())
+        self.assertTrue((h / "veri.bin").is_file())
+        self.assertTrue((h / ".env").is_file())
+        self.assertFalse((h / "proje-main").exists())
+        self.assertFalse((h / "__MACOSX").exists())
+
+    def test_cok_kok_kirpilmaz(self):
+        z = zip_yaz(self.tmp / "cok.zip", {"a/x.txt": "1", "b/y.txt": "2"})
+        h = self.tmp / "hedef"
+        sonuc = self.rd.zip_coz(z, h)
+        self.assertFalse(sonuc["kok_kirpildi"])
+        self.assertTrue((h / "a" / "x.txt").is_file())
+        self.assertTrue((h / "b" / "y.txt").is_file())
+
+    def test_yol_guvenligi_ve_macosx_atlanir(self):
+        z = zip_yaz(self.tmp / "kotu.zip", {
+            "../kotu.txt": "k", "a/../../kotu2.txt": "k", "/mutlak.txt": "m", "C:/surucu.txt": "s",
+            "..\\ters.txt": "t", "__MACOSX/._x": "x", ".DS_Store": "d", "alt/Thumbs.db": "t",
+            "iyi.txt": "iyi", "sub/./ok.txt": "ok"})
+        h = self.tmp / "hedef"
+        sonuc = self.rd.zip_coz(z, h)
+        self.assertEqual(sonuc["dosya"], 2)
+        self.assertFalse(sonuc["kok_kirpildi"])
+        self.assertEqual(sorted(p.relative_to(h).as_posix() for p in h.rglob("*") if p.is_file()),
+                         ["iyi.txt", "sub/ok.txt"])
+        self.assertEqual((h / "iyi.txt").read_text(encoding="utf-8"), "iyi")
+        self.assertEqual((h / "sub" / "ok.txt").read_text(encoding="utf-8"), "ok")
+        atlanan = sonuc["atlanan"]
+        self.assertLessEqual(len(atlanan), 20)
+        self.assertEqual(len(atlanan), 8)
+        for parca in ("kotu.txt", "kotu2.txt", "mutlak.txt", "surucu.txt", "ters.txt",
+                      "__MACOSX", ".DS_Store", "Thumbs.db"):
+            self.assertTrue(any(parca in a for a in atlanan), parca)
+        for disarida in ("kotu.txt", "kotu2.txt", "mutlak.txt", "surucu.txt", "ters.txt"):
+            self.assertFalse((self.tmp / disarida).exists(), disarida)
+            self.assertFalse((h / disarida).exists(), disarida)
+        self.assertFalse((h / "__MACOSX").exists())
+        # yardımcı doğrudan: ters bölü, mutlak yol, sürücü, üst dizin
+        self.assertIsNone(self.rd._zip_guvenli_yol("..\\ters.txt")[0])
+        self.assertIsNone(self.rd._zip_guvenli_yol("a/../../b.txt")[0])
+        self.assertIsNone(self.rd._zip_guvenli_yol("/mutlak.txt")[0])
+        self.assertIsNone(self.rd._zip_guvenli_yol("C:/surucu.txt")[0])
+        self.assertEqual(self.rd._zip_guvenli_yol("alt/./x.txt")[0], ["alt", "x.txt"])
+        self.assertIsNone(self.rd._zip_guvenli_yol("__MACOSX/a")[0])
+
+    def test_bozuk_zip_ve_olmayan_zip(self):
+        bozuk = self.tmp / "bozuk.zip"
+        bozuk.write_bytes(b"bu bir zip degil")
+        with self.assertRaisesRegex(ValueError, "geçersiz zip"):
+            self.rd.zip_coz(bozuk, self.tmp / "h")
+        with self.assertRaisesRegex(ValueError, "geçersiz zip"):
+            self.rd.zip_coz(self.tmp / "yok.zip", self.tmp / "h")
+
+    def test_limitler_uye_boyut_ve_bomb(self):
+        z = zip_yaz(self.tmp / "kucuk.zip", {"a.txt": "a", "b.txt": "b", "c.txt": "c", "d.txt": "d"})
+        with self.assertRaisesRegex(ValueError, r"zip çok büyük: 4 üye"):
+            self.rd.zip_coz(z, self.tmp / "h1", max_uyeler=2)
+        with self.assertRaisesRegex(ValueError, r"zip çok büyük: 4 üye"):
+            self.rd.zip_coz(z, self.tmp / "h2", max_boyut_mb=0)
+        # bomb: 11 MB sıfır → deflate oranı > 100x, açılmış > 10 MB
+        zb = self.tmp / "bomb.zip"
+        with zipfile.ZipFile(zb, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("bomb.bin", b"0" * (11 * 1024 * 1024))
+        hb = self.tmp / "hb"
+        with self.assertRaisesRegex(ValueError, "zip bomb şüphesi"):
+            self.rd.zip_coz(zb, hb)
+        self.assertFalse((hb / "bomb.bin").exists())
+        # küçük zip bomb eşiğinin altında kalır (10 MB altı oran kontrolü yok)
+        zk = zip_yaz(self.tmp / "kucuk_tekrar.zip", {"tekrar.txt": b"0" * (2 * 1024 * 1024)})
+        sk = self.rd.zip_coz(zk, self.tmp / "hk")
+        self.assertEqual(sk["dosya"], 1)
+        self.assertEqual(sk["bayt"], 2 * 1024 * 1024)
+
+    def test_sifreli_bayrak_reddedilir(self):
+        p = self.tmp / "sifreli.zip"
+        with zipfile.ZipFile(p, "w", zipfile.ZIP_STORED) as zf:
+            zf.writestr("gizli.txt", "sifreli icerik")
+        b = bytearray(p.read_bytes())
+        for sig, off in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):   # yerel + merkezi başlık bayrağı
+            i = b.find(sig)
+            self.assertGreaterEqual(i, 0)
+            struct.pack_into("<H", b, i + off, struct.unpack_from("<H", b, i + off)[0] | 0x1)
+        p.write_bytes(bytes(b))
+        with self.assertRaisesRegex(ValueError, "zip şifreli"):
+            self.rd.zip_coz(p, self.tmp / "h")
+
+    def test_mevcut_dosyanin_uzerine_yazilmaz(self):
+        h = self.tmp / "hedef"
+        h.mkdir()
+        (h / "a.txt").write_text("eski", encoding="utf-8")
+        z = zip_yaz(self.tmp / "a.zip", {"a.txt": "yeni"})
+        sonuc = self.rd.zip_coz(z, h)
+        self.assertEqual(sonuc["dosya"], 1)
+        self.assertEqual((h / "a.txt").read_text(encoding="utf-8"), "eski")
+        self.assertEqual((h / "a-2.txt").read_text(encoding="utf-8"), "yeni")
+        self.rd.zip_coz(z, h)
+        self.assertEqual((h / "a-3.txt").read_text(encoding="utf-8"), "yeni")
+
+    def test_bos_zip(self):
+        z = zip_yaz(self.tmp / "bos.zip", {})
+        sonuc = self.rd.zip_coz(z, self.tmp / "h")
+        self.assertEqual(sonuc, {"dosya": 0, "bayt": 0, "atlanan": [], "kok_kirpildi": False})
+
+
+class ZipUctanUcaTests(RepoTestBase):
+    def test_zip_intake_uctan_uca(self):
+        z = zip_yaz(self.tmp / "ornek-proje.zip", {
+            "proje-main/src/app.py": APP_PY,
+            "proje-main/src/kod.js": JS_KOD,
+            "proje-main/README.md": "# Zip Proje\n\nZip icerik.\n",
+            "proje-main/.env": "API_KEY=" + GIZLI_DEGER + "\n",
+            "proje-main/resim.png": b"\x89PNG\r\n\x1a\n" + b"\x00" + b"PNG_ZIP_GOVDE_MARKER",
+            "__MACOSX/._app.py": b"x",
+        })
+        hedef = self.space / "sources" / "repos" / "zip-repo"
+        zs = self.rd.zip_coz(z, hedef)
+        self.assertEqual(zs["dosya"], 5)
+        self.assertTrue(zs["kok_kirpildi"])
+        self.assertEqual(zs["atlanan"], ["__MACOSX/._app.py"])
+        self.assertTrue((hedef / "src" / "app.py").is_file())
+
+        sonuc = self.rd.isle(self.space, sessiz=True)
+        self.assertEqual(sonuc["durum"], "ok")
+        self.assertEqual(len(sonuc["repolar"]), 1)
+        r = sonuc["repolar"][0]
+        self.assertEqual(r["slug"], "zip-repo")
+        self.assertEqual((r["files"], r["atlanan"], r["secret"], r["symbols"]), (3, 1, 1, 1))
+        self.assertFalse((hedef / "zip-repo").exists())        # yerinde işlendi, kopya yok
+        d = self.space / "cleaned" / "zip-repo"
+        md = (d / "zip-repo.md").read_text(encoding="utf-8")
+        for beklenen in ("# zip-repo", "## src/app.py", "## def main", "## src/kod.js", "JS_MARKER",
+                         "## README.md"):
+            self.assertIn(beklenen, md, beklenen)
+        for yasak in (GIZLI_DEGER, "PNG_ZIP_GOVDE_MARKER", "## resim.png", "## .env"):
+            self.assertNotIn(yasak, md, yasak)
+        meta = json.loads((d / "_meta.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta["kind"], "repo")
+        self.assertEqual(meta["files"], 3)
+        self.assertEqual(meta["symbols"], 1)
+        self.assertEqual(meta["langs"], {"js": 1, "md": 1, "py": 1})
+        self.assertNotIn(GIZLI_DEGER, (d / "_meta.json").read_text(encoding="utf-8"))
+
+        ft = self._files_tsv()
+        self.assertEqual(set(ft.keys()), {"zip-repo/.env", "zip-repo/README.md", "zip-repo/resim.png",
+                                          "zip-repo/src/app.py", "zip-repo/src/kod.js"})
+        self.assertEqual((ft["zip-repo/.env"]["kind"], ft["zip-repo/.env"]["converted"],
+                          ft["zip-repo/.env"]["sha256"]), ("secret", "0", ""))
+        self.assertEqual((ft["zip-repo/resim.png"]["kind"], ft["zip-repo/resim.png"]["converted"]),
+                         ("atlandi", "0"))
+        self.assertEqual((ft["zip-repo/src/app.py"]["kind"], ft["zip-repo/src/app.py"]["converted"]),
+                         ("code", "1"))
+        self.assertEqual((ft["zip-repo/src/kod.js"]["lang"], ft["zip-repo/src/kod.js"]["kind"]),
+                         ("js", "text"))
+        self.assertNotIn(GIZLI_DEGER, (self.space / "index" / "files.tsv").read_text(encoding="utf-8"))
+
+        rows = self.si.oku(self.space)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["book"], rows[0]["path"], rows[0]["name"], rows[0]["type"]),
+                         ("zip-repo", "src/app.py", "main", "def"))
+        self.assertNotIn(GIZLI_DEGER, (self.space / "index" / "symbols.tsv").read_text(encoding="utf-8"))
+        harita = (self.space / "index" / "repo_map.md").read_text(encoding="utf-8")
+        for beklenen in ("## zip-repo", "src/app.py", "js 1"):
+            self.assertIn(beklenen, harita, beklenen)
+        self.assertLessEqual(len((self.space / "index" / "repo_map.md").read_bytes()), 6144)
+        self.assertNotIn(GIZLI_DEGER, harita)
+        f = self.sk.cmd_repo(self.space, "zip-repo", file="src/app.py")
+        self.assertIn("semboller (1):", f)
+        self.assertIn("def main", f)
 
 
 if __name__ == "__main__":

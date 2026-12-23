@@ -90,10 +90,32 @@ P0-1 (`t[:500]` kaldırıldı) ve 5. tur verisi (18 PDF + naval OCR) sonrası ge
 
 | Dosya | Önce (72 kitap) | Şimdi (90 eser) |
 |---|---|---|
-| `index/vector/_all.npy` (float32 1024d) | 87,1 MB (22.298) → 92,3 MB (23.616) | **94,6 MB** (24.216 satır) |
-| `index/vector/_all.meta.jsonl` | 13,5 MB (metin 500 kar) | **54,9 MB** (tam metin; medyan 2.046 kar) |
+| `index/vector/_all.npy` (float32 1024d) | 87,1 MB (22.298) → 94,6 MB (24.216 satır, v1) | **218,9 MB** (56.050 satır, **chunk v2**) |
+| `index/vector/_all.meta.jsonl` | 13,5 MB (metin 500 kar) | **57,0 MB** (tam metin; medyan 1.134 kar, chunk v2) |
 | `index/fact_cards/cards.npy` (float16) | 221,9 MB (113.588 kart) | **229,7 MB** (117.631 kart) |
 | `index/fact_cards/cards.jsonl` | 55,1 MB | **57,4 MB** |
 | `cleaned/` | 52,0 MB | **56,6 MB** (90 eser) |
 
-Tam metin meta dosya boyutunu ~4× büyüttü (13,5 → 54,9 MB); vektör arama bellek kullanımı değişmedi (`_all.npy` float32). 150–200k satır eşiğine kadar numpy brute-force hâlâ yeterlidir; eşik aşıldığında yukarıdaki mmap/LanceDB önerileri geçerlidir. `search` (BM25, `space_explore`) maliyeti tam metinle arttı: 24.216 chunk / 54,9 MB üzerinde 72 kitaplık kopyada ~2,7 sn (evaluasyon ve üretim yükü altında 10 sn'ye kadar çıkabilir; kabul sınırı < 5 sn, yüksüz koşuda doğrulanır).
+Tam metin meta dosya boyutunu ~4× büyüttü (13,5 → 57,0 MB); chunk v2 (≤1200 kar) ile satır sayısı 56.050'e, `_all.npy` 218,9 MB'a çıktı (150–200k satır eşiğinin ~%28–37'si; hâlâ numpy brute-force sınırları içinde, eşik aşıldığında yukarıdaki mmap/LanceDB önerileri geçerli). `search` (BM25 tam tarama) chunk v2'de 12,2 sn'ye çıkmıştı → **§5.1 FTS5 indeksi** ile 0,30 sn (CLI; in-process 0,009 sn).
+
+### 5.1 Lexical arama — SQLite FTS5 (`index/lexical.sqlite`, 23 Aralık 2026)
+
+Chunk v2 (56.050 chunk, `_all.meta.jsonl` 59,8 MB tam metin) sonrası `space_explore search` her çağrıda 57 MB'ı JSON parse
+edip tokenize ettiğinden "phugoid mode" ~12,2 sn sürüyordu. Çözüm: stdlib `sqlite3` + FTS5 ile `index/lexical.sqlite`
+(`scripts/lexical_indeks.py`; contentless `chunks_fts`, `unicode61`; `chunks` tablosunda tam metin + `kind/loc/dl`;
+`space_explore.tokens` aynı tokenizer; `space_pack` meta imzası değişince tazeler; db yoksa eski BM25 fallback).
+
+| Ölçüm (geçici kopya, 56.050 chunk) | Değer |
+|---|---:|
+| `lexical_indeks.kur` süresi | **~15,2 sn** |
+| `index/lexical.sqlite` boyutu | **~89,6 MB** (tam metin `chunks.text` + FTS dizini) |
+| FTS5 `ara("phugoid mode")` (3 koşu ort.) | **~0,003 sn** (0,002–0,003 sn) |
+| in-process `space_explore search` (FTS5) | **~0,009 sn** |
+| eski fallback aynı sorgu | **~12,2 sn** |
+| doğruluk | N=56.050, df `phugoid 287 / mode 1.381`, 1.500 eşleşme, ilk 3 sonuç (kitap/sayfa) birebir aynı |
+
+Ölçek: 56k chunk'ta db ~90 MB (meta'nın ~1,5×'i); 100–200k chunk'ta ~160–320 MB beklenir, kurulum meta boyutuna doğrusal
+(~15 sn → ~30–60 sn). Arama FTS5 ters indeksle sorgu terimlerinin posting listelerine indiğinden chunk sayısıyla neredeyse
+sabit kalır (< 0,5 sn hedefi). `space_pack` süresine tazeleme yalnız meta değiştiğinde eklenir (~15 sn); değişmediyse 0.
+Skor ölçeği FTS5 `bm25()`'in negatifidir (dışa `-bm25`, pozitif = iyi); eski el yazımı BM25 sabitleriyle birebir aynı değil,
+sıralama korunur.

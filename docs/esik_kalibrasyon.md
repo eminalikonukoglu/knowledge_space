@@ -230,3 +230,33 @@ P0-1 ile chunk meta tam metne dönünce (`t[:500]` kalktı) reranker'a giden met
 - **Güvenli aralık [0,1376, 0,2600] · önerilen eşik 0,19** (geometrik orta; `outputs/logs/esik_kalibrasyon.json`; rapor kopyası `outputs/testler/esik_kalibrasyon.md`).
 - Mevcut 0,12 ile: in-domain 29/30 native, fallback 1/30; OOD 24/25 fallback (1 OOD native — `max_ood=0.1376 > 0.12`). Yeni 0,19 ile: native-beklenen **29/29 native**, OOD **25/25 fallback** → yönlendirme değişir; eşik dosyası bu yüzden 0,19'a güncellendi.
 - 30 soruluk eval ve `faz1_kabul_30.md` bu eşikle (0,19) üretildi; ayrıntılar `docs/korpus_ogutme_3_2026-12-22.md` ve `docs/kapasite_uygulama_kaydi.md` §5.
+
+---
+
+## 7. tur (2026-12-23) — chunk v2 (≤1200 kar) sonrası yeniden kalibrasyon + pencere 700/350
+
+Chunk v2 (`MAX_CHARS = 1200`; 24.216 → **56.286** chunk, `_all` 56.050) reranker skor dağılımını değiştirdi. İlk kalibrasyon (pencere 500/250, chunk v2) **örtüşme** verdi: native-beklenen min **0,3383** (xtra1) ↔ OOD max **0,3488** ("Dünyanın en büyük okyanusu hangisidir?" → `tactical-and-strategic-missile-guidance s.635`, Pasifik/Okyanus bağlamı); ac002 0,176; `onerilen_esik=null`. Eski (chunk v1, 0,19) kalibrasyon `outputs/logs/_esik_bak_20261223_104715/` altında yedeklidir.
+
+Pencere boyu deneyi (W/stride; aynı chunk v2 indeksi):
+
+| W/stride | xtra1 (native min) | ac002 (fallback-beklenen) | OOD "okyanus" | OOD "gökdelen" |
+|---|---:|---:|---:|---:|
+| 400/200 | 0,3950 | 0,0722 | 0,2397 | 0,1521 |
+| 500/250 | 0,3383 | 0,1760 | 0,3488 | 0,1693 |
+| 600/300 | 0,2977 | 0,1134 | 0,3984 | 0,0450 |
+| **700/350** | **0,4289** | **0,1116** | **0,2584** | **0,1001** |
+| 900/450 | 0,3963 | 0,1279 | 0,1677 | 0,0243 |
+| 1100/550 | 0,4120 | 0,0648 | 0,1186 | 0,0243 |
+
+**Seçim: `RERANK_PENCERE_KAR = 700`, `RERANK_ADIM_KAR = 350`** (`ask_kovan.py`; `test_rerank_pencere.py` 12 test güncellendi). 1200 kar chunk'ta 1–3 pencere; sorgu başına ~40–70 çift (hızlı).
+
+**Yeni kalibrasyon (chunk v2 + pencere 700/350; 55 sorgu, 75,0 sn):**
+
+| Küme | n | Özet |
+|---|---|---|
+| In-domain native-beklenen | 29 | min **0,4289** · p5 0,5313 · medyan 0,8166 · max 0,9985 |
+| In-domain fallback-beklenen (ac002) | 1 | rr 0,1116 |
+| OOD | 25 | min 0,0000 · medyan 0,0023 · p95 0,0984 · max **0,2584** |
+
+- **Güvenli aralık [0,2584, 0,4289] · önerilen eşik 0,33** (geometrik orta; `outputs/logs/esik_kalibrasyon.json`, rapor `outputs/testler/esik_kalibrasyon.md`).
+- 0,33 ile: native-beklenen **29/29 native**, fallback-beklenen ac002 fallback, OOD **25/25 fallback**. Eski 0,19 ile chunk v2'de 1 OOD ("okyanus", 0,3488) native'e düşüyordu → eşik 0,33'e güncellendi; 30 soru eval ve `faz1_kabul_30.md` bu eşikle üretildi.

@@ -26,6 +26,7 @@ Tek cümle: `.py` dosyaları Python `ast` ile **sembol sembol** (fonksiyon/async
 |---|---|---|
 | `isle(space, repo_dir=None, slug=None, max_dosya_mb=5, max_dosya=5000, sessiz=False) -> dict` | repo_dir verilirse tek sonuç `{"durum":"ok","slug","cleaned","files","atlanan","secret","loc","symbols","bloklar","redacted","git","kirpilan","uyarilar","sure_sn"}`; `repo_dir=None` ise `{"durum":"ok","repolar":[...]}` | `repo_dir=None`: `space/sources/repos/*` klasörleri yerinde işlenir. Hatalı repo_dir → `{"durum":"hata","hata":...}` |
 | `main(argv)` | çıkış kodu | `python scripts/repo_donustur.py [space] --repo <klasör> [--ad <slug>] [--max-dosya-mb 5] [--max-dosya 5000] [--sessiz]`; `--repo` yoksa `sources/repos/*` işlenir |
+| `zip_coz(zip_path, hedef_dir, max_uyeler=5000, max_boyut_mb=200) -> dict` | `{"dosya": int, "bayt": int, "atlanan": [üye adları…] (≤20), "kok_kirpildi": bool}` | **7. tur:** güvenli zip açma (stdlib `zipfile`); güvenlik ihlali → `ValueError("geçersiz zip: …" / "zip çok büyük: N üye / M MB" / "zip bomb şüphesi" / "zip şifreli")`. Ayrıntı §5.2 |
 
 ### `scripts/sembol_indeksi.py`
 | Fonksiyon | Dönüş | Not |
@@ -153,7 +154,7 @@ def main():
 - Dosya sırası: `path` (slug/önekli) küçük harfe göre sıralı. Preamble `# <slug>` + boş satır; tüm `<!-- s.N -->` işaretleri **global, tekil, artan** (1..N); her blok ≤ 2400 kar.
 - **`.py` (geçerli):** dosya girişi (`## <yol>` + satır/sembol sayısı + modül docstring'i + importlar + sembol listesi; gerekirse `## <yol> (devam)` blokları) + her sembol için ayrı blok (`## <tür> <etiket> (Lx-Ly)` + `dosya: <yol>` + imza + docstring + ```` ```python ```` gövde; >2400 kar parçalı, `· parça k`). Sembolü olmayan geçerli `.py` tek kod bloğu olarak yazılır.
 - **`.py` (SyntaxError/çözülemeyen):** koşu ölmez; dosya **düz metin** olarak kod çiti içinde yazılır, başlıkta `AST çözümlenemedi: SyntaxError: …` notu olur, `symbols.jsonl`'e satır eklenmez; `files.tsv`'de `lang=py, kind=text, converted=1`.
-- **Metin/yapılandırma/kod uzantıları** (`.md .txt .rst .json .yaml .yml .toml .ini .cfg .conf .html .xml .css .sh .bat .ps1 .sql .c .h .cpp .go .rs .java .js .ts .jsx .tsx .vue .rb .php .cs .lua .csv .tsv .ipynb …` + özel adlar `Makefile Dockerfile LICENSE README CHANGELOG .gitignore .gitattributes .editorconfig Citation.cff`): `## <yol>` + `_(<lang>, <loc> satır)_` + ham içerik; 2400 kar'ı aşarsa `## <yol> (devam)` blokları (satır sınırından, satır uzunsa karakterden). Kod fence'i yoktur (ham metin).
+- **Geniş metin/kod ailesi (7. tur):** listeler §5.1'de; `## <yol>` + `_(<lang>, <loc> satır)_` + ham içerik; 2400 kar'ı aşarsa `## <yol> (devam)` blokları (satır sınırından, satır uzunsa karakterden). Kod fence'i yoktur (ham metin); `.py` dışındaki diller sembol üretmez (düz metin sayfası).
 - **Diğer uzantılar / ikili / boş / > `max_dosya_mb`:** md'ye girmez; `files.tsv`'de `kind=atlandi, converted=0`.
 - **Gizli dosya adları:** md'ye girmez, **içeriği hiç okunmaz**; `files.tsv`'de `kind=secret, converted=0`, `sha256=""`, `loc=0`.
 - **Not:** yukarıdaki örnekteki `s.` numaraları temsilîdir; gerçek numaralar dosya sırasına göre ardışık ve tekildir (1..N).
@@ -172,13 +173,38 @@ def main():
 
 - **Liste:** `.git` varsa `git -C <repo> ls-files -z` (takip edilen dosyalar; alt süreç 30 sn zaman aşımı; git yoksa/rc≠0 → `os.walk`). `.git` yoksa `os.walk` + kök `.gitignore` basit desenleri (`#` yorumları ve `!` istisnaları hariç; `/` içeren desen yol deseni, içermeyen desen herhangi bir yol parçasıyla `fnmatch`; dizin desenleri `desen/` → yol öneki).
 - **Atlanan dizinler (`DIR_ATLA`):** `venv .venv node_modules __pycache__ .git build dist .tox .mypy_cache .pytest_cache .ruff_cache .hg .svn .eggs .idea .vscode htmlcov .next .cache .parcel-cache *.egg-info`.
-- **Atlanan dosyalar:** ikili uzantılar (`.png .jpg .jpeg .gif .bmp .ico .svg .pdf .zip .gz .exe .dll .so .pyd .pyc .pyo .npy .npz .pt .pth .bin .onnx .woff .woff2 .ttf .mp3 .mp4 .mov .wav .db .sqlite .lock …`), `*.min.js`, `*.min.css`, `*.map`, NUL içeren içerik, boş dosya, `> max_dosya_mb` (varsayılan 5 MB), ilk `max_dosya` (varsayılan 5000) dışında kalanlar (sonuçta `kirpilan`).
-- **Gizli dosya adları:** önce `gizlilik_tara.dosya_adi_reddi(Path(rel))` denenir; modül yoksa/istisna olursa minimal liste: `.env`, `.env.*`, `id_rsa*`, `id_ed25519*`, `id_dsa*`, `id_ecdsa*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.kdbx`, `*.jks`, `*.keystore`, `credentials*.json`, `service_account*.json`, `.npmrc`, `.pypirc`, `.netrc`, `.htpasswd`. İçerik asla okunmaz/yazılmaz.
+- **Atlanan dosyalar:** ikili uzantılar (`.png .jpg .jpeg .gif .bmp .ico .webp .tif .tiff .pdf .zip .gz .tgz .bz2 .xz .7z .rar .tar .whl .egg .exe .dll .so .dylib .pyd .pyc .pyo .pdb .class .jar .war .o .a .lib .obj .npy .npz .pt .pth .ckpt .bin .onnx .pb .h5 .hdf5 .parquet .feather .arrow .pkl .pickle .joblib .woff .woff2 .ttf .otf .eot .mp3 .mp4 .mov .avi .mkv .wav .ogg .flac .webm .db .sqlite .sqlite3 .lock .map .swp .doc .xls .ppt .odt .ods .odp …`), `*.min.js`, `*.min.css`, `*.map`, NUL içeren içerik, boş dosya, `> max_dosya_mb` (varsayılan 5 MB), ilk `max_dosya` (varsayılan 5000) dışında kalanlar (sonuçta `kirpilan`). **Metin/kod listesi ikili listeden önceliklidir** (`_ikili_uzanti` bir uzantı metin listesindeyse `False` döner; ör. `.svg` artık metin sayfasıdır).
+- **Gizli dosya adları:** önce `gizlilik_tara.dosya_adi_reddi(Path(rel))` denenir; modül yoksa/istisna olursa aynı kümeyi kapsayan yedek liste: `.env`, `.env.*`, `id_rsa`/`id_rsa.*`, `id_ed25519`/`id_ed25519.*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.kdbx`, `credentials*.json`, `service_account*.json`. İçerik asla okunmaz/yazılmaz. (`.npmrc`, `.gitignore`, `.editorconfig` vb. metin sayfasıdır; içerik `gizlilik_tara.redakte` ile maskelenir.)
 - **Kopya:** `sources/repos/<slug>/` hedefi `repo_dir` değilse `shutil.copytree(..., dirs_exist_ok=True, ignore=...)`; ignore: `DIR_ATLA`, `*.egg-info`, `*.pyc/*.pyo`, gizli adlar. `.git` kopyalanmaz; hedef kaynağın içindeyse/içerirse kopya atlanır (uyarı). `repo_dir` zaten `sources/repos/<slug>` ise yerinde işlenir.
 - **Slug:** `--ad` veya klasör adı → `kod_donustur.slugify`; `cleaned/<slug>` başka türde (`kind != "repo"`) varsa `-2, -3…`; aynı repo yeniden işlenince kendi çıktısı ezilir (idempotent: `files.tsv` satırları `slug/` önekiyle değiştirilir, çoğalmaz).
 - **Git sıcak dosyalar:** `git -C <repo> log --numstat --format= -n 200` → dosya başına değişiklik sayısı (yeniden adlandırma `{a => b}` / `a => b` sağ adla çözülür); yalnız bu koşuda listelenen dosyalar; en çok 20. `.git` yoksa ve önceki `index/repos/<slug>.json`'da `hot_files` varsa (ör. `sources/repos` kopyasından toplu koşu) liste korunur.
 - **Gizlilik redaksiyonu:** `gizlilik_tara.redakte` varsa repo md'si ve sembol `doc`/`signature` alanları redakte edilir; `meta["redacted"]` md'deki bulgu sayısı; blok sınırı yeniden ölçülür (py ile aynı mekanizma).
 - **Metin kodlama:** UTF-8 (BOM) → cp1254 → utf-8 replace; `\r\n` → `\n`.
+
+### 5.1 Genişletilmiş metin/kod uzantıları (7. tur)
+
+`.py` dışındaki tüm kod/metin/yapılandırma/belge uzantıları artık atlanmaz; `## <yol>` + ham içerik sayfası olur (AST sembolü yok; çok dil sembolleri P1 tree-sitter). `METIN_UZANTILAR` (uzantı → kısa dil etiketi) ve `OZEL_ADLAR` (uzantısız ad → `text`) modül düzeyindedir; import sırasında `metin_donustur.GENEL_METIN_UZANTILARI` / `UZANTISIZ_ADLAR` varsa `_uyum_listeleri()` ile birleştirilir (U1 listesiyle senkron; modül yoksa/bozuksa yerel listeler yeter).
+
+- **Belge/düz metin:** `.md .markdown .mdx .txt .text .rst .adoc .asciidoc .org .textile .wiki .rtf .log .tex .sty .cls .bib .vtt .srt .diff .patch`
+- **Veri/yapılandırma:** `.json .jsonc .json5 .jsonl .ndjson .yaml .yml .toml .ini .cfg .conf .properties .csv .tsv .ipynb .xml .xsd .xsl .xslt .svg .plist`
+- **Web:** `.html .htm .css .scss .less .js .mjs .cjs .jsx .ts .tsx .vue .svelte .graphql .gql`
+- **Veritabanı/şema:** `.sql .proto`
+- **Kabuk/betik:** `.sh .bash .zsh .bat .cmd .ps1`
+- **Derlenen diller:** `.c .h .cpp .cc .cxx .hpp .hh .hxx .java .kt .kts .scala .go .rs .rb .php .cs .swift .m .mm .dart .jl .lua .pl .pm .r .f .f90 .f95 .for .vhd .vhdl .sv .asm .s`
+- **Uzantısız bilinen adlar → `text`:** `Makefile GnuMakefile Dockerfile Containerfile README LICENSE LICENCE COPYING NOTICE AUTHORS CHANGELOG CHANGES CONTRIBUTING Gemfile Rakefile Procfile Vagrantfile Justfile Brewfile Jenkinsfile Pipfile .gitignore .gitattributes .dockerignore .editorconfig .npmrc .prettierrc .babelrc .eslintrc .flake8 .coveragerc .mailmap` (+ `Citation.cff` → `yaml`).
+- **Hâlâ atlanan:** ikili uzantılar (`.png .jpg .jpeg … .pdf .zip .exe .dll .pyc .npy .bin .onnx .woff .mp3 .mp4 .db .sqlite .lock .doc .xls .ppt …`), `*.min.js`, `*.min.css`, `*.map`, bilinmeyen uzantılar (ör. `.xyz`), NUL içeren içerik, boş dosya, boyut/dosya sayısı limiti. Çıktı biçimi ve şemalar (cleaned md, `symbols.jsonl`, `_meta.json`, `repo_map.md`, `files.tsv`, `symbols.tsv`) değişmedi.
+
+### 5.2 Güvenli zip açma — `zip_coz` (7. tur)
+
+```python
+sonuc = repo_donustur.zip_coz(zip_path, hedef_dir, max_uyeler=5000, max_boyut_mb=200)
+# -> {"dosya": 5, "bayt": 12345, "atlanan": ["../kotu.txt (ust dizin)", "__MACOSX/._x"], "kok_kirpildi": True}
+```
+- **Hata (`ValueError`) durumları:** bozuk/açılamayan zip → `"geçersiz zip: …"`; üye sayısı > `max_uyeler` veya açılmış toplam boyut > `max_boyut_mb` (veya akış sırasında yazılan bayt bu sınırı aşarsa) → `"zip çok büyük: N üye / M MB"`; bir üyede açılmış boyut > 10 MB **ve** açılmış/sıkıştırılmış oranı > 100× (sıkıştırılmış 0 ise) → `"zip bomb şüphesi"`; `flag_bits & 0x1` olan üye → `"zip şifreli"`.
+- **Yol güvenliği:** üye adı `\` → `/`; `..` bileşeni, mutlak yol (`/x`, `//x`) veya sürücü (`C:/x`) içeren üye **atlanır** ve `atlanan`'a yazılır; `.` ve boş parçalar atılır; yalnız dosya üyeleri alınır (dizin üyeleri sessizce atlanır); `__MACOSX/…`, `.DS_Store`, `Thumbs.db` atlanır (`atlanan`'a yazılır). Hedef yol `hedef_dir.resolve()` altında mı diye ayrıca `relative_to` ile doğrulanır; dışarı çıkan üye atlanır.
+- **Tek kök klasör:** geçerli tüm dosya üyeleri tek bir üst klasörün altındaysa (`proje-main/...`; hepsi aynı ilk bileşene sahip ve en az iki bileşenli) o klasör kırpılır, içerik doğrudan `hedef_dir`'e çıkar (`kok_kirpildi=True`). Değilse yapı korunur (`a/x.txt`, `b/y.txt`).
+- **Çıkarma:** 64 KB parçalarla akış (bellek dostu); var olan dosyanın üzerine **yazılmaz**, tekil ad üretilir (`a.txt` → `a-2.txt` → `a-3.txt`). `atlanan` en fazla 20 üye adı içerir.
+- **Kapsam notu:** zip içindeki PDF/Office dosyaları bu adımda dönüştürülmez; `sources/repos/<slug>/` altına çıkar, `repo_donustur` onları ikili/tanınmayan olarak atlar (`files.tsv` `kind=atlandi`). Zip içindeki `.env` gibi gizli adlar çıkarılabilir (ham `sources/repos` alanı) ama `repo_donustur` içeriğini okumaz (`kind=secret, converted=0`); cleaned/indekse sızmaz. `vbaProject.bin` vb. ekstra red gerekmez (ikili atlanır).
 
 ---
 
@@ -338,6 +364,7 @@ Test:
    - `kod_donustur.isle` ve `repo_donustur.isle` sonunda `sembol_indeksi.yaz(space)`'ı kendisi çağırır (ek çağrı zararsız/idempotent).
    - `kod_donustur.isle` dönüşü: `{"islenen","atlanan","hatali","semboller"}`; `repo_donustur.isle` (repo_dir verilmeden): `{"durum":"ok","repolar":[<tek sonuç>...]}`; tek repo sonucu: `{"durum":"ok","slug","cleaned","files","atlanan","secret","loc","symbols","bloklar","redacted","git","kirpilan","uyarilar","sure_sn"}`.
    - Intake ön kontrolü için: `kod_donustur.kaynak_oku(path)` (NUL → `ValueError`, kodlama çözümü) + `ast.parse`; boş/yalnız-boşluk dosya reddedilmeli (intake politikası). `repo_donustur.isle` gizli dosyaları zaten atlar; intake'in `inbox/<klasör>` → `sources/repos/<slug>/` taşıması yeterlidir (sonra `repo_donustur.isle(space)`).
+   - **`.zip` intake (7. tur):** `inbox/<dosya>.zip` için hedef slug `sources/repos/<slug>/` seçilir (çakışmada `-2`, `-3`…; mevcut `_repo_hedef_slug` mantığı) ve `repo_donustur.zip_coz(zip_path, space / "sources" / "repos" / slug, max_uyeler=5000, max_boyut_mb=200)` çağrılır; dönen `{"dosya","bayt","atlanan","kok_kirpildi"}` intake loguna yazılabilir. `ValueError` (`geçersiz zip` / `zip çok büyük` / `zip bomb şüphesi` / `zip şifreli`) → dosya reddi (`rejected/on_kontrol/` veya `_desteklenmeyen/`), kısmi hedef klasör temizlenebilir. Başarılı açma sonrası `repo_donustur.isle(space)` (convert aşaması) hedefi normal repo gibi işler: `cleaned/<slug>/`, `index/repos/<slug>.json`, `index/files.tsv`, `index/symbols.tsv`, `index/repo_map.md`. Zip içindeki PDF/Office dönüştürülmez, atlanır (`files.tsv kind=atlandi`); gizli adlı üyeler (`.env` vb.) çıkarılsa bile `repo_donustur` içeriğini okumaz (`kind=secret`).
 2. **`space_explore.py` dispatch (lazy import):**
    ```python
    import space_kod
@@ -351,7 +378,7 @@ Test:
    - `books`/`overview`/`manifest`: `_meta.json` `kind` alanı `"py"` / `"repo"`; `symbols` sayısı py'de blok sayısı, repo'da satır sayısıdır; repo dosya envanteri `index/files.tsv` (`path` = `<slug>/<göreli yol>`), repo haritası `index/repos/<slug>.json` + `index/repo_map.md`.
 3. **`space_pack.py` / manifest v2:** `cleaned/<slug>/_meta.json` → `kind`, `symbols`, `lines`/`files`/`loc`/`langs`; katmanlar: `symbols` (`index/symbols.tsv`), `repo_map` (`index/repos/*.json` + `index/repo_map.md`), `files` (`index/files.tsv`). `space_pack` v2 kendi sözleşmesindedir (U5).
 4. **`build_vector_index`:** py/repo md'lerinde her `s.N` bloğu ≤ 2400 kar ve tekil artan olduğundan `chunk_book` her bloğu ayrı chunk yapar; sembol eşlemesi `cleaned/<slug>/symbols.jsonl` içindeki `no` ↔ `p0/p1` üzerinden yapılabilir (parçalı sembolde `p0 != p1` → `symbol: null`, plan §3.3).
-5. **Testler:** `tests/test_kod.py` (24 test: sembol çıkarma, md/meta/symbols, uzun sembol parçalama, kodlama/Unicode, SyntaxError/boş/ikili, `isle` uçtan uca + CSV + resume/redo, `sembol_indeksi`, `space_kod.cmd_symbol`, redaksiyon hook'u, taban 49 `.py` smoke) ve `tests/test_repo.py` (10 test: git'siz repo, filtreler/`.env` reddi, `files.tsv`/`repos/<slug>.json`/`repo_map.md`, `cmd_repo` tüm kolları, çoklu repo + `sources/repos`, slug çakışması, boyut/dosya limitleri, git'li repo `ls-files` + `hot_files`, bozuk `.git` yedeği).
+5. **Testler:** `tests/test_kod.py` (24 test: sembol çıkarma, md/meta/symbols, uzun sembol parçalama, kodlama/Unicode, SyntaxError/boş/ikili, `isle` uçtan uca + CSV + resume/redo, `sembol_indeksi`, `space_kod.cmd_symbol`, redaksiyon hook'u, taban 49 `.py` smoke) ve `tests/test_repo.py` (23 test; 7. tur eklemeleriyle: git'siz repo, filtreler/`.env` reddi, `files.tsv`/`repos/<slug>.json`/`repo_map.md`, `cmd_repo` tüm kolları, çoklu repo + `sources/repos`, slug çakışması, boyut/dosya limitleri, git'li repo `ls-files` + `hot_files`, bozuk `.git` yedeği + **geniş metin/kod kapsamı** (js/yaml/log/svg/jsonl/.npmrc/Makefile/png/min.js), **`zip_coz`** (normal, tek kök kırpma, çok kök, yol güvenliği + `__MACOSX`/`.DS_Store`/`Thumbs.db`, bozuk/olmayan zip, üye/boyut/bomb limitleri, şifreli bayrak, üzerine yazmama, boş zip) ve **zip uçtan uca** (`zip_coz` → `sources/repos/<slug>` → `isle(space)` → cleaned + symbols.tsv + repo_map + files.tsv secret/atlandi)). `metin_donustur.GENEL_METIN_UZANTILARI` henüz yoksa gerçek-sabit uyum testi skip olur (U1 ekleyince otomatik koşar; sahte modülle birleştirme mantığı her durumda test edilir).
 
 ---
 
@@ -360,7 +387,7 @@ Test:
 | Kontrol | Sonuç |
 |---|---|
 | `python -m unittest discover -s tests -p "test_kod.py"` | **24 test OK** (~1–6 sn; GPU/ağ yok) |
-| `python -m unittest discover -s tests -p "test_repo.py"` | **10 test OK** (~4–8 sn; `git` varsa git testleri koşar) |
+| `python -m unittest discover -s tests -p "test_repo.py"` | **23 test OK** (~8 sn; 7. tur eklemeleri dahil; `git` varsa git testleri koşar; `metin_donustur` sabitleri henüz yoksa 1 test skip) |
 | `python -m unittest discover -s tests -p "test_portability.py"` | 15 test OK (yeni scriptlerde gömülü yol yok, `py_compile` geçiyor) |
 | **Runtime smoke (salt okunur, HEAD `a5f5e39`):** taban 49 `.py` (35 `scripts/*.py` + 14 `tests/*.py`) içeriği `git show HEAD:<yol>` ile okunup `sembol_cikar_metin` | **759 sembol, 0 hata** — 371 `def` + 8 `async def` (toplam 379 fonksiyon) + 60 `class` + 320 `method`. K5 ölçümüyle (759 = 379 + 60 + 320) **birebir aynı**; kabul ≥ 700 karşılandı. ~1,3 sn. Dosyaya yazılmadı. |
 | **Runtime smoke (çalışma ağacı anlık):** aynı 49 yolun güncel içeriği (diğer ajanların eklediği yeni testler dahil) | 873 sembol, 0 hata. Çalışma ağacındaki tüm `scripts/*.py` (43 dosya; U1/U2/U4/U5'in yeni scriptleri dahil) → 659 sembol, 0 hata. |

@@ -991,9 +991,11 @@ def main(argv=None):
         "code_files": code_files_count,
         "code_lines": code_lines_count,
     }
-    # index boyutu: paketin kendi 3 dosyası hariç diğerleri + birazdan yazılacak yeni paket dosyaları
+    # index boyutu: paketin kendi 3 dosyası + lexical.sqlite (FTS5 türevi) hariç diğerleri
+    # (lexical.sqlite boyutu pack sonunda değişebileceğinden dışarıda tutulur → idempotent kalır)
+    _size_exclude = tuple(PACK_INDEX_FILES) + ("lexical.sqlite",)
     index_other = dir_size(index_dir) - sum(
-        (index_dir / f).stat().st_size for f in PACK_INDEX_FILES if (index_dir / f).exists())
+        (index_dir / f).stat().st_size for f in _size_exclude if (index_dir / f).exists())
     sizes_mb = {
         "sources": round(dir_size(space / "sources") / 1048576, 1),
         "cleaned": round(dir_size(space / "cleaned") / 1048576, 1),
@@ -1073,6 +1075,8 @@ def main(argv=None):
     if meta_warnings:
         notes.append(f"uyarı: bozuk/okunamayan _meta.json ({len(meta_warnings)}) → 'book' sayıldı: "
                      + "; ".join(meta_warnings) + ".")
+    notes.append("lexical: index/lexical.sqlite (SQLite FTS5) — space_explore search hızlı yolu; "
+                 "space_pack meta dosyalarının imzası değişince tazeler; db yoksa eski BM25 fallback.")
 
     layers = {
         # v1 anahtarları (düz yol metni) korunur
@@ -1348,6 +1352,17 @@ def main(argv=None):
 
     readme_path = space / "README.md"
     write_text(readme_path, build_readme(guide_vals))
+
+    # --- 8b) lexical (FTS5) indeksi: meta imzası değiştiyse tazele (hata paketi bozmaz) ---
+    try:
+        import lexical_indeks as _lex
+        if _lex.gerekli_mi(space):
+            r_lex = _lex.kur(space, sessiz=True)
+            if not r_lex.get("atlandi") and not r_lex.get("guncel"):
+                print(f"lexical: {fmt_n(int(r_lex.get('chunk', 0)))} chunk · {r_lex.get('boyut_mb', 0.0):.1f} MB · "
+                      f"{r_lex.get('sure_sn', 0.0):.2f} sn -> index/lexical.sqlite", flush=True)
+    except Exception as e:
+        print(f"uyarı: lexical indeks kurulamadı: {type(e).__name__}: {e}", flush=True)
 
     # --- 9) özet -------------------------------------------------------------
     def kb(p):

@@ -7,10 +7,14 @@ Tek giris noktasi:
   repo (repo_donustur) -> vektor -> graf -> norm (graf_norm + kanit_sayfa) ->
   kartlar (build_fact_cards + kart_sayfa) -> paket -> durum
 
-Intake: .pdf, .txt, .md, .docx, .xlsx, .xlsm, .pptx, .csv, .tsv, .html, .htm, .epub, .ipynb, .py
-kabul edilir (diger uzantilar inbox/_desteklenmeyen/). `inbox/<klasor>` (adı `_` ile başlamayan)
-repo adayıdır: sources/repos/<slug>/ altına taşınır ve repo_donustur ile işlenir.
-Gizli adlı dosyalar (.env, id_rsa, *.pem ...) icerik okunmadan sources/raw/rejected/gizli/ altına gider.
+Intake (7. tur — "her seyi isle"): .pdf, .py, .zip + metin_donustur.DESTEKLENEN (temel/office/genel
+metin/gorsel: txt md docx xlsx xlsm xls ods pptx csv tsv html htm epub ipynb json yaml toml ini log
+xml sql js ts c cpp java go rs sh ps1 tex rst rtf png jpg ...). `inbox/<klasor>` (adi `_` ile
+baslamayan) repo adayidir: sources/repos/<slug>/ altina tasinir ve repo_donustur ile islenir.
+`.zip` dosyalari repo_donustur.zip_coz ile guvenli acilir -> sources/repos/<slug>/ + arsiv
+sources/repos/<slug>.zip. Taninmayan uzantilar (.bin .exe .iso ...) da sources/raw'a KABUL edilir
+(metin_donustur ikili katalog sayfasi yazar); `_desteklenmeyen` klasoru artik kullanilmaz.
+Gizli adli dosyalar (.env, id_rsa, *.pem ...) icerik okunmadan sources/raw/rejected/gizli/ altina gider.
 
 Kullanim:
   python kovan_grind.py --space <petek-koku> [--inbox <klasor>] [--once | --watch]
@@ -47,9 +51,32 @@ ALL_STAGES = ["intake", "verify", "convert", "vector", "graph", "norm", "cards",
 LOG_MAX_BYTES = 5 * 1024 * 1024
 DEFAULT_TIMEOUT_S = 3 * 3600
 BATCH_SIZE = 5
-SUPPORTED_EXTS = (".pdf", ".txt", ".md", ".docx", ".xlsx", ".xlsm", ".pptx", ".csv", ".tsv",
-                  ".html", ".htm", ".epub", ".ipynb", ".py")
-OFIS_EXTS = (".xlsx", ".xlsm", ".pptx", ".csv", ".tsv", ".html", ".htm", ".epub", ".ipynb")
+# 7. tur: desteklenen uzantilar modullerden gelir (metin_donustur.DESTEKLENEN: temel + ofis + genel
+# metin + gorsel; ofis_donustur.DESTEKLENEN: xls/ods dahil). Modul yoksa yedek liste kullanilir.
+_METIN_YEDEK = (".txt", ".md", ".docx", ".xlsx", ".xlsm", ".xls", ".ods", ".pptx", ".csv", ".tsv",
+                ".html", ".htm", ".epub", ".ipynb", ".json", ".yaml", ".yml", ".toml", ".ini", ".log",
+                ".xml", ".sql", ".js", ".ts", ".c", ".cpp", ".java", ".go", ".rs", ".sh", ".ps1",
+                ".tex", ".rst", ".rtf", ".graphql", ".proto", ".jsonl", ".svg",
+                ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tiff", ".tif", ".heic", ".avif")
+_OFIS_YEDEK = (".xlsx", ".xlsm", ".xls", ".ods", ".pptx", ".csv", ".tsv", ".html", ".htm", ".epub", ".ipynb")
+
+try:
+    _bu_dizin = str(Path(__file__).resolve().parent)
+    if _bu_dizin not in sys.path:
+        sys.path.insert(0, _bu_dizin)
+    import metin_donustur as _metin_mod
+except Exception:  # pragma: no cover - izole kopya
+    _metin_mod = None
+try:
+    import ofis_donustur as _ofis_mod
+except Exception:  # pragma: no cover
+    _ofis_mod = None
+
+METIN_DESTEKLENEN = tuple(getattr(_metin_mod, "DESTEKLENEN", ()) or _METIN_YEDEK)
+OFIS_EXTS = tuple(getattr(_ofis_mod, "DESTEKLENEN", ()) or _OFIS_YEDEK)
+SUPPORTED_EXTS = tuple(dict.fromkeys((".pdf", ".py", ".zip") + METIN_DESTEKLENEN))
+# gizlilik_tara.dosya_denetle bu ofis uzantilarinda uygulanir; .xls eski OLE basligi normaldir -> HARIC
+OFIS_DENETLE_EXTS = (".xlsx", ".xlsm", ".pptx", ".csv", ".tsv", ".html", ".htm", ".epub", ".ipynb", ".ods")
 
 
 # --------------------------------------------------------------------------- #
@@ -632,7 +659,13 @@ def _docx_imzasi_gecerli(path: Path) -> tuple:
 
 
 def stage_intake(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
-    """inbox ust duzey ogeleri: on kontroller -> sha256 dedupe -> sources/raw; repo klasorleri -> sources/repos."""
+    """inbox ust duzey ogeleri: on kontroller -> sha256 dedupe -> sources/raw; repo/zip -> sources/repos.
+
+    7. tur: taninmayan uzantilar da sources/raw'a kabul edilir (metin_donustur ikili katalog yazar);
+    `.zip` guvenli acilir (repo_donustur.zip_coz) -> sources/repos/<slug>/ + arsiv <slug>.zip.
+    `_desteklenmeyen` klasoru kullanilmaz (eski klasore dokunulmaz); note'daki `desteklenmeyen=0`
+    alani geriye uyum icin korunur.
+    """
     inbox = ctx.inbox
     tag = f"[tur {cycle_no}]"
     log = ctx.log
@@ -651,7 +684,6 @@ def stage_intake(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
     gizli_dir = raw / "rejected" / "gizli"
     repos_dir = space / "sources" / "repos"
     kopyalar = inbox / "_kopyalar"
-    desteklenmeyen = inbox / "_desteklenmeyen"
     raw.mkdir(parents=True, exist_ok=True)
 
     # lazy yardimcilar (modul yoksa eski minimal kontroller devrede kalir)
@@ -659,6 +691,13 @@ def stage_intake(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
     mt = _load_helper("metin_donustur")
     of = _load_helper("ofis_donustur")
     kd = _load_helper("kod_donustur")
+    rd = _load_helper("repo_donustur")
+    if mt is None:
+        mt_destek = set(METIN_DESTEKLENEN)
+        uzantisiz_adlar = frozenset()
+    else:
+        mt_destek = set(getattr(mt, "DESTEKLENEN", ()) or METIN_DESTEKLENEN)
+        uzantisiz_adlar = frozenset(getattr(mt, "UZANTISIZ_ADLAR", ()) or ())
 
     n = {"alinan": 0, "kopya": 0, "red": 0, "desteklenmeyen": 0, "repo": 0, "hata": 0}
     known_hashes = None  # {sha256: raw_dosya_adi} - ilk desteklenen dosyada tembel kurulur
@@ -704,12 +743,8 @@ def stage_intake(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
                     continue
 
             ext = src.suffix.lower()
-            if ext not in SUPPORTED_EXTS:
-                dst = unique_dest(desteklenmeyen, src.name)
-                move_file(src, dst)
-                n["desteklenmeyen"] += 1
-                log.write(f"intake: desteklenmeyen format: {src.name} -> _desteklenmeyen/{dst.name}", tag)
-                continue
+            uzantisiz_metin = bool(uzantisiz_adlar and src.name.casefold() in uzantisiz_adlar)
+            bilinmeyen = (ext not in SUPPORTED_EXTS) and not uzantisiz_metin
 
             try:
                 size = src.stat().st_size
@@ -722,11 +757,28 @@ def stage_intake(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
 
             uyarilar = []
             red_neden = None
+            zip_sonuc = None
             if ext == ".pdf":
                 with open(src, "rb") as f:
                     head = f.read(1024)
                 if b"%PDF-" not in head:
                     red_neden = "PDF imzasi yok"
+            elif ext == ".zip":
+                if rd is None or not hasattr(rd, "zip_coz"):
+                    red_neden = "zip destegi yok (repo_donustur.zip_coz bulunamadi)"
+                else:
+                    slug = _repo_hedef_slug(space, src.stem)
+                    hedef = repos_dir / slug
+                    try:
+                        zip_sonuc = rd.zip_coz(src, hedef)
+                        zip_sonuc["_slug"] = slug
+                        zip_sonuc["_hedef"] = hedef
+                    except ValueError as e:
+                        shutil.rmtree(hedef, ignore_errors=True)  # yarim kalan hedef klasoru temizle
+                        red_neden = f"gecersiz zip ({e})"
+                    except Exception:
+                        shutil.rmtree(hedef, ignore_errors=True)
+                        raise
             elif ext == ".docx":
                 if mt is not None and hasattr(mt, "intake_dogrula"):
                     kabul, neden = mt.intake_dogrula(src)
@@ -736,33 +788,6 @@ def stage_intake(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
                     ok_docx, neden = _docx_imzasi_gecerli(src)
                     if not ok_docx:
                         red_neden = f"DOCX gecersiz ({neden})"
-            elif ext in (".txt", ".md"):
-                if mt is not None and hasattr(mt, "intake_dogrula"):
-                    kabul, neden = mt.intake_dogrula(src)
-                    if not kabul:
-                        red_neden = neden
-                else:  # yalniz bosluktan olusan icerik bos sayilir
-                    try:
-                        data = src.read_bytes()
-                    except OSError as e:
-                        raise RuntimeError(f"okunamadi: {e}") from e
-                    if not data.strip():
-                        red_neden = "bos dosya (yalniz bosluk)"
-            elif ext in OFIS_EXTS:
-                if of is not None and hasattr(of, "intake_dogrula"):
-                    kabul, neden = of.intake_dogrula(src)
-                    if not kabul:
-                        red_neden = f"ofis gecersiz ({neden})"
-                if red_neden is None and giz is not None and hasattr(giz, "dosya_denetle"):
-                    try:
-                        denetim = giz.dosya_denetle(src)
-                    except Exception:
-                        denetim = {}
-                    if isinstance(denetim, dict):
-                        if denetim.get("karar") == "red":
-                            red_neden = f"on kontrol: {denetim.get('neden') or 'red'}"
-                        elif denetim.get("uyarilar"):
-                            uyarilar = [str(x) for x in denetim.get("uyarilar") or []]
             elif ext == ".py":
                 text = ""
                 try:
@@ -780,11 +805,65 @@ def stage_intake(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
                             ast.parse(text)
                         except SyntaxError as e:
                             red_neden = f"gecersiz Python (SyntaxError: satir {e.lineno})"
+            elif ext in OFIS_EXTS:
+                if of is not None and hasattr(of, "intake_dogrula"):
+                    kabul, neden = of.intake_dogrula(src)
+                    if not kabul:
+                        red_neden = f"ofis gecersiz ({neden})"
+                # .xls HARIC: eski OLE basligi normaldir; denetim yalniz yeni ofis uzantilarinda
+                if (red_neden is None and ext in OFIS_DENETLE_EXTS
+                        and giz is not None and hasattr(giz, "dosya_denetle")):
+                    try:
+                        denetim = giz.dosya_denetle(src)
+                    except Exception:
+                        denetim = {}
+                    if isinstance(denetim, dict):
+                        if denetim.get("karar") == "red":
+                            red_neden = f"on kontrol: {denetim.get('neden') or 'red'}"
+                        elif denetim.get("uyarilar"):
+                            uyarilar = [str(x) for x in denetim.get("uyarilar") or []]
+            elif (ext in mt_destek or ext in (".txt", ".md") or uzantisiz_metin):
+                # temel metin + genel metin + gorseller (metin_donustur.intake_dogrula)
+                if mt is not None and hasattr(mt, "intake_dogrula"):
+                    kabul, neden = mt.intake_dogrula(src)
+                    if not kabul:
+                        red_neden = neden
+                elif ext in (".txt", ".md"):  # yalniz bosluktan olusan icerik bos sayilir
+                    try:
+                        data = src.read_bytes()
+                    except OSError as e:
+                        raise RuntimeError(f"okunamadi: {e}") from e
+                    if not data.strip():
+                        red_neden = "bos dosya (yalniz bosluk)"
+            # else: bilinmeyen uzanti -> on kontrol yok; sources/raw'a kabul (ikili katalog adayi)
+
             if red_neden:
                 reddet(src, red_neden)
                 continue
             for u in uyarilar:
                 log.write(f"intake: UYARI {src.name}: {u}", tag)
+
+            if ext == ".zip" and zip_sonuc is not None:
+                slug = zip_sonuc["_slug"]
+                hedef = zip_sonuc["_hedef"]
+                try:
+                    repos_dir.mkdir(parents=True, exist_ok=True)
+                    arsiv = repos_dir / f"{slug}.zip"
+                    if arsiv.exists():
+                        arsiv = unique_dest(repos_dir, f"{slug}.zip")
+                    move_file(src, arsiv)  # zip sources/raw'a DUSMEZ; repo klasorunun yanina arsivlenir
+                except Exception:
+                    shutil.rmtree(hedef, ignore_errors=True)
+                    raise
+                n["repo"] += 1
+                atlanan = zip_sonuc.get("atlanan") or []
+                log.write(
+                    f"intake: zip alindi: {src.name} -> sources/repos/{slug}/ "
+                    f"({zip_sonuc.get('dosya', 0)} dosya, {zip_sonuc.get('bayt', 0)} bayt, "
+                    f"kok_kirpildi={bool(zip_sonuc.get('kok_kirpildi'))}"
+                    + (f", atlanan={len(atlanan)}" if atlanan else "")
+                    + f"; arsiv: sources/repos/{arsiv.name})", tag)
+                continue
 
             digest = sha256_file(src)
             if known_hashes is None:
@@ -811,7 +890,11 @@ def stage_intake(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
             move_file(src, dst)
             known_hashes[digest] = dst.name
             n["alinan"] += 1
-            log.write(f"intake: alindi: {src.name} -> sources/raw/{dst.name} (sha256={digest[:12]})", tag)
+            if bilinmeyen:
+                log.write(f"intake: alindi (bilinmeyen uzanti, ikili katalog adayi): {src.name} -> "
+                          f"sources/raw/{dst.name} (sha256={digest[:12]})", tag)
+            else:
+                log.write(f"intake: alindi: {src.name} -> sources/raw/{dst.name} (sha256={digest[:12]})", tag)
         except Exception as e:
             n["hata"] += 1
             log.write(f"intake: HATA {src.name}: {type(e).__name__}: {e}", tag)

@@ -6,6 +6,11 @@
 **Dayanak:** `docs/kapasite_uygulama_plani_5ajan.md` §3.3, §3.5, §3.8, §4 (Ajan 2);
 `docs/kapasite_2_temsil_derinligi.md` (K2: K1–K4, D1); `docs/kapasite_4_hata_risk.md` (§2.12, bulgu #1/#7/#10).
 
+> **7. tur (23 Aralık 2026) — chunk v2:** `chunk_book` artık `MAX_CHARS = 1200` sert tavanıyla
+> çalışır (her chunk ≤1200 kar; sayfa içi parça + sayfalar arası paketleme; 90 eser → 56.286 chunk).
+> Bu belgedeki 6. tur sayıları (23.616 / 23.625 / 23.969 / 24.216 vb.) 6. tur tabanıdır; güncel
+> kural, ölçüm, yeniden indeksleme planı ve geri alma için bkz. **§11 "Chunk v2 (7. tur)"**.
+
 ---
 
 ## 0. Özet
@@ -354,10 +359,10 @@ Get-ChildItem $v -Filter "*.stamp.json" | Remove-Item -Force   # meta_onar'in ya
 ```powershell
 $env:PYTHONIOENCODING = 'utf-8'
 $py = "D:/kovan/.venv/Scripts/python.exe"
-& $py -m unittest discover -s tests -p "test_vektor_meta.py" -v    # 32 test OK
+& $py -m unittest discover -s tests -p "test_vektor_meta.py" -v    # 40 test OK (chunk v2 dahil, §11)
 & $py -m unittest discover -s tests -p "test_meta_onar.py" -v      # 11 test OK
 & $py -m unittest discover -s tests -p "test_rerank_pencere.py" -v # 12 test OK (Dalga C, §10)
-& $py -m unittest discover -s tests                                # tam paket (U2: +55 test)
+& $py -m unittest discover -s tests                                # tam paket (U2: +63 test)
 ```
 
 `test_rerank_pencere.py` (Dalga C reranker pencere düzeltmesi) kapsamı §10.3'te; komşu testler
@@ -369,8 +374,10 @@ stamp yaz/oku + `tazelik_karari` kararları (aynı sha → atla, md değişmiş 
 eski mtime → atla, yeni md → yeniden göm, npy/meta yok → yeniden göm), `_indeksle` ile gömme/atlama/
 değişim/`--yenile`, atomik yazım, tam-metin sha1 dedupe (aynı metin bir kez; ilk 500 aynı farklı
 kuyruklar ikisi de kalır), satır uyumsuzluğu ve bozuk satırda kitabın `_all` dışı kalması, hepsi
-geçersizse `_all` yazılmaması, eval raporu biçimi, `chunk_book` sentetik + gerçek cleaned salt okunur
-(23.969 / 23.607 / 23.616), `ask_kovan` prompt bütçesi (kırpma, biçim, hedef/sert tavan, skorla
+geçersizse `_all` yazılmaması, eval raporu biçimi, `chunk_book` v2 (§11: 8 test — 1200 tavanı, sayfa
+içi paragraf/cümle/kelime/karakter bölme, sayfa içi paketleme, sayfalar arası aç gözlü birleştirme,
+boş sayfalar, sayfa işaretsiz fallback, içerik kaybı yok; gerçek cleaned 90 eser salt okunur:
+56.286 chunk, tümü ≤1200), `ask_kovan` prompt bütçesi (kırpma, biçim, hedef/sert tavan, skorla
 düşürme, `answer` + sahte `kovan_llm`, `retrieve` uyumsuzluk hatası).
 
 `test_meta_onar.py` kapsamı: sentetik 3 kitaplı space'te `isle` (tam metin, satır sayıları, npy
@@ -379,7 +386,9 @@ ikinci koşu idempotent (yeni yedek/rapor; eski yedek ezilmez), `md` değişmiş
 `yeniden_gomme_gerekli` + dokunulmamış + eski satırlarıyla `_all`'da, stamp sha çelişkisi, 500-kar
 dedupe → tam-metin dedupe maske değişimi (2 → 3 satır, kopya 1), bozuk/boş meta satırı + boş md +
 mdsiz + npysiz kitaplarda çökme yok, py/xlsx/pptx v2 alanları, `--kuru-kosu` (fonksiyon + CLI) hiçbir
-dosya/klasör oluşturmaz, CLI `KOVAN_SPACE` ile space seçimi, cleaned yoksa çökme yok.
+dosya/klasör oluşturmaz, CLI `KOVAN_SPACE` ile space seçimi, cleaned yoksa çökme yok. (7. tur:
+sentetik sayfa uzunlukları chunk v2'nin 1200 tavanına uyarlandı — 1150/1100 kar; 3/2/1 chunk
+sayıları ve tüm iddialar aynen korundu, bkz. §11.5.)
 
 ---
 
@@ -478,3 +487,182 @@ tam metin skoru, chunk'ın ilk 512 token'ının (500-kar başından da farklı b
    `faz1_kabul_30.md` güncellenir.
 3. Eval süresi ölçülür (pencere başına ~1,5–2,2 sn/sorgu); gerekirse `cand`/pencere ayarı raporlanır.
 4. `docs/kapasite_uygulama_kaydi.md` / README sayıları bu düzeltmeyle birlikte yazılır.
+
+---
+
+## 11. Chunk v2 (7. tur) — `MAX_CHARS = 1200`
+
+**Tarih:** 23 Aralık 2026 · **Ajan:** U2 · **Temel commit:** `d8edf0b` (90 eser, tam metin, 24.216 chunk)
+**Dosyalar:** `scripts/build_vector_index.py` (`chunk_book` v2 + `_CUMLE_AYIR`, `_kelime_bol`,
+`_paragraf_bol`, `_sayfa_birimleri`, `_sayfasiz_chunklar`), `tests/test_vektor_meta.py`
+(`TestChunkBook` 8 test + fixture sayfa uzunlukları), `tests/test_meta_onar.py` (sentetik sayfa
+uzunlukları ≤1200'e uyarlandı; 3/2/1 chunk sayıları korundu), bu bölüm.
+**Kullanıcı sorusu:** "sayfalar çok az chunka bölünmüş, mantıklı mı?" → ölçüm: `MAX_CHARS = 2400`
+gerçek bir tavan değildi; dev chunk'lar embedding ve prompt tarafından görülmüyordu.
+
+### 11.1 Eski durum (6. tur sonu ölçümü — 90 eser, 24.216 chunk, tam metin)
+
+| Ölçüt | Değer |
+|---|---|
+| chunk > 1800 kar (LLM prompt kırpma sınırı) | **15.778 chunk (%65,16)** — metnin **%77,85'i** |
+| chunk > 2400 kar (`MAX_CHARS` hedefi) | **7.414 chunk (%30,62)** — metnin **%44,65'i** |
+| chunk > 4000 kar | **725 chunk (%2,99)** — metnin **%6,91'i** |
+| max / medyan / toplam | **96.038** kar / 2.054 kar / 52.790.224 kar (ort. ~2.180) |
+
+Neden: `chunk_book` yalnız sayfa sınırında grupluyordu (`<!-- s.N -->` sayfaları arası toplam
+≤2400 ise birleştir; değilse yeni chunk) ve **tek sayfa >2400 kar ise bölmüyordu**. Yoğun iki
+sütunlu arXiv/NASA PDF'lerinde sayfa bloğu 4.200–6.800 kar olabiliyor (ör. `arxiv-1606-05830`:
+25 sayfa = 25 chunk, ort. 6.758 kar). Sonuç: bge-m3 `max_seq_length=512` (~2.000 kar) ve LLM
+prompt'u (chunk başına ≤1.800 kar, §4) chunk'ların çoğunun yalnız başını görüyordu.
+
+### 11.2 Yeni kural (`chunk_book` v2)
+- **`MAX_CHARS = 1200`** (ad korundu): chunk başına **sert tavan**; önerilen ~300 token
+  (≈1200 kar / 4) → bge-m3 512 token sınırının ve LLM prompt 1800 kar kırpmasının içinde kalır.
+- **Sayfa işaretli md (`<!-- s.N -->`):**
+  1. Her sayfa metni `strip()` edilir; boş sayfa atlanır. `len ≤ 1200` ise sayfa tek birimdir
+     (`(sayfa_no, metin)`, metin aynen korunur).
+  2. Sayfa > 1200 kar ise `_sayfa_birimleri` önce **paragraf** sınırından (`\n\s*\n`) parçalara
+     böler; paragraf > 1200 ise `_paragraf_bol` **cümle/satır** sınırından (`. `, `? `, `! `, `; `,
+     `\n` — `_CUMLE_AYIR = (?<=[.?!;])[ \t]+|\s*\n\s*`) ayırır; cümle de > 1200 ise `_kelime_bol`
+     **kelime** sınırından; tek "kelime" bile > 1200 ise **karakter** sınırından böler. Her parça
+     ≤1200 kar.
+  3. Parçalar sayfa içinde sırayla ≤1200 kar birimlere paketlenir (`"\n\n"` ile birleştirilir; aynı
+     `sayfa_no`). Bir sayfa > 1200 ise birden çok birim (hepsi aynı sayfa no) verir.
+  4. Ardışık birimler **sayfalar arası aç gözlü** birleştirilir: `len(cur) + 2 + len(t) ≤ 1200`
+     ise aynı chunk (`p1` = yeni sayfa no), değilse yeni chunk. Sonuç `(book, p0, p1, text)`:
+     **her chunk `0 < len(text) ≤ 1200`**; büyük sayfa birden çok chunk (hepsi `p0=p1=sayfa_no`),
+     küçük ardışık sayfalar tek chunk (`p0..p1`). Boş sayfa/parça atlanır; tüm sayfalar boşsa `[]`.
+- **Sayfa işareti olmayan md:** paragraflar `_paragraf_bol` ile ≤1200 parçalara bölünür, ≤1200
+  chunk'lara paketlenir; `(slug, 0, 0, metin)` (eski davranışın tavanlı hali).
+- **Metin kaybı yok:** sayfa metinleri strip edilmiş haliyle; parçalar `"\n\n"` ile birleştirilir;
+  bölme noktalarındaki ayırıcı boşluk/satır sonu `"\n\n"` olur (içerik normalize edilmiş halde
+  birebir aynı: `norm_ws("\n\n".join(chunk metinleri)) == norm_ws("\n\n".join(sayfa metinleri))`).
+  Cümle/kelime sınırından bölmede noktalama ve kelimeler korunur; dev kelime karakterle bölünür.
+- **Değişmeyenler:** stamp/tazelik, meta v2 alanları (`kind/loc/symbol/symbol_type/lang`), tam-metin
+  sha1 dedupe, `_all` kurulumu, `--yenile`, eval raporu, `_indeksle` hata davranışı aynen. `loc`:
+  `p0==p1` ise `s.N`, aralık `s.a-b`; büyük sayfanın her parçası `s.N` taşır. Kod/ofis sayfa
+  blokları (≤2400 kar) artık 1–2 parçaya bölünebilir; `symbols.jsonl`/`sheets[].pages`/
+  `slides[].pages` eşlemesi `p0==p1` ile çalışmaya devam eder (bölünen sembolün/sayfanın her
+  parçası aynı `no` → aynı `symbol`/`loc` alanlarını taşır; kısa blok tek chunk kalır).
+
+### 11.3 Beklenen etki
+
+| Katman | Etki |
+|---|---|
+| Embedding (bge-m3, 512 token) | Her chunk ≤1200 kar (~300 token) → 512 token sınırının tamamı görülür; önce chunk'ların ~%33–62'si sınırı aşıyordu, 6. tur sonu >1800 kar oranı %65,16 idi |
+| LLM prompt (`ask_kovan`) | Chunk ≤1200 < 1800 kar kırpma sınırı → `_chunk_kirp` normalde hiç kırpmaz; LLM her chunk'ın tamamını görür (orta kısım kaybı yok, §4) |
+| Reranker (pencere 500/250, §10) | Uyumlu: kısa chunk 1–3 pencere; uzun dev chunk'lardaki çok sayıda pencere ve maliyet düşer |
+| Chunk sayısı | 24.216 → **56.286** (~2,32×); kitap toplamı 56.286, tam-metin kopya 236 → `_all` **56.050** satır |
+| `_all.npy` | 99.188.864 B (94,59 MiB) → ~**229.580.928 B (218,95 MiB)** (56.050 × 1024 × 4 + başlık) |
+| Meta | per-kitap toplam ~57,20 MiB (90 kitap); `_all.meta.jsonl` 57.613.410 B (54,94 MiB) → ~**59.780.506 B (57,01 MiB)** — satır sayısı 2,37× ama metin toplamı sabit |
+| BM25 (`space_explore search`) | Token sayısı ~4× (52,5 M kar); süre ölçülmeli (hedef <5 sn; aşılırsa önbellek/posting — U5 `docs/olcek_notu.md`) |
+| `space_explore read` / `table` / `slide` | Etkilenmez: `read` doğrudan `cleaned` md sayfa bloğunu okur (§7); meta `p0=p1=sayfa` eşleşmesi korunur |
+| Graf / kartlar | `batch_extract.chunk_file` kendi 4000/200 pencerelerini kullanır → chunk v2'den bağımsız; `build_fact_cards`/`kart_sayfa` değişmez |
+
+### 11.4 Gerçek cleaned üzerinde salt okunur ölçüm (23 Aralık 2026, 90 eser)
+`D:\kovan\spaces\aero-control\cleaned` üzerinde `chunk_book` (salt okunur; hiçbir dosya yazılmadı):
+
+| Ölçüt | Değer |
+|---|---|
+| eser / toplam chunk | **90 / 56.286** (tür: book 56.286) |
+| min / medyan / ort. / p95 / p99 / max | **5** / **1.134** / 932,6 / 1.197 / 1.200 / **1.200** kar |
+| > 1200 kar olan chunk | **0** |
+| boş chunk | **0** |
+| toplam metin | 52.492.830 kar (normalize edilmiş; 6. tur 52.790.224 kar — fark ~0,56% yalnız bölme noktası boşluk normalizasyonu) |
+| içerik kaybı (normalize yeniden kurma) | **0 / 90 kitap** (tüm kitaplarda `norm_ws` eşit) |
+| süre | ~4,9 sn (90 md, tek çekirdek) |
+| kitap toplamı / kopya / `_all` | 56.286 / 236 / **56.050** |
+
+Test çıktısı (`test_vektor_meta.py`): `[chunk_book v2 gercek cleaned] 90 eser, 56286 chunk,
+min=5 medyan=1134 max=1200 >1200=0`. Eski 24.216 → yeni 56.286 (~2,32×); hedef aralık
+(>30.000, ≤60.000) testte sabit sayı yerine aralık olarak doğrulanır.
+
+### 11.5 Testler
+```powershell
+$env:PYTHONIOENCODING = 'utf-8'
+$py = "D:/kovan/.venv/Scripts/python.exe"
+& $py -m unittest discover -s tests -p "test_vektor_meta.py"   # 40 test OK (8 yeni chunk v2 testi)
+& $py -m unittest discover -s tests -p "test_meta_onar.py"     # 11 test OK
+& $py -m unittest discover -s tests -p "test_rerank_pencere.py" # 12 test OK
+& $py -m unittest discover -s tests -p "test_fixes.py"         # 14 test OK
+```
+`TestChunkBook` (8 test): `MAX_CHARS == 1200`; 3000+ kar tek sayfa → ≥3 chunk, hepsi `p0=p1==sayfa`,
+her biri ≤1200, cümle sınırından bölünmüş, sonraki sayfa ayrı; 500+600+300 → `(1,2)` + `(3,3)`;
+5 küçük sayfa tek chunk `(1,5)` / 4×303 → `(1,3)` + `(4,4)`; sayfa içi 3 paragraf (~620 kar) →
+3 ayrı chunk; uzun tek paragraf cümle sınırından 2 parça; noktalamasız uzun paragraf kelime
+sınırından; 2500 kar dev kelime karakterle ≥3 parça; boş sayfalar atlanır, tümü boş → `[]`;
+sayfa işaretsiz md paragraflar + tavan + yeniden kurma; karışık sayfalarda içerik kaybı yok; py
+sembol ve xlsx sayfa blokları >1200'e bölününce `p0=p1` eşlemesi/sembol alanları korunur; gerçek
+cleaned 90 eser salt okunur (tümü ≤1200, boş 0, içerik kaybı 0, aralık 30.000 < N ≤ 60.000).
+Test fixture'ları: `TestDedupeVeAll`, `TestTazelikStamp`, `TestSatirUyumsuzlugu` sayfa metinleri
+1200 tavanına uyarlandı (üst sınır altında, aynı chunk sayısı ve aynı iddialar); `test_meta_onar.py`
+sentetik sayfa uzunlukları 1300–1400 → 1100–1150 yapıldı (3/2/1 chunk sayıları, `_all` satır
+sayıları, dedupe maske senaryoları aynen korundu).
+
+### 11.6 Yeniden indeksleme planı (müdür — Dalga C benzeri, gerçek space'e bu ajan yazmaz)
+1. **Yedek:** `index/vector/` altındaki tüm `*.npy`, `_all.npy`, `*.meta.jsonl`, `_all.meta.jsonl`,
+   `*.stamp.json` → `index/vector/_bak_chunkv2_<YYYYmmdd_HHMMSS>/` (kopya/taşıma; silme yok).
+2. **Yeniden gömme:** seçenek A (önerilen): yedekten sonra `*.npy` + `*.meta.jsonl` + `*.stamp.json`
+   (ve `_all.*`) `index/vector/` dışına alınmışsa düz `python scripts/build_vector_index.py` tüm 90
+   kitabı yeniden gömer (56.286 chunk; GPU ~8–10 dk tahmini; bge-m3 `max_seq=512`; `_all` 56.050
+   satır). Seçenek B: dosyalar yerinde kalacaksa `--yenile <slug>` her kitap için tekrarlanır
+   (ör. `cleaned/*` adlarından üretilen argüman listesi). **Dikkat:** yalnız `*.stamp.json`
+   silmek yetmez — stamp yokken eski mtime kuralı (`md mtime ≤ npy/meta mtime`) devreye girer ve
+   md'ler npy'lerden eski olduğu için kitaplar atlanabilir; `--yenile` veya npy/meta'nın da
+   kaldırılması gerekir.
+3. **Doğrulama (salt okunur):** `_all.meta.jsonl` satır = 56.050, `_all.npy` (56050, 1024);
+   her kitap meta satırı = npy satırı = `chunk_book(md)` uzunluğu; tüm `text` ≤1200; `loc`
+   `s.N`/`s.a-b`; `*.stamp.json` 90 adet (`chunks` yeni sayılar, `seq=512`).
+   `meta_onar.py --kuru-kosu`: `onarilan 0`, `yeniden_gomme_gerekli 0` beklenir (tüm kitaplar taze
+   stamp'lı; chunk'lar zaten v2).
+4. **Paket/manifest:** `space_pack.py` + `manifest` v2 sayıları (chunks 56.050 `_all` / 56.286
+   kitap toplamı, meta boyutu) güncellenir (U5).
+5. **Kalibrasyon:** `esik_kalibrasyon.py` (yeni chunk'lar + reranker pencere 500/250) → yeni
+   `önerilen_esik`; ardından `hybrid_ask.py --eval` 30 soru → hedef 30/30 (kabul ≥29/30), 0 RED;
+   `faz1_kabul_30.md` güncellenir; BM25 `search` süresi ölçülür.
+6. **Doküman:** README/gece raporu/kapasite kaydı sayıları (90 eser, 56.286/56.050 chunk).
+
+### 11.7 Geri alma
+- Veri: `_bak_chunkv2_<ts>/` içindeki `*.npy`, `*.meta.jsonl`, `*.stamp.json`, `_all.npy`,
+  `_all.meta.jsonl` dosyalarını `index/vector/`'e geri kopyala (yedek tüm dosyaları içeriyorsa
+  klasörü yerine koymak yeterli); eski 24.216 chunk'lık indeks ve tam-metin meta geri gelir.
+  Yedek klasörü silinmez; eski `esik_kalibrasyon.json` yedeği de saklanmalı (kalibrasyon + eval
+  eski eşikle tekrarlanır).
+- Kod (commit sonrası, müdür; ajanlar commit/reset yapmaz):
+  `git checkout d8edf0b -- scripts/build_vector_index.py tests/test_vektor_meta.py tests/test_meta_onar.py docs/temsil_derinligi_uygulama.md`.
+  `ask_kovan.py` pencere düzeltmesi (§10) chunk v2'den bağımsızdır, geri alınmaz.
+
+### 11.8 Entegrasyon notları
+- **U5 `space_explore`**: `read` cleaned md sayfa bloğunu okur (tam sayfa; büyük sayfa artık
+  birden çok chunk olsa da `read <kitap> <sayfa>` tam sayfayı verir). `search` yeni chunk metinleri
+  (≤1200) üzerinde BM25; `meta` satır sayısı 2,37× arttı (bellek/süre ölçümü). `books`/`stats`/
+  `overview` sayıları `space_pack` ile güncellenmeli.
+- **`meta_onar.py`**: `chunk_book` v2'yi kullanır. Re-index öncesi eski indekste çalıştırılırsa
+  tüm kitaplar `yeniden_gomme_gerekli` olur (satır sayıları uyuşmaz) ve `_all` değişmez — beklenen
+  davranış; `meta_onar` yalnız re-index sonrası/aynı chunk sürümüyle anlamlıdır.
+- **`build_vector_index.py`**: dış arayüz aynı (`chunk_book`, `meta_satiri`, stamp, `--yenile`);
+  çağıranlar (`kovan_grind` `stage_vector`, `meta_onar`) değişmeden çalışır.
+- **`ask_kovan`**: `retrieve`/`retrieve_cards` pencere bazlı rerank (§10) kısa chunk'larla daha az
+  pencere üretir; `_chunk_kirp` 1800 sınırı artık normalde devreye girmez; prompt bütçesi (§4)
+  aynı. Reranker skor dağılımı chunk boyu değiştiği için kalibrasyon + eval yeniden koşulmalı.
+- **Graf/kart**: `batch_extract` 4000/200 pencereleri ve `build_fact_cards` chunk v2'den bağımsız;
+  `kanit_sayfa`/`kart_sayfa` etkilenmez. Yalnız `_all` meta tüketicileri (search, ask_kovan) yeni
+  satır sayısına göre çalışır.
+- **`retrieval_smoke.py`**: kendi `chunk_book` kopyasını (2400) kullanır; bu tur kapsam dışı — ileride
+  ortak `build_vector_index.chunk_book`'a bağlanabilir.
+- **Testler**: `test_vektor_meta.py` 40 OK, `test_meta_onar.py` 11 OK, `test_rerank_pencere.py` 12 OK,
+  `test_fixes.py` 14 OK (komşu: `test_portability` 15 OK, `test_ret_kalite` 15 OK,
+  `test_esik_kalibrasyon` 21 OK, `test_pack_v2` 13 OK, `test_grinder` 31 OK, `test_fact_cards` 15 OK).
+  Tam `discover` diğer ajanların dosyaları tamamlanınca müdürce koşulur.
+
+---
+
+## 12. Chunk v2 sonrası reranker penceresi: 500/250 → **700/350** (2026-12-23, Dalga D)
+
+Chunk v2 re-index'i (90 eser → 56.286 chunk, `_all` 56.050) sonrası ilk kalibrasyon 500/250 pencereyle **örtüştü**:
+native-beklenen min 0,3383 (xtra1) ↔ OOD max 0,3488 ("Dünyanın en büyük okyanusu…") → `onerilen_esik=null`.
+W=400/500/600/700/900/1100 deneyinde **W=700 / stride=350** en temiz ayrımı verdi (xtra1 0,4289 · ac002 0,1116 ·
+okyanus 0,2584). `ask_kovan.RERANK_PENCERE_KAR = 700`, `RERANK_ADIM_KAR = 350`; `test_rerank_pencere.py` sabit/pencere
+sayıları güncellendi (12 OK). Yeni kalibrasyon: güvenli aralık **[0,2584, 0,4289] → önerilen eşik 0,33**
+(ayrıntı `docs/esik_kalibrasyon.md` §7). §10'daki 500/250 ölçümleri chunk v1 dönemine aittir; mantık aynıdır
+(aday chunk → W'lik kayan pencereler → tek predict → pencere max'ı).

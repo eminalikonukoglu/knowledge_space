@@ -89,9 +89,9 @@ python scripts/kovan_grind.py --space <space> --watch --poll 1 --max-cycles 2
 
 | # | Aşama | Ne koşar | Atlama |
 |---|---|---|---|
-| 1 | `intake` | Öğütücünün kendisi (süreç içi): inbox üst düzey dosyaları + repo klasörleri → on kontroller + sha256 dedupe | inbox yoksa/boşsa "boş" |
+| 1 | `intake` | Öğütücünün kendisi (süreç içi): inbox üst düzey dosyaları + repo klasörleri + `.zip` → on kontroller + sha256 dedupe; **bilinmeyen uzantılar dahil her dosya kabul** (7. tur) | inbox yoksa/boşsa "boş" |
 | 2 | `verify` | `python scripts/korpus_zemin.py` (açılabilirlik → `rejected/drm/`) | — |
-| 3 | `convert` | `marker_runner.py` (PDF→MD) → `metin_donustur.py <space>` (txt/md/docx/ofis→MD) → `kod_donustur.py <space>` (`.py`→MD; script yoksa atlanır) → `repo_donustur.py <space>` (`sources/repos/*`→MD; script yoksa atlanır); biri hata verse diğerleri koşar | — |
+| 3 | `convert` | `marker_runner.py` (PDF→MD) → `metin_donustur.py <space>` (txt/md/docx/ofis **+ .xls/.ods + genel metin + görsel açıklama + ikili katalog**→MD) → `kod_donustur.py <space>` (`.py`→MD; script yoksa atlanır) → `repo_donustur.py <space>` (`sources/repos/*`→MD; zip'ten çıkanlar dahil; script yoksa atlanır); biri hata verse diğerleri koşar | — |
 | 4 | `vector` | `python scripts/build_vector_index.py` (kitap-başına resume, tam metin meta v2 + tazelik damgası) | `--skip-vector`; vector hata verirse `graph` atlanır |
 | 5 | `graph` | `python scripts/batch_extract.py --batch-size 5 --workers <workers>` (LLM grafı yalnız `kind=="book"` chunk'larına) | `--skip-graph`; vector denenip başarısız olduysa `atlandi: vector basarisiz` |
 | 6 | `norm` | `python scripts/graf_norm.py` → `python scripts/kanit_sayfa.py <space>` (varsa; edge_pages.tsv) | her zaman koşar |
@@ -104,41 +104,57 @@ Her aşama kendi sürecinde koşar; alt sürecin stdout+stderr'i **satır satır
 `{ok, started, duration_s, rc, note}` olarak işlenir. `--skip-*` ile atlanan aşamalar
 `ok=true, rc=null, note="atlandi (--skip-vector)"` olarak görünür.
 
-### 3.1 Intake kuralları
+### 3.1 Intake kuralları (7. tur — "her şeyi işle")
 
-Desteklenen formatlar (U5b, 6. tur): **`.pdf`, `.txt`, `.md`, `.docx`, `.xlsx`, `.xlsm`, `.pptx`,
-`.csv`, `.tsv`, `.html`, `.htm`, `.epub`, `.ipynb`, `.py`** (küçük/büyük harf fark etmez; bkz.
-`SUPPORTED_EXTS`). Yalnız **üst düzey dosyalar** taranır (alt klasörlere girilmez; `_kopyalar`,
-`_desteklenmeyen` gibi `_` ile başlayan klasörler kendi kendini taramaz). **Adı `_` ile başlamayan
-üst düzey klasörler repo adayıdır** (`inbox/<klasör>` → `sources/repos/<slug>/`; slug
-`kod_donustur.slugify` kuralıyla, `sources/repos` veya `cleaned` altında çakışma varsa `-2`, `-3`…).
-Dosya adına göre sıralı işlenir; ön kontrol sırası: gizli ad → uzantı → 0 byte → tür kontrolü.
+Desteklenen kapsam (`SUPPORTED_EXTS = (".pdf", ".py", ".zip") + metin_donustur.DESTEKLENEN`,
+`OFIS_EXTS = ofis_donustur.DESTEKLENEN`; modül yoksa yedek liste):
+- **temel:** `.txt .md .docx`
+- **ofis/format:** `.xlsx .xlsm .xls .ods .pptx .csv .tsv .html .htm .epub .ipynb`
+- **genel metin (~75):** `.json .jsonl .ndjson .yaml .yml .toml .ini .cfg .conf .log .xml .sql .graphql .proto .js .ts .c .cpp .java .go .rs .sh .ps1 .tex .rst .rtf .svg .srt .vtt …` + uzantısız adlar (`Makefile`, `.gitignore`, `README`…)
+- **görsel (10):** `.png .jpg .jpeg .gif .bmp .webp .tiff .tif .heic .avif`
+- **ayrı hatlar:** `.pdf` (marker_runner), `.py` (kod_donustur), `.zip` (repo çıkarma → repo_donustur)
+- **bilinmeyen her uzantı** (`.bin .exe .iso .dat .parquet .doc .part …`): yine de **kabul** → `sources/raw` → `metin_donustur.isle` ikili katalog sayfası (kind `"binary"`; içerik çalıştırılmaz/çıkarılmaz).
+
+Yalnız **üst düzey dosyalar** taranır (alt klasörlere girilmez; `_kopyalar` gibi `_` ile başlayan
+klasörler kendi kendini taramaz). **Adı `_` ile başlamayan üst düzey klasörler repo adayıdır**
+(`inbox/<klasör>` → `sources/repos/<slug>/`; slug `kod_donustur.slugify` kuralıyla, `sources/repos`
+veya `cleaned` altında çakışma varsa `-2`, `-3`…). Dosya adına göre sıralı işlenir; ön kontrol sırası:
+gizli ad → 0 byte → tür kontrolü → `.zip` → sha256 dedupe. `_desteklenmeyen` klasörü artık kullanılmaz
+(eski klasöre dokunulmaz; `note` geriye uyum için `desteklenmeyen=0` alanını taşımaya devam eder).
 
 | Girdi | Sonuç |
 |---|---|
 | Gizli adlı dosya (`.env`, `.env.*`, `id_rsa`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.kdbx`, `credentials*.json`, `service_account*.json`) | İçerik **okunmadan** `sources/raw/rejected/gizli/<ad>`'a taşınır; log `intake: RED gizli: <ad> (<neden>)`; `red` sayacına eklenir (`gizlilik_tara.dosya_adi_reddi`). |
-| Desteklenen geçerli dosya | Ön kontrollerden geçerse sha256 hesaplanır; `sources/raw/` kökündeki **tüm dosyalarla** aynı hash varsa **kopya**: `inbox/_kopyalar/<ad>`'a taşınır. Aynı ada sahip **farklı** içerik `ad_2.<uzantı>`… olur. Yeni dosya `sources/raw/`'a **taşınır**. |
-| Herhangi bir desteklenen dosya, 0 byte | `sources/raw/rejected/on_kontrol/<ad>` + log ("RED bos dosya (0 byte)"). |
+| Herhangi bir dosya, 0 byte | `sources/raw/rejected/on_kontrol/<ad>` + log ("RED bos dosya (0 byte)"). |
 | `.pdf` ama ilk 1024 byte içinde `%PDF-` yok | `on_kontrol/<ad>` + log ("RED PDF imzasi yok"). |
-| `.txt` / `.md` / `.docx` (metin_donustur.intake_dogrula) | İkili (NUL), boş/boşluk-only, çözülemeyen kodlama, bozuk zip/XML, `word/document.xml` eksik, şifreli OLE, makro, zip-bomb → `on_kontrol/` + log ("RED …"; docx'te "DOCX gecersiz (...)"). |
-| Ofis/format (`.xlsx .xlsm .pptx .csv .tsv .html .htm .epub .ipynb`) | Önce `ofis_donustur.intake_dogrula` (tür imzası/bozuk/şifreli OLE/makro/zip-bomb), sonra `gizlilik_tara.dosya_denetle`: `karar=="red"` → `on_kontrol/` + neden; `uyarilar` (`harici-formül:…`, `html-script`) → log'a `intake: UYARI …` yazılır, dosya **kabul edilir**. |
+| `.docx` (metin_donustur.intake_dogrula) | Bozuk zip/XML, `word/document.xml` eksik, şifreli OLE, makro, zip-bomb → `on_kontrol/` + log ("RED DOCX gecersiz (...)"). |
+| `.txt` / `.md` / genel metin / uzantısız metin adları / görsel (metin_donustur.intake_dogrula) | Metin: NUL/ikili, boş/boşluk-only, çözülemeyen kodlama, boş `.rtf` → `on_kontrol/` + neden. Görseller her zaman kabul edilir; bozuk görsel/API hatası dönüşümde "Açıklama alınamadı" sayfası + `hatali` sayacıyla raporlanır. |
+| Ofis/format (`.xlsx .xlsm .xls .ods .pptx .csv .tsv .html .htm .epub .ipynb`) | Önce `ofis_donustur.intake_dogrula` (tür imzası/bozuk/şifreli OLE/makro/zip-bomb; `.xls` calamine ile, `.ods` PK+`content.xml`+calamine). Red → `on_kontrol/` + "RED ofis gecersiz (…)". **`.xls` hariç** yeni ofis uzantılarında ayrıca `gizlilik_tara.dosya_denetle`: `karar=="red"` → `on_kontrol/` + neden; `uyarilar` (`harici-formül:…`, `html-script`) → log `intake: UYARI …`, dosya kabul. **`.xls` eski OLE başlığı taşır; `dosya_denetle` onun için ÇAĞRILMAZ** (denetim `intake_dogrula`'da). |
 | `.py` | `kod_donustur.kaynak_oku` (NUL/çözülemeyen kodlama → red) + `ast.parse` (SyntaxError → `on_kontrol/`, log "gecersiz Python (SyntaxError: satir N)"); boş/boşluk-only → red. |
-| Repo klasörü (`inbox/<klasör>`, `_` ile başlamaz) | `sources/repos/<slug>/`'e `shutil.move`; log "repo alindi: <ad> -> sources/repos/<slug>/"; `note`'a yalnız repo varsa ` repo=N` eklenir. İçindeki `.env`/gizli dosyalar `repo_donustur` tarafından atlanır. |
-| Diğer her uzantı (ör. `.png`, `.xyz`, `.part`, `.crdownload`) | `inbox/_desteklenmeyen/<ad>` + log ("desteklenmeyen format"). |
+| **`.zip`** | `repo_donustur.zip_coz(src, sources/repos/<slug>)` ile güvenli açılır (slug `kod_donustur.slugify(stem)`; çakışmada `-2`, `-3`…). Başarı: `n["repo"] += 1`, log `intake: zip alindi: <ad> -> sources/repos/<slug>/ (N dosya, M bayt, kok_kirpildi=…; arsiv: sources/repos/<slug>.zip)`; zip `sources/raw`'a düşmez, `sources/repos/<slug>.zip` olarak arşivlenir (repo_donustur yalnız klasörleri işler). Bozuk/büyük/bomb/şifreli/sınır aşımı (`ValueError`) veya zip destegi yoksa → `on_kontrol/<ad>` + neden + yarım kalan hedef klasör silinir. |
+| Repo klasörü (`inbox/<klasör>`, `_` ile başlamaz) | `sources/repos/<slug>/`'e `shutil.move`; log "repo alindi: <ad> -> sources/repos/<slug>/"; `n["repo"] += 1`. İçindeki `.env`/gizli dosyalar `repo_donustur` tarafından atlanır. |
+| Bilinmeyen uzantı (`.bin .exe .iso .dat .xyz .part .crdownload …`) | `_desteklenmeyen`'e **gönderilmez**: sha256 dedupe sonrası `sources/raw/`'a kabul edilir; log `intake: alindi (bilinmeyen uzanti, ikili katalog adayi): <ad>`. Dönüşümde `metin_donustur.isle` ikili katalog sayfası yazar (kind `"binary"`; içerik çalıştırılmaz; ad/uzantı/boyut/sha256 + varsa görsel boyutu). |
 
 Notlar:
-- Mevcut `sources/raw/` hash haritası yalnız inbox'ta işlenecek desteklenen dosya varken (tembel) kurulur;
+- Mevcut `sources/raw/` hash haritası yalnız inbox'ta işlenecek dosya varken (tembel) kurulur;
   boş inbox turlarında GB'larca dosya yeniden hash'lenmez.
 - Bozuk/DRM'li ama `%PDF-` başlığı taşıyan PDF'ler `verify` aşamasında (`korpus_zemin.py`) `rejected/drm/`'e gider;
   `korpus_zemin.py` ve `marker_runner.py` yalnız `*.pdf` glob'lar — non-PDF kaynaklara dokunmaz.
 - Hedef klasörlerde ad çakışması `_2`, `_3` ... ekiyle çözülür.
-- 0 byte, boşluk-only metin, imzasız PDF veya geçersiz DOCX hiçbir zaman `sources/raw/` köküne yazılmaz.
+- 0 byte, boşluk-only metin, imzasız PDF, geçersiz DOCX, makrolu OLE/OOXML veya bozuk zip hiçbir zaman `sources/raw/` köküne yazılmaz.
+- **`.zip` sınırları (`zip_coz`):** en fazla 5.000 üye / 200 MB açılmış boyut; sıkıştırma oranı > 100× (açılmış > 10 MB) zip-bomb reddi; şifreli üye reddi; `..`/mutlak yol/sürücü içeren üyeler atlanır; `__MACOSX/`, `.DS_Store`, `Thumbs.db` atlanır; tek kök klasör (ör. `proje-main/…`) kırpılır; var olan dosyanın üzerine yazılmaz (`ad-2`…). Zip içindeki `.env`/gizli dosyalar diskte (`sources/repos/<slug>/`) kalabilir ama `repo_donustur` onları okumaz — `cleaned/`, `index/`, graf ve kartlara girmez.
+- **Büyük dosya sınırı yoktur** (disk sınırı); bilinmeyen ikili dosyalar yalnız `sources/raw`'a taşınır, asla çalıştırılmaz.
 
 ### 3.2 Çoklu format dönüştürme (`scripts/metin_donustur.py`)
 
 `convert` aşaması `marker_runner.py`'dan **sonra** `python scripts/metin_donustur.py <space>` çağırır
 (alt süreç, `KOVAN_SPACE` + `PYTHONIOENCODING=utf-8` ortamıyla). Script stdlib + `kovan_paths` kullanır;
-GPU/torch yoktur. Space'te `.txt/.md/.docx` kaynağı yoksa hızlı no-op yapar.
+GPU/torch yoktur. `.pdf` ve `.py`'yi atlar (`BASKA_HAT_UZANTILARI`); `.txt/.md/.docx`, ofis
+(`.xlsx .xlsm .xls .ods .pptx .csv .tsv .html .htm .epub .ipynb`), genel metin ve görselleri işler,
+tanınmayan/ikili dosyalar için ikili katalog sayfası yazar (`kind="binary"`). Görsellerde
+`gorsel_donustur.aciklama_uret` model API'siyle ayrıntılı açıklama üretir (`kind="image"`; API/bozuk
+görsel hatasında md "## Açıklama alınamadı" sayfasıyla yazılır, `hatali` sayılır, `--redo` ile yeniden
+denenir). Kaynak yoksa hızlı no-op yapar.
 
 | Kaynak | Dönüşüm |
 |---|---|
@@ -324,14 +340,27 @@ python -m unittest tests.test_grinder tests.test_metin -v
 
 ## 8. Bilinen sınırlar / notlar
 
-- **Çoklu format kapsamı (6. tur):** `.pdf`, `.txt`, `.md`, `.docx`, `.xlsx`, `.xlsm`, `.pptx`,
-  `.csv`, `.tsv`, `.html`, `.htm`, `.epub`, `.ipynb`, `.py` + `inbox/<klasör>` repo adayı desteklenir.
-  Eski `.doc`, `.odt` gibi biçimler desteklenmez → `inbox/_desteklenmeyen/`. (`.py` dışındaki kod
-  dilleri repoda düz metin sayfasıdır; sembol çıkarma yalnız Python `ast` iledir.)
+- **Çoklu format kapsamı (7. tur — "her şeyi işle"):** `.pdf`, `.py`, `.zip` + `metin_donustur.DESTEKLENEN`
+  (temel `.txt/.md/.docx` + ofis `.xlsx/.xlsm/.xls/.ods/.pptx/.csv/.tsv/.html/.htm/.epub/.ipynb` +
+  ~75 genel metin/kod/config/biçim uzantısı + uzantısız adlar + 10 görsel uzantısı) + `inbox/<klasör>`
+  repo adayı + `.zip` arşivleri desteklenir. **Tanınmayan her uzantı** (`.bin .exe .iso .dat .xyz …`)
+  de kabul edilir → `sources/raw` → ikili katalog sayfası (kind `"binary"`, içerik çalıştırılmaz).
+  `inbox/_desteklenmeyen/` kaldırıldı (eski klasöre dokunulmaz; `note`'daki `desteklenmeyen=0` yalnız
+  geriye uyum alanıdır). `.py` dışındaki kod dilleri repoda düz metin sayfasıdır; sembol çıkarma yalnız
+  Python `ast` iledir.
+- **`.xls` OLE istisnası:** `.xls` eski OLE başlığı (`D0 CF 11 E0`) taşıdığından `gizlilik_tara.dosya_denetle`
+  ona uygulanmaz (normaldir); doğrulama `ofis_donustur.intake_dogrula` içinde calamine ile yapılır.
+  `dosya_denetle` yalnız `.xlsx/.xlsm/.pptx/.csv/.tsv/.html/.htm/.epub/.ipynb/.ods` için çağrılır.
+- **`.zip` davranışı:** intake `repo_donustur.zip_coz` ile `sources/repos/<slug>/`'e açar (tek kök kırpılır,
+  sınırlar/yol güvenliği `zip_coz`'da); arşiv `sources/repos/<slug>.zip` olarak kalır, `sources/raw`'a
+  girmez. Zip içi `.env`/ikili/ofis/PDF içerikleri `repo_donustur` tarafından atlanır (kod sembolleri +
+  metin dosyaları işlenir); bozuk/bomb/şifreli zip `rejected/on_kontrol/`e gider ve yarım klasör silinir.
 - **DOCX/format sınırları:** `metin_donustur` docx için `mammoth`/`python-docx` varsa zengin metin,
-  yoksa `word/document.xml`; ofis biçimleri `ofis_donustur` (A yolu stdlib, B yolu openpyxl/python-pptx).
-  Sayfa/blok işaretleri tekil artan `<!-- s.N -->`'dir (xlsx sayfa/parça, pptx slayt, py/repo sembol);
-  `space_pack` türü `cleaned/<slug>/_meta.json`'dan okur.
+  yoksa `word/document.xml`; ofis biçimleri `ofis_donustur` (A yolu stdlib, B yolu openpyxl/python-pptx/
+  calamine). Görseller `gorsel_donustur.aciklama_uret` ile model API'sinden ayrıntılı açıklama alır
+  (kind `"image"`; hata → "Açıklama alınamadı" sayfası). Sayfa/blok işaretleri tekil artan
+  `<!-- s.N -->`'dir (xlsx sayfa/parça, pptx slayt, py/repo sembol); `space_pack` türü
+  `cleaned/<slug>/_meta.json`'dan okur (kind: book/text/docx/xlsx/pptx/csv/html/epub/ipynb/py/repo/image/binary).
 - **`space_pack.py` v2:** `has_raw` `sources/raw/<slug>.*` veya `sources/repos/<slug>/` varlığına bakar;
   `has_raw_pdf` yalnız `sources/raw/<slug>.pdf` (normalize ad eşleşmesi dahil). Yalnız `.txt/.md/.docx`
   kaynağı olan kitaplarda `has_raw_pdf=false`, `has_raw=true` görünür.
@@ -355,13 +384,15 @@ python -m unittest tests.test_grinder tests.test_metin -v
   sayılabilir.
 - Kilit dosyası süreç `TerminateProcess`/`kill -9` ile zorla öldürülürse kalır; pid ölü olduğu
   için sonraki koşu bunu bayat sayıp ezer.
-- `intake` inbox'ta bekleyen yarım indirme (`.part`, `.crdownload`) gibi geçici dosyaları da
-  "desteklenmeyen" sayıp `_desteklenmeyen/`'e taşır; dosyaları inbox'a yalnız kopyalama
-  tamamlandıktan sonra bırakın.
+- `intake` inbox'ta bekleyen yarım indirme (`.part`, `.crdownload`) gibi geçici dosyaları da artık
+  reddetmez/kaldırmaz; desteklenen gibi `sources/raw`'a alınır (metin_donustur ikili katalog yazar; `.part`
+  gibi yarım dosyalar için ayrı bir "tamamlanmamış" filtresi yoktur — dosyaları inbox'a yalnız kopyalama
+  tamamlandıktan sonra bırakın).
 - `metin_donustur.py` kaynak dosyaları `sources/raw`'dan **silmez/taşımaz** (salt okur); hedef
   `cleaned/<slug>/<slug>.md`'yi üretir. PDF dönüşümüyle aynı `cleaned/` ağacını paylaşır.
-- Inbox'ta alt klasörler taranmaz; `_kopyalar`, `_desteklenmeyen` klasörleri öğütücünün kendi
-  arşivleridir.
+- Inbox'ta alt klasörler taranmaz; `_kopyalar` öğütücünün kendi arşividir. `_desteklenmeyen` klasörü
+  7. turdan itibaren kullanılmaz (bilinmeyen uzantılar kabul edilir); eski space'lerde kalıntı olarak
+  bulunabilir, intake ona dokunmaz.
 
 
 ## Uçtan uca kanıt — P4-C çoklu format (2026-12-21, geçici mini petek)

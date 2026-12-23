@@ -3,7 +3,7 @@
 cleaned/ altındaki DOGRULANMIS kitapların tamamını:
   sayfa-işaretli chunk -> bge-m3 (GPU, max_seq 512) -> index/vector/<kitap>.npy + <kitap>.meta.jsonl
 
-Temsil derinliği (6. tur, P0-1):
+Temsil derinliği (6. tur, P0-1; chunk v2: 7. tur):
   - <kitap>.meta.jsonl satırı v2 şemasıdır: {book,p0,p1,text:<TAM METİN>,kind,loc} (+ kod
     chunk'ında symbol,symbol_type,lang). Metin 500 karakterde KIRPILMAZ.
   - _all tekilleştirmesi TAM METNİN sha1'i iledir (ilk 500 karakter öneki değil): aynı tam metin
@@ -16,9 +16,13 @@ Temsil derinliği (6. tur, P0-1):
     _all'a ALINMAZ ve hata olarak raporlanır (eski "dokunmadan ekle" yanlış hizalaması kaldırıldı).
   - npy/meta/stamp yazımları atomiktir (tmp + os.replace).
 
-chunk_book notu: MAX_CHARS = 2400 sayfa-affı hedeftir; tek sayfa 2400 karakterden uzunsa
-BÖLÜNMEZ (sayfa > 2400 kar davranışı korunur; yeni ofis/kod dönüştürücüleri blokları <=2400 kar
-ve tekil <!-- s.N --> üretir). Sayfa işareti olmayan md sabit boyutlu parçalara bölünür (p0=p1=0).
+chunk_book (7. tur "chunk v2"): MAX_CHARS = 1200 chunk başına SERT tavandır (önerilen ~300 token;
+bge-m3 512 token sınırı ve LLM prompt ~1800 kar kırpma sınırının içinde kalır). <!-- s.N --> sayfa
+blokları önce sayfa içi parçalara (paragraf; paragraf >1200 ise cümle/satır; gerekirse kelime/
+karakter) bölünür, <=1200 birimlere paketlenir, sonra ardışık birimler sayfalar arası aç gözlü
+<=1200'e birleştirilir. Her chunk <=1200 kar: büyük sayfa birden çok chunk (hepsi p0=p1=sayfa),
+küçük ardışık sayfalar tek chunk (p0..p1). Sayfa işareti olmayan md: paragraflar <=1200 chunk'lara
+bölünür (p0=p1=0). Boş sayfa/parça atlanır; tümü boşsa boş liste.
 
 Kitap-basina resume: yukaridaki tazelik kararı.
 Sonunda altin sorular butun indekse karsi kosulur -> outputs/testler/retrieval_full.md
@@ -38,7 +42,7 @@ CLEAN = ROOT / "cleaned"
 IDXD = ROOT / "index" / "vector"
 RAPOR = ROOT / "outputs" / "testler" / "retrieval_full.md"
 MODELDIR = kp.resolve_model_dir(kp.MODEL_EMB_REPO, default=None)
-MAX_CHARS = 2400
+MAX_CHARS = 1200  # chunk başına sert tavan (önerilen ~300 token; bge-m3 512 token / prompt 1800 kar)
 MODEL_ADI = "bge-m3"
 MAX_SEQ = 512
 
@@ -112,14 +116,138 @@ def jsonl_metni(satirlar) -> str:
     return "\n".join(out) + ("\n" if out else "")
 
 
-def chunk_book(md: Path):
-    """cleaned md'yi sayfa-isaretli chunk'lara boler: [(kitap, p0, p1, tam_metin), ...].
+# ---------------------------------------------------------------- chunk v2 (7. tur)
 
-    - <!-- s.N --> isaretli sayfalar MAX_CHARS=2400 hedefine kadar ardisik gruplanir
-      (komsu sayfalar toplami 2400'u asarsa yeni chunk). Tek sayfa >2400 kar ise BOLUNMEZ;
-      o sayfa tek basina (p0==p1==o sayfa) dev chunk olur (davranis degismedi).
-    - Sayfa isareti olmayan md: paragraflar sabit boyutlu parcalara bolunur, p0=p1=0.
-    - Donen metinler TAMDIR (kirpma yok).
+# Cümle/satır sınırı: . ? ! ; ardından boşluk (bu boşluk atılır) ya da satır sonu.
+_CUMLE_AYIR = re.compile(r"(?<=[.?!;])[ \t]+|\s*\n\s*")
+
+
+def _kelime_bol(metin: str, max_kar: int) -> list[str]:
+    """Uzun bir metni kelime sınırlarından <=max_kar parçalara böler.
+
+    Tek "kelime" bile max_kar'dan uzunsa (boşluksuz dev dizi) karakterle bölünür.
+    Hiçbir parça max_kar'ı aşmaz; metin içeriği korunur (kelimeler arası boşluk tekleştirilir).
+    """
+    kelimeler = metin.split()
+    out, cur = [], ""
+    for w in kelimeler:
+        if len(w) > max_kar:
+            if cur:
+                bos = max_kar - len(cur) - 1
+                if bos > 0:
+                    out.append(cur + " " + w[:bos])
+                    w = w[bos:]
+                else:
+                    out.append(cur)
+                cur = ""
+            while len(w) > max_kar:
+                out.append(w[:max_kar])
+                w = w[max_kar:]
+            cur = w
+            continue
+        if cur and len(cur) + 1 + len(w) > max_kar:
+            out.append(cur)
+            cur = w
+        else:
+            cur = f"{cur} {w}" if cur else w
+    if cur:
+        out.append(cur)
+    return [p for p in out if p]
+
+
+def _paragraf_bol(paragraf: str, max_kar: int) -> list[str]:
+    """Bir paragrafı <=max_kar parçalara böler: önce cümle/satır, gerekirse kelime/karakter sınırı."""
+    paragraf = (paragraf or "").strip()
+    if not paragraf:
+        return []
+    if len(paragraf) <= max_kar:
+        return [paragraf]
+    segmentler = [s.strip() for s in _CUMLE_AYIR.split(paragraf) if s and s.strip()]
+    if len(segmentler) <= 1:
+        return _kelime_bol(paragraf, max_kar)
+    parcalar, cur = [], ""
+    for seg in segmentler:
+        if len(seg) > max_kar:
+            if cur:
+                parcalar.append(cur)
+                cur = ""
+            parcalar.extend(_kelime_bol(seg, max_kar))
+            continue
+        if cur and len(cur) + 1 + len(seg) > max_kar:
+            parcalar.append(cur)
+            cur = seg
+        else:
+            cur = f"{cur} {seg}" if cur else seg
+    if cur:
+        parcalar.append(cur)
+    return [p for p in parcalar if p]
+
+
+def _sayfa_birimleri(no: int, metin: str, max_kar: int | None = None) -> list[tuple]:
+    """Bir sayfanın strip edilmiş metnini <=max_kar birimlere boler: [(sayfa_no, metin), ...].
+
+    - len(metin) <= max_kar ise tek birim: [(no, metin)] (sayfa metni aynen korunur).
+    - Değilse önce paragraf sınırlarından (\\n\\s*\\n), uzun paragraflar cümle/satır/kelime/karakter
+      sınırından <=max_kar parçalara bölünür; parçalar sayfa içinde sırayla <=max_kar birimlere
+      paketlenir ("\\n\\n" ile birleştirilir). Aynı sayfa birden çok birim verebilir (hepsi aynı no).
+    - Boş metin -> [].
+    """
+    max_kar = MAX_CHARS if max_kar is None else int(max_kar)
+    metin = (metin or "").strip()
+    if not metin:
+        return []
+    if len(metin) <= max_kar:
+        return [(no, metin)]
+    paragraflar = [p.strip() for p in re.split(r"\n\s*\n", metin) if p.strip()]
+    parcalar = []
+    for p in paragraflar:
+        parcalar.extend(_paragraf_bol(p, max_kar))
+    birimler, cur = [], ""
+    for parca in parcalar:
+        if not parca:
+            continue
+        if cur and len(cur) + 2 + len(parca) > max_kar:
+            birimler.append((no, cur))
+            cur = parca
+        else:
+            cur = f"{cur}\n\n{parca}" if cur else parca
+    if cur:
+        birimler.append((no, cur))
+    return birimler
+
+
+def _sayfasiz_chunklar(slug: str, text: str, max_kar: int) -> list[tuple]:
+    """Sayfa işareti olmayan md: paragrafları <=max_kar chunk'lara böl (p0=p1=0)."""
+    paras = [t.strip() for t in re.split(r"\n\s*\n", text) if t.strip()]
+    parcalar = []
+    for p in paras:
+        parcalar.extend(_paragraf_bol(p, max_kar))
+    chunks, cur = [], ""
+    for p in parcalar:
+        if not p:
+            continue
+        if cur and len(cur) + 2 + len(p) > max_kar:
+            chunks.append(cur)
+            cur = p
+        else:
+            cur = f"{cur}\n\n{p}" if cur else p
+    if cur:
+        chunks.append(cur)
+    return [(slug, 0, 0, t) for t in chunks]
+
+
+def chunk_book(md: Path):
+    """cleaned md'yi <=MAX_CHARS (1200) chunk'lara boler: [(kitap, p0, p1, tam_metin), ...].
+
+    Chunk v2 (7. tur):
+    - <!-- s.N --> sayfa blokları okunur; her sayfa metni sayfa içi parçalara (paragraf > cümle/
+      satır > kelime > karakter sınırı) bölünüp <=1200 birimlere paketlenir (bkz. _sayfa_birimleri).
+    - Ardışık birimler sayfalar arası aç gözlü birleştirilir: toplam + "\\n\\n" <= 1200 ise aynı
+      chunk; değilse yeni chunk. Sonuçta HER chunk <=1200 kar. Büyük sayfa birden çok chunk
+      (hepsi p0=p1=sayfa_no); küçük ardışık sayfalar tek chunk (p0..p1).
+    - Sayfa işareti olmayan md: paragraflar <=1200 chunk'lara bölünür (p0=p1=0).
+    - Boş sayfa/parça atlanır; tümü boşsa boş liste. Dönen metinler TAMDIR (kırpma yok; parçalar
+      "\\n\\n" ile birleştirilir, içerik kaybı yok).
     """
     text = md.read_text(encoding="utf-8", errors="ignore")
     parts = re.split(r"<!--\s*s\.(\d+)\s*-->", text)
@@ -127,34 +255,26 @@ def chunk_book(md: Path):
     for i in range(1, len(parts) - 1, 2):
         pages.append((int(parts[i]), parts[i + 1].strip()))
     if not pages:
-        # Marker cikti gibi sayfa isaretsiz md: sabit boyutlu parcalara bol,
+        # Marker cikti gibi sayfa isaretsiz md: paragraflar <=MAX_CHARS chunk'lara bolunur,
         # sayfa numarasi bilinmedigi icin 0-0 (yer bilgisi harici kanitla gelir)
-        paras = [t.strip() for t in re.split(r"\n\s*\n", text) if t.strip()]
-        buf, cur = [], ""
-        for p in paras:
-            if cur and len(cur) + len(p) > MAX_CHARS:
-                buf.append(cur)
-                cur = p
-            else:
-                cur = f"{cur}\n\n{p}" if cur else p
-        if cur:
-            buf.append(cur)
-        return [(md.parent.name, 0, 0, t) for t in buf]
-    chunks, buf, p0 = [], [], None
+        return _sayfasiz_chunklar(md.parent.name, text, MAX_CHARS)
+    units = []
     for no, t in pages:
-        if not t:
-            continue
-        if buf and sum(len(x) for x in buf) + len(t) > MAX_CHARS:
-            chunks.append((p0, no - 1, "\n\n".join(buf)))
-            buf, p0 = [t], no
+        units.extend(_sayfa_birimleri(no, t, MAX_CHARS))
+    if not units:
+        return []
+    chunks, cur, p0, p1 = [], "", None, None
+    for no, t in units:
+        if not cur:
+            cur, p0, p1 = t, no, no
+        elif len(cur) + 2 + len(t) <= MAX_CHARS:
+            cur = f"{cur}\n\n{t}"
+            p1 = no
         else:
-            if not buf:
-                p0 = no
-            buf.append(t)
-    if buf:
-        chunks.append((p0, pages[-1][0], "\n\n".join(buf)))
-    if not chunks and pages:
-        chunks = [(pages[0][0], pages[-1][0], "\n\n".join(t for _, t in pages))]
+            chunks.append((p0, p1, cur))
+            cur, p0, p1 = t, no, no
+    if cur:
+        chunks.append((p0, p1, cur))
     return [(md.parent.name, a, b, t) for a, b, t in chunks]
 
 # ------------------------------------------------------------ meta v2 (kind/loc/symbol)

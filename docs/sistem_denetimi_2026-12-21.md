@@ -180,3 +180,20 @@ Veri katmanı (vektör + graf + 82.947 kart) ve hibrit cevap hattı **vizyonun �
 **Kalan (7. tur / P1):** 5 bozuk OCR kitabın yeniden OCR'ı (ayrı GPU gece işi) · tree-sitter çok dil (kurulu, P1-1'de bağlanacak) · çağrı grafiği (`calls.tsv`), PDF tablo indeksi, toc onarımı, kart kanıtı 110-kar kesimi · `.xls/.ods/.ppt/.doc/.odt` · korpus 100 (90/100) · insan onayı · `ingest_bak` kararı · D17-D20.
 
 **Güncel (90 eser, 2026-12-22 akşam):** 24.216 chunk · 120.330 varlık · 91.314 ilişki · 117.631 kart · 87 PDF / 25.965 s. + 3 md · **30/30 kabul (29 native + 1 fallback; eşik 0,19)** · **459 test OK** · panel `http://127.0.0.1:8090/` · ayrıntı `docs/kapasite_uygulama_kaydi.md`.
+
+---
+
+## 9. 7. tur (2026-12-23) — chunk v2, "her şeyi işle", görsel tasviri, FTS5
+
+| Açık madde / istek | Durum | Kanıt |
+|---|---|---|
+| Chunk'lar çok büyük mü? (kullanıcı) | ✅ Düzeltildi | v1: %30,6 >2400 kar, %65,2 >1800, max 96.038 → **chunk v2 `MAX_CHARS=1200`**: 24.219 → **56.286 chunk** (`_all` 56.050), max **1.200**, medyan 1.134, içerik kaybı 0/90; `build_vector_index` 17,6 dk; `docs/temsil_derinligi_uygulama.md` §11 |
+| Eşik / reranker (chunk v2 sonrası) | ✅ | 500/250 örtüştü (native 0,3383 ↔ OOD 0,3488) → **700/350**: native min **0,4289**, OOD max **0,2584** → **eşik 0,33** [0,2584, 0,4289]; `docs/esik_kalibrasyon.md` §7 |
+| 30 soru eval (0,33) | ✅ | **30/30** — 29 native + 1 fallback (ac002 0,11) · 0 RED · 0 hata; **737 sn**, medyan **17,3 sn**; `docs/faz1_kabul_30.md` |
+| "Her şeyi işle" (kullanıcı) | ✅ | **141 uzantı** + repo klasörü + `.zip` + görseller + bilinmeyen (ikili katalog); `_desteklenmeyen` kalktı; 49 örnekli deneme: 47 cleaned + 1 bozuk xls ret + `_desteklenmeyen` 0; `ofis_donustur` (.xls/.ods calamine), `metin_donustur` (genel metin + görseller + katalog), `repo_donustur.zip_coz`, `kovan_grind` intake; `docs/veri_kapsami_7_2026-12-23.md` |
+| Görseller (kullanıcı: "model API'si görsel de kabul ediyor") | ✅ | harness API `files=[{"uri":"data:<mime>;base64,…"}]`; `gorsel_donustur.py` → ayrıntılı Türkçe tasvir (`kind:"image"`, ≤2400 kar sayfalar, redaksiyon, hata sayfası + `--redo`); canlı test 8,7 sn; 11 test; `docs/gorsel_donustur.md` |
+| `search` yavaşlaması (56k chunk → 12,2 sn) | ✅ | `lexical_indeks.py` FTS5 (`index/lexical.sqlite` 89,6 MB) → **0,30 sn CLI** (in-process 0,009 sn), top-3 birebir; `space_pack` tazeler; 10 test |
+| Test | ✅ | **515 test OK** |
+| Kalan | ⏳ | 5 bozuk OCR kitabın yeniden OCR'ı · tree-sitter çok dil (P1) · zip içi Office/PDF · ses/video transkripsiyon · `.doc/.ppt` içerik · korpus 90/100 · insan onayı |
+
+**Güncel (90 eser, 2026-12-23):** **56.050 chunk** (v2 ≤1200 kar) · 120.330 varlık · 91.314 ilişki · 117.631 kart · **30/30 kabul (eşik 0,33)** · **515 test OK** · 141 uzantı + repo + zip + görseller · FTS5 arama 0,30 sn · panel 8090 · ayrıntı `docs/veri_kapsami_7_2026-12-23.md`.

@@ -1,9 +1,21 @@
-"""KOVAN — metin / markdown / docx / ofis -> sayfa isaretli Markdown donusturucu.
+"""KOVAN — metin / markdown / docx / ofis / genel metin / ikili katalog -> Markdown.
 
-sources/raw/* (ust duzey; rejected/ alt klasorleri taranmaz) -> cleaned/<slug>/<slug>.md
-  - .txt .md .docx: bu modulde (asagidaki kurallar)
-  - .xlsx .xlsm .pptx .csv .tsv .html .htm .epub .ipynb: ofis_donustur modulu
-    (donustur_eser + ayni slug + _meta.json + index/tables + index/slides)
+sources/raw/* (ust duzey; rejected/ alt klasorleri taranmaz; .pdf haric) -> cleaned/<slug>/<slug>.md
+  - .txt .md .docx: bu modulde (asagidaki kurallar); kind "book" / "docx"
+  - .xlsx .xlsm .xls .ods .pptx .csv .tsv .html .htm .epub .ipynb: ofis_donustur modulu
+    (donustur_eser + ayni slug + _meta.json + index/tables + index/slides; .xls/.ods calamine)
+  - genel metin ailesi (GENEL_METIN_UZANTILARI: json/yaml/toml/ini/log/xml/sql/kod/tex/rst/
+    svg/rtf... + UZANTISIZ_ADLAR: Makefile, .gitignore ...): duz metin gibi okunur; kind "text",
+    _meta.json {"kind":"text","ext":<uzanti veya ad>,"redacted":N}. .rtf stdlib cozucuyle
+    duz metne cevrilir; .svg XML metni olarak kalir.
+  - gorseller (GORSEL_UZANTILARI: .png .jpg .jpeg .gif .bmp .webp .tiff .tif .heic .avif):
+    gorsel_donustur modulu varsa model API'siyle ayrintili aciklama (kind "image";
+    md_kur "## Görsel açıklaması" + <=2400 kar bloklar); API/goruntu hatasinda md yine
+    yazilir ("## Açıklama alınamadı" sayfasi, meta aciklama="hata", hatali sayaci,
+    --redo ile retry). Modul yoksa goruntuler eski ikili katalog davranisina duser.
+  - taninmayan/ikili dosyalar (.bin .doc .ppt .zip ...): IKILI KATALOG sayfasi;
+    kind "binary", ext; icerik cikarilmaz; ad/uzanti/boyut/sha256 + gorsel boyutu (PIL) +
+    eski Office (OLE) notu. Gizli adlar (.env*, *.pem, id_rsa ...) islenmez (atlandi logu).
 
 Kurallar:
   - slug: dosya adi kucuk harf, Turkce harfler ASCII'ye katlanir, alnum-disi -> '-'
@@ -35,6 +47,7 @@ from __future__ import annotations
 import argparse
 import codecs
 import csv
+import hashlib
 import json
 import re
 import sys
@@ -52,9 +65,53 @@ try:  # ofis_donustur ayni dizinde; izole kopyada (yalniz metin_donustur.py) yok
 except Exception:  # pragma: no cover - izole kopya
     ofis_donustur = None
 
-DESTEKLENEN = (".txt", ".md", ".docx", ".xlsx", ".xlsm", ".pptx", ".csv", ".tsv",
-               ".html", ".htm", ".epub", ".ipynb")
-OFIS_UZANTILARI = (".xlsx", ".xlsm", ".pptx", ".csv", ".tsv", ".html", ".htm", ".epub", ".ipynb")
+# Genel metin ailesi: duz metin/kod/yapilandirma/islaretleme dosyalari (kind "text").
+# .env* KASITLI OLARAK YOKTUR (gizli ad reddine girer).
+GENEL_METIN_UZANTILARI = (
+    # veri / yapilandirma
+    ".json", ".jsonl", ".ndjson", ".jsonc", ".json5", ".yaml", ".yml", ".toml", ".ini", ".cfg",
+    ".conf", ".properties", ".log", ".xml", ".xsd", ".xsl", ".xslt", ".sql", ".graphql", ".gql",
+    ".proto", ".diff", ".patch",
+    # web / betik
+    ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".sh", ".bash", ".zsh",
+    ".bat", ".cmd", ".ps1", ".awk", ".sed",
+    # derlenen diller
+    ".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".java", ".kt", ".kts", ".scala",
+    ".go", ".rs", ".cs", ".fs", ".fsx", ".vb", ".swift", ".m", ".mm", ".d", ".f", ".f90", ".f95",
+    ".f03", ".for", ".vhd", ".vhdl", ".sv", ".asm", ".s", ".pas", ".zig", ".nim", ".ino", ".ld",
+    # betik dilleri
+    ".rb", ".php", ".r", ".jl", ".lua", ".pl", ".pm", ".dart", ".ex", ".exs", ".erl", ".hs",
+    ".clj", ".el", ".vim",
+    # derleme / altyapi
+    ".mk", ".cmake", ".gradle", ".groovy", ".tf", ".tfvars", ".hcl", ".nix", ".csproj", ".sln",
+    # belge / isaretleme / altyazi
+    ".tex", ".sty", ".bib", ".rst", ".adoc", ".org", ".textile", ".wiki", ".mdx", ".svg", ".rtf",
+    ".vtt", ".srt",
+)
+# Uzantisiz bilinen metin adlari (kucuk harf; .env* yok).
+UZANTISIZ_ADLAR = frozenset({
+    "makefile", "dockerfile", "containerfile", "readme", "license", "licence", "copying",
+    "notice", "authors", "changelog", "contributing", "gemfile", "rakefile", "procfile",
+    "vagrantfile", "justfile", ".gitignore", ".gitattributes", ".dockerignore", ".editorconfig",
+    ".npmrc", ".prettierrc", ".babelrc", ".eslintrc", ".flake8", ".pylintrc",
+})
+
+# Gorsel uzantilari: gorsel_donustur (model API'siyle ayrintili aciklama) varsa onun listesi.
+try:
+    import gorsel_donustur as _gd
+    GORSEL_UZANTILARI = tuple(_gd.DESTEKLENEN)
+except Exception:  # pragma: no cover - modul yoksa sabit liste (eski katalog davranisi)
+    _gd = None
+    GORSEL_UZANTILARI = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tiff", ".tif",
+                         ".heic", ".avif")
+
+DESTEKLENEN = ((".txt", ".md", ".docx", ".xlsx", ".xlsm", ".xls", ".ods", ".pptx", ".csv",
+                ".tsv", ".html", ".htm", ".epub", ".ipynb") + GENEL_METIN_UZANTILARI
+               + GORSEL_UZANTILARI)
+OFIS_UZANTILARI = (".xlsx", ".xlsm", ".xls", ".ods", ".pptx", ".csv", ".tsv", ".html", ".htm",
+                   ".epub", ".ipynb")
+# Baska hatlarin uzantilari: .pdf -> marker_runner, .py -> kod_donustur (bu modul kataloglamaz/atlar)
+BASKA_HAT_UZANTILARI = (".pdf", ".py")
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _TR_MAP = str.maketrans({"ç": "c", "ğ": "g", "ı": "i", "ö": "o", "ş": "s", "ü": "u",
                          "â": "a", "î": "i", "û": "u"})
@@ -223,6 +280,239 @@ def _zip_denetle_yerel(path: Path, beklenen: str):
 
 
 # --------------------------------------------------------------------------- #
+# Genel metin ailesi + .rtf cozucu + ikili katalog
+# --------------------------------------------------------------------------- #
+_GIZLI_AD_DESENLERI = (
+    re.compile(r"^\.env($|\.)", re.I),
+    re.compile(r"^id_(rsa|dsa|ecdsa|ed25519)(\.pub)?$", re.I),
+    re.compile(r"\.(pem|key|p12|pfx|kdbx)$", re.I),
+    re.compile(r"^credentials.*\.json$", re.I),
+    re.compile(r"^service_account.*\.json$", re.I),
+)
+_GORSEL_UZANTILARI = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tiff", ".tif",
+                      ".ico", ".heic", ".avif")
+_RTF_ATLA = frozenset({
+    "fonttbl", "colortbl", "stylesheet", "info", "pict", "objdata", "header", "headerl",
+    "headerr", "headerf", "footer", "footerl", "footerr", "footerf", "fldinst", "listtable",
+    "listoverridetable", "revtbl", "rsidtbl", "generator", "xmlnstbl", "themedata",
+    "colorschememapping", "datastore", "latentstyles", "pgdsctbl", "shppict", "nonshppict",
+    "bkmkstart", "bkmkend", "filetbl", "pnseclvl",
+})
+
+
+def _genel_metin_mi(path) -> bool:
+    """Genel metin uzantisi ya da bilinen uzantisiz ad (Makefile, .gitignore ...)."""
+    p = Path(path)
+    return p.suffix.lower() in GENEL_METIN_UZANTILARI or p.name.lower() in UZANTISIZ_ADLAR
+
+
+def _gorsel():
+    """gorsel_donustur modulunu dondur (yoksa None; o zaman goruntuler eski katalog davranisina duser)."""
+    global _gd
+    if _gd is None:
+        try:
+            import gorsel_donustur as _m
+            _gd = _m
+        except Exception:
+            return None
+    return _gd
+
+
+def _gizli_ad_mi(path: Path) -> bool:
+    """Gizli ad mi? Once gizlilik_tara.dosya_adi_reddi, yoksa kucuk yerel desen listesi."""
+    mod = _ofis()
+    if mod is not None:
+        try:
+            import gizlilik_tara
+            fn = getattr(gizlilik_tara, "dosya_adi_reddi", None)
+            if callable(fn):
+                r = fn(Path(path))
+                if isinstance(r, (tuple, list)) and len(r) >= 1 and r[0]:
+                    return True
+        except Exception:
+            pass
+    ad = Path(path).name
+    return any(d.match(ad) for d in _GIZLI_AD_DESENLERI)
+
+
+def _rtf_metin(ham: str) -> str:
+    """Kucuk stdlib RTF -> duz metin cozucu ({\\rtf1...}); RTF degilse ham metni dondurur.
+
+    \\par/\\line -> satir sonu, \\tab -> sekme, \\'xx -> cp1254 (veya \\ansicpg), \\uN -> unicode;
+    fonttbl/colortbl/stylesheet/info/pict/* hedefleri atlanir; bilinmeyen kontrol kelimeleri yok sayilir.
+    """
+    s = (ham or "").lstrip("\ufeff").lstrip()
+    if not s.startswith("{\\rtf"):
+        return ham
+    out = []
+    yigin = []
+    skip = False
+    uc = 1
+    atla = 0
+    kodlama = "cp1254"
+    i, n = 0, len(s)
+    while i < n:
+        ch = s[i]
+        if ch == "{":
+            yigin.append((skip, uc))
+            i += 1
+            if i + 1 < n and s[i] == "\\" and s[i + 1] == "*":
+                skip = True
+                i += 2
+            continue
+        if ch == "}":
+            if yigin:
+                skip, uc = yigin.pop()
+            i += 1
+            continue
+        if ch == "\\":
+            i += 1
+            if i >= n:
+                break
+            c = s[i]
+            if c.isalpha():
+                j = i
+                while j < n and s[j].isalpha():
+                    j += 1
+                kelime = s[i:j]
+                k = j
+                param = None
+                if k < n and (s[k] == "-" or s[k].isdigit()):
+                    k += 1
+                    while k < n and s[k].isdigit():
+                        k += 1
+                    try:
+                        param = int(s[j:k])
+                    except ValueError:
+                        param = None
+                i = k
+                if i < n and s[i] == " ":
+                    i += 1
+                if kelime in ("par", "line", "sect", "page"):
+                    if not skip:
+                        out.append("\n")
+                elif kelime == "tab":
+                    if not skip:
+                        out.append("\t")
+                elif kelime == "uc":
+                    uc = param if param is not None else 1
+                elif kelime == "ansicpg" and param and not skip:
+                    kodlama = f"cp{param}"
+                elif kelime == "u" and param is not None:
+                    if not skip:
+                        try:
+                            out.append(chr(param & 0xFFFF))
+                        except ValueError:
+                            pass
+                    atla = uc
+                elif kelime in _RTF_ATLA:
+                    skip = True
+                elif kelime == "bin" and param and param > 0:
+                    i += param
+                continue
+            if c == "'":
+                hx = s[i + 1:i + 3]
+                i += 3
+                if not skip and len(hx) == 2:
+                    try:
+                        b = int(hx, 16)
+                        try:
+                            out.append(bytes([b]).decode(kodlama, errors="replace"))
+                        except LookupError:
+                            out.append(bytes([b]).decode("cp1254", errors="replace"))
+                    except ValueError:
+                        pass
+                continue
+            if c == "*":
+                skip = True
+                i += 1
+                continue
+            if c in "\\{}":
+                if not skip:
+                    out.append(c)
+                i += 1
+                continue
+            if c == "~":
+                if not skip:
+                    out.append(" ")
+                i += 1
+                continue
+            if c in "_-":
+                i += 1
+                continue
+            i += 1
+            continue
+        i += 1
+        if ch in "\r\n":
+            continue
+        if atla > 0:
+            atla -= 1
+            continue
+        if not skip:
+            out.append(ch)
+    metin = "".join(out)
+    metin = re.sub(r"[ \t]+\n", "\n", metin)
+    metin = re.sub(r"\n{3,}", "\n\n", metin)
+    return metin.strip()
+
+
+def _genel_metin_oku(src: Path, ext: str) -> str:
+    """Genel metin ailesi icin metin oku; .rtf ise duz metne cevir (bos kalirsa ValueError)."""
+    metin = oku_metin(src)
+    if ext == ".rtf":
+        metin = _rtf_metin(metin)
+        if not metin.strip():
+            raise ValueError("rtf: metin icerigi yok")
+    return metin
+
+
+def _katalog_govdesi(src: Path, boyut: int, sha256: str) -> str:
+    """Ikili/taninmayan dosya katalog sayfasi govdesi (icerik degil kimlik + notlar)."""
+    ext = src.suffix.lower()
+    satirlar = [f"# {src.name}", "- tür: ikili dosya (içerik çıkarılamadı)",
+                f"- uzantı: {ext or '(yok)'}", f"- boyut: {boyut} bayt", f"- sha256: {sha256}"]
+    try:
+        with open(src, "rb") as f:
+            bas = f.read(16)
+    except OSError:
+        bas = b""
+    if ext in _GORSEL_UZANTILARI:
+        try:
+            from PIL import Image
+            with Image.open(src) as im:
+                satirlar.append(f"- görsel: {im.format or '?'} {im.width}×{im.height}")
+        except Exception:
+            satirlar.append("- görsel: (PIL yok veya görsel çözülemedi)")
+    if ext in (".doc", ".ppt"):
+        if bas.startswith(_OLE_IMZA):
+            satirlar.append("- not: eski Office ikili biçimi (OLE) — metin çıkarılamadı; "
+                            ".docx/.pptx olarak kaydedin")
+        else:
+            satirlar.append("- not: eski Office uzantısı — içerik ikili değilse dönüştürüp yeniden yükleyin")
+    if ext == ".zip":
+        satirlar.append("- not: zip arşivi — bu katalogda açılmaz (repo/arşiv olarak intake edin)")
+    return "\n".join(satirlar)
+
+
+def _katalog_uret(src: Path, slug: str):
+    """Ikili/taninmayan dosya icin katalog md + meta uret -> (icerik, meta)."""
+    h = hashlib.sha256()
+    boyut = 0
+    with open(src, "rb") as f:
+        while True:
+            parca = f.read(1024 * 1024)
+            if not parca:
+                break
+            boyut += len(parca)
+            h.update(parca)
+    govde = _katalog_govdesi(src, boyut, h.hexdigest())
+    icerik = md_kur(slug, [govde])
+    icerik, redakte = _redakte_uygula(icerik)
+    meta = {"kind": "binary", "ext": src.suffix.lower(), "redacted": int(redakte)}
+    return icerik, meta
+
+
+# --------------------------------------------------------------------------- #
 # Donusturme yardimcilari
 # --------------------------------------------------------------------------- #
 def slugify(name: str) -> str:
@@ -246,11 +536,15 @@ def oku_metin(path: Path) -> str:
 
 
 def intake_dogrula(path: Path) -> tuple:
-    """Tur imzasi / bozukluk on kontrolu (txt, md, docx; ofis uzantilari devredilir).
+    """Tur imzasi / bozukluk on kontrolu (txt, md, docx, genel metin, ofis, ikili).
 
-    Doner: (kabul: bool, neden: str). Ikili (NUL), bos/bosluk, bozuk zip/XML,
-    sifreli OLE, makro ve zip-bomb reddedilir. ofis_donustur yoksa ofis uzantilari
-    (False, "ofis_donustur modülü yok") doner; txt/md/docx yolu calismaya devam eder.
+    Doner: (kabul: bool, neden: str).
+      - txt/md/genel metin (GENEL_METIN_UZANTILARI + UZANTISIZ_ADLAR): kodlama cozumu +
+        NUL/ikili reddi + bos/bosluk reddi (kabulde "ok").
+      - docx: zip/OLE/makro/zip-bomb + word/document.xml + XML gecerliligi ("ok").
+      - ofis uzantilari (.xlsx .xls .ods .pptx .csv ...): ofis_donustur.intake_dogrula;
+        modul yoksa (False, "ofis_donustur modülü yok").
+      - bilinmeyen/ikili uzantilar ve .zip: boyut > 0 ise (True, "") — isle katalog uretir.
     """
     path = Path(path)
     ext = path.suffix.lower()
@@ -267,6 +561,10 @@ def intake_dogrula(path: Path) -> tuple:
         return False, f"okunamadi: {e}"
     if boyut == 0:
         return False, "bos dosya (0 byte)"
+    if ext == ".pdf":
+        return False, "pdf ayri hatta islenir (marker_runner)"
+    if ext == ".py":
+        return False, "py ayri hatta islenir (kod_donustur)"
     if ext == ".docx":
         if mod is not None and hasattr(mod, "zip_denetle"):
             kabul, neden = mod.zip_denetle(path, "word/document.xml")
@@ -280,15 +578,26 @@ def intake_dogrula(path: Path) -> tuple:
         if gizli:
             return False, gizli
         return True, "ok"
-    if ext not in (".txt", ".md"):
-        return False, f"desteklenmeyen uzanti: {ext or '(yok)'}"
-    try:
-        metin, _kodlama = _metin_coz(path.read_bytes())
-    except ValueError as e:
-        return False, str(e)
-    if not metin.strip():
-        return False, "bos/yalniz bosluk icerik"
-    return True, "ok"
+    if ext in GORSEL_UZANTILARI:
+        # gorsel: bozuk gorsel/API hatasi donusumde "Aciklama alinamadi" sayfasiyla yakalanir
+        return True, ""
+    if ext in (".txt", ".md") or _genel_metin_mi(path):
+        try:
+            metin, _kodlama = _metin_coz(path.read_bytes())
+        except ValueError as e:
+            return False, str(e)
+        if not metin.strip():
+            return False, "bos/yalniz bosluk icerik"
+        if ext == ".rtf":
+            try:
+                if not _rtf_metin(metin).strip():
+                    return False, "bos/yalniz bosluk icerik (rtf)"
+            except Exception:
+                pass
+        return True, "ok"
+    # bilinmeyen/ikili uzantilar (.bin .doc .ppt .zip ...): boyut > 0 yeterli;
+    # isle bunlari ikili katalog sayfasina cevirir (hicbir dosya sessizce dusmez).
+    return True, ""
 
 
 def sayfala(text: str) -> list:
@@ -437,14 +746,22 @@ def isle(space: Path, redo: bool = False, sessiz: bool = False) -> dict:
         say("metin_donustur: sources/raw yok, yapilacak is yok")
         return n
     try:
-        kaynaklar = sorted(
-            (p for p in raw.iterdir() if p.is_file() and p.suffix.lower() in DESTEKLENEN),
-            key=lambda p: p.name.lower())
+        tum_dosyalar = sorted((p for p in raw.iterdir() if p.is_file()), key=lambda p: p.name.lower())
     except OSError as e:
         say(f"metin_donustur: sources/raw okunamadi: {e}")
         return n
-    if not kaynaklar:
-        say("metin_donustur: donusturulecek .txt/.md/.docx/ofis kaynagi yok (no-op)")
+    # PDF'ler marker_runner'a, .py kod_donustur'a ait (atlanir); gizli adlar (.env*, *.pem ...)
+    # islenmez; kalan her dosya: desteklenen metin/ofis, genel metin ya da ikili katalog adayi.
+    kaynaklar, gizli_dosyalar = [], []
+    for p in tum_dosyalar:
+        if p.suffix.lower() in BASKA_HAT_UZANTILARI:
+            continue
+        if _gizli_ad_mi(p):
+            gizli_dosyalar.append(p)
+        else:
+            kaynaklar.append(p)
+    if not kaynaklar and not gizli_dosyalar:
+        say("metin_donustur: donusturulecek kaynak yok (no-op)")
         return n
 
     # PDF'lerin cleaned/<kok> klasorleri marker_runner'a ait; onlarin slug'ini ezme
@@ -479,7 +796,12 @@ def isle(space: Path, redo: bool = False, sessiz: bool = False) -> dict:
             pass
 
     kullanilan: set = set()
-    say(f"metin_donustur: {len(kaynaklar)} kaynak (.txt/.md/.docx + ofis)")
+    for g in gizli_dosyalar:
+        n["atlanan"] += 1
+        kaydet(g.name, "", "atlandi", "gizli ad (islenmedi)")
+        say(f"[gizli] ATLA: {g.name} (gizli ad, islenmedi)")
+    say(f"metin_donustur: {len(kaynaklar)} kaynak"
+        + (f" (+{len(gizli_dosyalar)} gizli ad atlandi)" if gizli_dosyalar else ""))
     try:
         for idx, src in enumerate(kaynaklar, 1):
             slug = _slug_ata(src, kullanilan, pdf_sluglari)
@@ -511,15 +833,67 @@ def isle(space: Path, redo: bool = False, sessiz: bool = False) -> dict:
                     else:
                         metin = docx_metin(src)
                     kind = "docx"
-                else:
+                elif ext in (".txt", ".md"):
                     metin = oku_metin(src)
                     kind = "book"
+                elif ext in GORSEL_UZANTILARI and _gorsel() is not None:
+                    # gorsel: model API'siyle ayrintili aciklama (gorsel_donustur.md_kur redaksiyonu
+                    # kendi icinde yapar; burada tekrar _redakte_uygula cagrilmaz)
+                    gd = _gorsel()
+                    sonuc = gd.aciklama_uret(src)
+                    if not isinstance(sonuc, dict):
+                        sonuc = {"metin": "", "hata": "gorsel_donustur: beklenmeyen sonuc",
+                                 "meta": {"ext": ext}}
+                    hata = sonuc.get("hata")
+                    gmeta = dict(sonuc.get("meta") or {"ext": ext})
+                    if hata:
+                        md_metni, meta2 = gd.md_kur(slug, src.name, "", gmeta)
+                        md_metni += ("\n<!-- s.2 -->\n## Açıklama alınamadı\n\n"
+                                     + str(hata).rstrip() + "\n")
+                        meta2["aciklama"] = "hata"
+                    else:
+                        md_metni, meta2 = gd.md_kur(slug, src.name, sonuc.get("metin") or "", gmeta)
+                        meta2["aciklama"] = "ok"
+                    md.parent.mkdir(parents=True, exist_ok=True)
+                    md.write_text(md_metni, encoding="utf-8", newline="\n")
+                    (md.parent / "_meta.json").write_text(
+                        json.dumps(meta2, ensure_ascii=False, indent=1) + "\n",
+                        encoding="utf-8", newline="\n")
+                    if hata:
+                        n["hatali"] += 1
+                        kaydet(src.name, slug, "hata", str(hata)[:150])
+                        say(f"[{idx}/{len(kaynaklar)}] HATA {src.name}: {hata}")
+                    else:
+                        n["islenen"] += 1
+                        kaydet(src.name, slug, "ok", f"{meta2.get('sayfa', 1)} sayfa")
+                        say(f"[{idx}/{len(kaynaklar)}] OK: {src.name} -> cleaned/{slug}/{slug}.md "
+                            f"(görsel, {meta2.get('sayfa', 1)} sayfa)")
+                    continue
+                elif _genel_metin_mi(src):
+                    metin = _genel_metin_oku(src, ext)
+                    kind = "text"
+                else:
+                    # taninmayan/ikili dosya: icerik cikarilmaz, ikili katalog sayfasi yazilir
+                    icerik, meta = _katalog_uret(src, slug)
+                    md.parent.mkdir(parents=True, exist_ok=True)
+                    md.write_text(icerik, encoding="utf-8", newline="\n")
+                    (md.parent / "_meta.json").write_text(
+                        json.dumps(meta, ensure_ascii=False, indent=1) + "\n",
+                        encoding="utf-8", newline="\n")
+                    n["islenen"] += 1
+                    kaydet(src.name, slug, "ok", "ikili katalog")
+                    say(f"[{idx}/{len(kaynaklar)}] OK: {src.name} -> cleaned/{slug}/{slug}.md "
+                        f"(binary katalog)")
+                    continue
                 sayfalar = sayfala(metin)
                 icerik = md_kur(slug, sayfalar)
                 icerik, redakte = _redakte_uygula(icerik)
                 md.parent.mkdir(parents=True, exist_ok=True)
                 md.write_text(icerik, encoding="utf-8", newline="\n")
-                meta = {"kind": kind, "redacted": int(redakte), "ext": ext}
+                if kind == "text":
+                    meta = {"kind": "text", "ext": (ext or src.name), "redacted": int(redakte)}
+                else:
+                    meta = {"kind": kind, "redacted": int(redakte), "ext": ext}
                 (md.parent / "_meta.json").write_text(
                     json.dumps(meta, ensure_ascii=False, indent=1) + "\n",
                     encoding="utf-8", newline="\n")
@@ -551,7 +925,7 @@ def isle(space: Path, redo: bool = False, sessiz: bool = False) -> dict:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="KOVAN metin/md/docx/ofis -> Markdown donusturucu")
+    ap = argparse.ArgumentParser(description="KOVAN metin/md/docx/ofis/genel metin/ikili katalog -> Markdown donusturucu")
     ap.add_argument("space", nargs="?", default="",
                     help="petek kok klasoru (bos: KOVAN_SPACE / kovan_paths.space_root())")
     ap.add_argument("--redo", action="store_true",

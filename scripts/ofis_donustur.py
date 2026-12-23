@@ -64,9 +64,11 @@ except ImportError:  # pragma: no cover
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kovan_paths as kp
 
-DESTEKLENEN = (".xlsx", ".xlsm", ".pptx", ".csv", ".tsv", ".html", ".htm", ".epub", ".ipynb")
+DESTEKLENEN = (".xlsx", ".xlsm", ".xls", ".ods", ".pptx", ".csv", ".tsv", ".html", ".htm",
+               ".epub", ".ipynb")
 METIN_UZANTILARI = (".txt", ".md", ".docx")
-ZIP_TURLERI = (".xlsx", ".xlsm", ".pptx", ".epub")
+ZIP_TURLERI = (".xlsx", ".xlsm", ".pptx", ".epub")  # .ods ayri ele alinir (content.xml + calamine)
+CALAMINE_UZANTILARI = (".xls", ".ods")
 BEKLENEN_IC = {
     ".xlsx": "xl/workbook.xml",
     ".xlsm": "xl/workbook.xml",
@@ -172,9 +174,9 @@ def kind_algila(src) -> str:
     """Uzantiya gore eser turu (meta['kind'] ile ayni adlar)."""
     ext = Path(src).suffix.lower()
     return {
-        ".xlsx": "xlsx", ".xlsm": "xlsx", ".pptx": "pptx", ".csv": "csv", ".tsv": "csv",
-        ".html": "html", ".htm": "html", ".epub": "epub", ".ipynb": "ipynb",
-        ".docx": "docx", ".txt": "book", ".md": "book",
+        ".xlsx": "xlsx", ".xlsm": "xlsx", ".xls": "xlsx", ".ods": "xlsx", ".pptx": "pptx",
+        ".csv": "csv", ".tsv": "csv", ".html": "html", ".htm": "html", ".epub": "epub",
+        ".ipynb": "ipynb", ".docx": "docx", ".txt": "book", ".md": "book",
     }.get(ext, ext.lstrip(".") or "bilinmiyor")
 
 
@@ -500,6 +502,26 @@ def intake_dogrula(path: Path):
             bas = f.read(8)
     except OSError as e:
         return False, f"okunamadi: {e}"
+    if ext == ".xls":
+        # eski OLE .xls: D0 CF 11 E0 basligi bu bicim icin GECERLI (reddedilmez);
+        # belirleyici olan python-calamine ile acilabilmesidir. gizlilik_tara.dosya_denetle
+        # OLE'yi reddettigi icin .xls'te bu kaplama UYGULANMAZ.
+        kabul, neden = _calamine_ac_denetle(path, ".xls")
+        if not kabul:
+            return False, neden
+        return True, "ok"
+    if ext == ".ods":
+        # ODS = zip: PK + content.xml + zip-bomb denetimi; ardindan calamine ile acilis
+        kabul, neden = zip_denetle(path, "content.xml")
+        if not kabul:
+            return False, neden
+        kabul, neden = _calamine_ac_denetle(path, ".ods")
+        if not kabul:
+            return False, neden
+        g = _gizlilik_denetle(path)  # zip-bomb vb. (OLE .ods'te zaten reddedildi)
+        if g:
+            return False, g
+        return True, "ok"
     if ext in ZIP_TURLERI:
         kabul, neden = zip_denetle(path, BEKLENEN_IC[ext])
         if not kabul:
@@ -1100,6 +1122,140 @@ def _xlsx_donustur(src: Path, slug: str) -> dict:
         sayfalar = _xlsx_a(src, yapi)
         motor = "stdlib"
     return _xlsx_render(slug, yapi, sayfalar, motor)
+
+
+# --------------------------------------------------------------------------- #
+# XLS / ODS: python-calamine (B yolu; 0 bagimlilikli Rust calamine cekirdegi)
+# --------------------------------------------------------------------------- #
+def _calamine_deger(v) -> str:
+    """calamine hucre degerini xlsx ile ayni gorunume cevir (tam sayi float -> int)."""
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return "TRUE" if v else "FALSE"
+    if isinstance(v, datetime.datetime):
+        return _tarih_metin(v)
+    if isinstance(v, datetime.date):
+        return v.strftime("%Y-%m-%d")
+    if isinstance(v, datetime.time):
+        return v.strftime("%H:%M:%S") if v.second else v.strftime("%H:%M")
+    if isinstance(v, float):
+        if v != v:
+            return "NaN"
+        if v.is_integer() and abs(v) < 1e15:
+            return str(int(v))
+        return str(v)
+    if isinstance(v, int):
+        return str(v)
+    return str(v)
+
+
+def _calamine_ac_denetle(path: Path, ext: str):
+    """Dosyayi python-calamine ile acmayi dener -> (kabul, neden).
+
+    PasswordError -> 'sifreli xls/ods'; diger hatalar -> 'bozuk xls/ods: ...'.
+    python-calamine yoksa -> 'python-calamine yok (.xls/.ods okunamaz)'.
+    """
+    ad = "xls" if ext == ".xls" else "ods"
+    try:
+        import python_calamine
+    except ImportError:
+        return False, "python-calamine yok (.xls/.ods okunamaz)"
+    try:
+        wb = python_calamine.load_workbook(str(path))
+    except Exception as e:
+        pw = getattr(python_calamine, "PasswordError", None)
+        if type(e).__name__ == "PasswordError" or (isinstance(pw, type) and isinstance(e, pw)):
+            return False, f"sifreli {ad}"
+        return False, f"bozuk {ad}: {type(e).__name__}: {e}"
+    try:
+        _ = wb.sheet_names
+    except Exception as e:
+        return False, f"bozuk {ad}: {type(e).__name__}: {e}"
+    finally:
+        try:
+            wb.close()
+        except Exception:
+            pass
+    return True, "ok"
+
+
+def calamine_donustur(src: Path, slug: str, ext: str = None) -> dict:
+    """xls/ods -> xlsx ile ayni bicimde md + meta + tables (motor: calamine).
+
+    Formul/onbellek yoktur (calamine onbellek degerini verir); stil/bicim uygulanmaz.
+    Doner: {"md","meta","tables","slides":[]}. python-calamine yoksa ValueError.
+    """
+    src = Path(src)
+    ext = (ext or src.suffix or "").lower()
+    try:
+        import python_calamine
+    except ImportError as e:
+        raise ValueError("python-calamine yok (.xls/.ods okunamaz)") from e
+    try:
+        wb = python_calamine.load_workbook(str(src))
+    except Exception as e:
+        if type(e).__name__ == "PasswordError":
+            raise ValueError(f"sifreli {ext.lstrip('.')}") from e
+        raise ValueError(f"bozuk {ext.lstrip('.')}: {type(e).__name__}: {e}") from e
+    sonuc_sayfalar, yapi_sayfalar = [], []
+    try:
+        adlar = list(wb.sheet_names or [])
+        gizli_map = {}
+        try:
+            for m in (wb.sheets_metadata or []):
+                ad = getattr(m, "name", None)
+                vis = str(getattr(m, "visible", "") or "").lower()
+                gizli_map[ad] = vis.endswith("hidden")  # Hidden + VeryHidden
+        except Exception:
+            gizli_map = {}
+        for ad in adlar:
+            grid = {}
+            merges = []
+            try:
+                sh = wb.get_sheet_by_name(ad)
+                ham = sh.to_python() or []
+                bas = getattr(sh, "start", None)
+                r0, c0 = (int(bas[0]), int(bas[1])) if (isinstance(bas, (tuple, list)) and len(bas) >= 2) else (0, 0)
+                try:
+                    mh = sh.merged_cell_ranges
+                    if mh:
+                        merges = [m for m in mh if isinstance(m, str)]
+                except Exception:
+                    merges = []
+            except Exception:
+                ham, r0, c0 = [], 0, 0
+            for i, satir in enumerate(ham if isinstance(ham, list) else []):
+                hucreler = satir if isinstance(satir, (list, tuple)) else [satir]
+                for j, deger in enumerate(hucreler):
+                    metin = _calamine_deger(deger)
+                    if metin != "":
+                        grid[(r0 + i + 1, c0 + j + 1)] = metin
+            gizli = bool(gizli_map.get(ad, False))
+            yapi_sayfalar.append({"name": str(ad), "state": "hidden" if gizli else "visible",
+                                  "hidden": gizli, "target": "", "merges": merges,
+                                  "comments": {}, "tables": []})
+            sonuc_sayfalar.append({"grid": grid, "formulas": 0})
+    finally:
+        try:
+            wb.close()
+        except Exception:
+            pass
+    yapi = {"sheets": yapi_sayfalar, "defined_names": [], "date1904": False, "stiller": Stiller()}
+    sonuc = _xlsx_render(slug, yapi, sonuc_sayfalar, "calamine")
+    sonuc["meta"]["ext"] = ext
+    _anchor_coz(sonuc.get("tables") or [], sonuc["md"])
+    return sonuc
+
+
+def xls_donustur(src: Path, slug: str) -> dict:
+    """Eski Excel .xls (OLE/BIFF) -> calamine_donustur."""
+    return calamine_donustur(src, slug, ".xls")
+
+
+def ods_donustur(src: Path, slug: str) -> dict:
+    """OpenDocument Spreadsheet .ods -> calamine_donustur."""
+    return calamine_donustur(src, slug, ".ods")
 
 
 # --------------------------------------------------------------------------- #
@@ -2113,6 +2269,8 @@ def donustur_eser(src: Path, slug: str) -> dict:
     ext = src.suffix.lower()
     if ext in (".xlsx", ".xlsm"):
         sonuc = _xlsx_donustur(src, slug)
+    elif ext in CALAMINE_UZANTILARI:
+        return calamine_donustur(src, slug, ext)
     elif ext == ".pptx":
         sonuc = _pptx_donustur(src, slug)
     elif ext in (".csv", ".tsv"):

@@ -420,14 +420,14 @@ class GrinderTestBase(unittest.TestCase):
 # --------------------------------------------------------------------------- #
 class IntakeTests(GrinderTestBase):
     def test_intake_once_all_buckets_cli(self):
-        """Gercek CLI (alt surec): saglam PDF + .txt, bozuk PDF, desteklenmeyen (.png) ve durum dosyasi."""
+        """Gercek CLI (alt surec): saglam PDF + .txt + gorsel (.png), bozuk PDF ve durum dosyasi (7. tur)."""
         space = self.new_space()
         inbox = space / "inbox"
         good = "Uçuş Notları ışık.pdf"  # bosluk + Turkce karakter
         make_good_pdf(inbox / good, variant=1)
         (inbox / "bozuk.pdf").write_bytes(b"not a pdf")
         (inbox / "notlar.txt").write_text("merhaba", encoding="utf-8")
-        (inbox / "resim.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        (inbox / "resim.png").write_bytes(b"\x89PNG\r\n\x1a\n")  # gorsel uzantisi: desteklenen (kabul)
 
         env = os.environ.copy()
         env["PYTHONIOENCODING"] = "utf-8"
@@ -441,14 +441,15 @@ class IntakeTests(GrinderTestBase):
         # saglam PDF -> sources/raw
         self.assertTrue((space / "sources" / "raw" / good).is_file())
         self.assertFalse((inbox / good).exists())
-        # .txt artik desteklenen format -> sources/raw
+        # .txt desteklenen format -> sources/raw
         self.assertTrue((space / "sources" / "raw" / "notlar.txt").is_file())
         self.assertEqual((space / "sources" / "raw" / "notlar.txt").read_text(encoding="utf-8"), "merhaba")
+        # .png artik gorsel olarak desteklenir (intake kabul -> sources/raw; donusumu metin_donustur yapar)
+        self.assertTrue((space / "sources" / "raw" / "resim.png").is_file())
+        self.assertFalse((inbox / "_desteklenmeyen").exists())
         # bozuk PDF -> rejected/on_kontrol
         self.assertTrue((space / "sources" / "raw" / "rejected" / "on_kontrol" / "bozuk.pdf").is_file())
         self.assertFalse((space / "sources" / "raw" / "bozuk.pdf").exists())
-        # .png -> inbox/_desteklenmeyen
-        self.assertTrue((inbox / "_desteklenmeyen" / "resim.png").is_file())
         # inbox bosaldi
         self.assertEqual([p.name for p in inbox.iterdir() if p.is_file()], [])
 
@@ -464,17 +465,18 @@ class IntakeTests(GrinderTestBase):
             self.assertIn(k, entry)
         self.assertTrue(entry["ok"])
         self.assertEqual(entry["rc"], 0)
-        self.assertEqual(entry["note"], "alinan=2 kopya=0 red=1 desteklenmeyen=1")
+        self.assertEqual(entry["note"], "alinan=3 kopya=0 red=1 desteklenmeyen=0")
         self.assertEqual(st["inbox_pending"], 0)
-        self.assertEqual(st["counts"], {"raw_pdf": 1, "raw_docs": 2, "cleaned_md": 0, "chunks": 0,
+        self.assertEqual(st["counts"], {"raw_pdf": 1, "raw_docs": 3, "cleaned_md": 0, "chunks": 0,
                                         "entities": 0, "cards": 0})
         self.assertEqual(st["recent_errors"], [])
 
         log = read_log(space)
         self.assertIn("OGUTUCU BASLADI", log)
         self.assertIn("intake: alindi", log)
+        self.assertIn("intake: alindi: resim.png", log)
         self.assertIn("PDF imzasi yok", log)
-        self.assertIn("desteklenmeyen format", log)
+        self.assertNotIn("desteklenmeyen format", log)
         self.assertFalse((space / "outputs" / "logs" / "grind.lock").exists())
 
     def test_txt_md_docx_accepted_and_txt_dedupe(self):

@@ -38,11 +38,16 @@ Yenileme: tarayıcı 2,5 sn'de bir `GET /api/durum` çeker (tek JSON). Kuyruk y�
 
 - **Dosya seç / sürükle-bırak:** çoklu dosya; **her uzantı ve içerik kabul edilir** (PDF, Office, kod, metin, resim, arşiv, bilinmeyen…).
   Tarayıcı dosyayı `POST /api/yukle?ad=<ad>` ham gövdeyle gönderir; panel `inbox/<ad>`'a yazar.
-  Aynı ad varsa `ad-2.ext`, `ad-3.ext`… olur. Uzantı/içerik reddi **yoktur**; öğütücü intake'i desteklenenleri işler,
-  desteklenmeyenleri `inbox/_desteklenmeyen/`e, gizli adları (`.env`, `*.pem`…) `sources/raw/rejected/gizli/`ye taşır.
+  Aynı ad varsa `ad-2.ext`, `ad-3.ext`… olur. Uzantı/içerik reddi **yoktur**; öğütücü intake'i (7. tur) desteklenen her şeyi
+  (`pdf`, `py`, ofis `xls/ods` dahil, genel metin, görsel, `.zip`) ve **bilinmeyen uzantıları da** kabul eder
+  (`sources/raw` → `metin_donustur` ikili katalog sayfası, `kind="binary"`); `.zip` güvenli açılıp `sources/repos/<slug>/`e
+  çıkarılır. `inbox/_desteklenmeyen/` artık kullanılmaz; yalnız gizli adlar (`.env`, `*.pem`…) içerik okunmadan
+  `sources/raw/rejected/gizli/`ye, bozuk/makrolu/şifreli dosyalar `sources/raw/rejected/on_kontrol/`e taşınır.
 - **Klasör seç (`webkitdirectory`):** klasör yapısı korunur → `inbox/<klasör>/alt/dosya…`. Öğütücü intake'i üst düzey
   klasörü repo adayı olarak `sources/repos/<slug>/`'e taşır (yalnız `kind=="book"` dışındaki repo/kod chunk'ları graf dışıdır).
   Sürükle-bırak klasörü tarayıcıya göre düz dosya listesi gelebilir; klasör için **"Klasör seç"** kullanın.
+- **Tür dağılımı (`kinds`):** manifest v2 `kinds` artık `book` yanında `text`, `image`, `binary`, `docx`, `xlsx`, `pptx`,
+  `csv`, `html`, `epub`, `ipynb`, `py`, `repo` değerlerini de içerebilir (görsel = model API açıklaması, binary = ikili katalog).
 - **Metin yapıştır:** `inbox/yapistir-<zaman>.txt` olarak yazılır.
 - **Güvenlik:** hedef her zaman `inbox/` altındadır — `..` bileşenleri atılır, `<>:"|?*` ve kontrol karakterleri `_` yapılır,
   mutlak yol/kök kabul edilmez, yazım `.panel_<uuid>.tmp` + `os.replace` ile atomiktir. Boyut sınırı yoktur (disk sınırı).

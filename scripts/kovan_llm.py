@@ -164,11 +164,19 @@ class KovanLLM:
         d = st_data.get("data", st_data)
         return d["id"]
 
-    def ask(self, text, session_id=None, directory=None):
-        """Tek tur: prompt -> bekleyen yanit -> assistant metni."""
+    def ask(self, text, session_id=None, directory=None, files=None):
+        """Tek tur: prompt -> bekleyen yanit -> assistant metni.
+
+        files: istege bagli ek listesi (orn. gorsel: [{"uri": "data:image/png;base64,..."}]).
+        Harness API'si `POST /api/session/:id/prompt` govdesinde `files` alanini kabul eder
+        (dogrulama: PromptInput.FileAttachment -> "uri" zorunlu; data: URL calisir).
+        """
         sid = session_id or self.new_session(directory)
         t0 = time.time()
-        self._req(f"/api/session/{sid}/prompt", {"text": text, "delivery": "queue"})
+        govde = {"text": text, "delivery": "queue"}
+        if files:
+            govde["files"] = files
+        self._req(f"/api/session/{sid}/prompt", govde)
         deadline = time.time() + self.poll_timeout
         while time.time() < deadline:
             time.sleep(self.poll_interval)

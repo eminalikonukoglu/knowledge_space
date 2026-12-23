@@ -25,6 +25,7 @@ import unittest
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 from xml.sax.saxutils import escape, quoteattr
 
 RUNTIME = Path(__file__).resolve().parent.parent
@@ -521,26 +522,27 @@ class IntakeGrinderTests(unittest.TestCase):
         write(inbox / "boş.py", "   \n\t\n")
         xlsx_bytes = (inbox / "tablo.xlsx").read_bytes()
         (inbox / "makrolu.xlsx").write_bytes(add_zip_member(xlsx_bytes, "xl/vbaProject.bin", b"sahte makro"))
-        write(inbox / "resim.png", "png")
+        # 7. tur: görsel uzantısı desteklenir (kabul) + bilinmeyen uzantı da raw'a kabul (ikili katalog)
+        (inbox / "resim.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 16)
+        (inbox / "veri.bin").write_bytes(b"\x00\x01\x02bilinmeyen")
         # repo klasörü ("Benim Repom" → slug benim-repom; mevcut sources/repos/benim-repom ile çakışma → -2)
         write(sp / "sources" / "repos" / "benim-repom" / "eski.txt", "eski")
         write(inbox / "Benim Repom" / "app.py", "def selam():\n    return 'merhaba'\n")
         write(inbox / "Benim Repom" / "README.md", "# Repo\n")
         write(inbox / "_gizli_klasor" / "x.txt", "x")  # '_' ile başlayan klasör repo adayı değil
         self.assertEqual(len(KG.inbox_repo_dirs(inbox)), 1)
-        self.assertEqual(len(KG.inbox_files(inbox)), 8)
+        self.assertEqual(len(KG.inbox_files(inbox)), 9)
 
         res = KG.stage_intake(self.ctx, {}, {}, 1)
         self.assertTrue(res["ok"], res)
         note = res["note"]
-        self.assertIn("alinan=3", note)
+        self.assertIn("alinan=5", note)
         self.assertIn("red=4", note)
-        self.assertIn("desteklenmeyen=1", note)
+        self.assertIn("desteklenmeyen=0", note)
         self.assertIn("repo=1", note)
         # alınanlar
-        self.assertTrue((sp / "sources" / "raw" / "gecerli.txt").is_file())
-        self.assertTrue((sp / "sources" / "raw" / "iyi_kod.py").is_file())
-        self.assertTrue((sp / "sources" / "raw" / "tablo.xlsx").is_file())
+        for ad in ("gecerli.txt", "iyi_kod.py", "tablo.xlsx", "resim.png", "veri.bin"):
+            self.assertTrue((sp / "sources" / "raw" / ad).is_file(), ad)
         # gizli
         self.assertTrue((sp / "sources" / "raw" / "rejected" / "gizli" / ".env").is_file())
         self.assertFalse((sp / "sources" / "raw" / ".env").exists())
@@ -550,8 +552,8 @@ class IntakeGrinderTests(unittest.TestCase):
         self.assertTrue((onk / "boş.py").is_file())
         self.assertTrue((onk / "makrolu.xlsx").is_file())
         self.assertFalse((sp / "sources" / "raw" / "makrolu.xlsx").exists())
-        # desteklenmeyen
-        self.assertTrue((inbox / "_desteklenmeyen" / "resim.png").is_file())
+        # _desteklenmeyen klasörü artık kullanılmaz
+        self.assertFalse((inbox / "_desteklenmeyen").exists())
         # repo klasörü taşındı (çakışma -2), underscore klasör duruyor
         self.assertTrue((sp / "sources" / "repos" / "benim-repom-2" / "app.py").is_file())
         self.assertFalse((inbox / "Benim Repom").exists())
@@ -562,6 +564,7 @@ class IntakeGrinderTests(unittest.TestCase):
         self.assertIn("gecersiz Python", log)
         self.assertIn("makro", log)
         self.assertIn("repo alindi: Benim Repom -> sources/repos/benim-repom-2/", log)
+        self.assertIn("intake: alindi (bilinmeyen uzanti, ikili katalog adayi): veri.bin", log)
         # ikinci tur: inbox boş (underscore klasör repo sayılmaz) → "bos"; bekleyen 0
         res2 = KG.stage_intake(self.ctx, {}, {}, 2)
         self.assertEqual(res2["note"], "bos")
@@ -578,6 +581,165 @@ class IntakeGrinderTests(unittest.TestCase):
         res = KG.stage_intake(self.ctx, {}, {}, 1)
         self.assertEqual(res["note"], "alinan=1 kopya=1 red=0 desteklenmeyen=0")
         self.assertTrue((inbox / "_kopyalar" / "b.txt").is_file())
+
+    def _zip_yaz(self, path: Path, uyeler: dict):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+            for ad, veri in uyeler.items():
+                z.writestr(ad, veri)
+
+    def test_zip_intake_guvenli_cozum_ve_bozuk_zip_red(self):
+        inbox, sp = self.inbox, self.space
+        # tek kök klasör (proje/) → kok_kirpildi=True; içinde .env ve ikili de var
+        self._zip_yaz(inbox / "arsiv-repo.zip", {
+            "proje/src/app.py": "def zip_foo(x):\n    \"\"\"zip sembolü.\"\"\"\n    return x * 2\n",
+            "proje/README.md": "# Zip Repo\n\nzip içeriği.\n",
+            "proje/.env": "ZIP_GIZLI_DEGER=cok-gizli-zip\n",
+            "proje/resim.bin": b"\x00\x01\x02ZIP_BIN",
+        })
+        res = KG.stage_intake(self.ctx, {}, {}, 1)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["note"], "alinan=0 kopya=0 red=0 desteklenmeyen=0 repo=1")
+        repo_dst = sp / "sources" / "repos" / "arsiv-repo"
+        self.assertTrue((repo_dst / "src" / "app.py").is_file())
+        self.assertTrue((repo_dst / "README.md").is_file())
+        # zip sources/raw'a düşmez; arşiv repo klasörünün yanında <slug>.zip olarak durur
+        self.assertFalse((sp / "sources" / "raw" / "arsiv-repo.zip").exists())
+        self.assertTrue((sp / "sources" / "repos" / "arsiv-repo.zip").is_file())
+        self.assertFalse((inbox / "arsiv-repo.zip").exists())
+        log = (sp / "outputs" / "logs" / "grind.log").read_text(encoding="utf-8")
+        self.assertIn("intake: zip alindi: arsiv-repo.zip -> sources/repos/arsiv-repo/", log)
+        self.assertIn("4 dosya,", log)
+        self.assertIn("kok_kirpildi=True", log)
+        self.assertIn("arsiv: sources/repos/arsiv-repo.zip", log)
+
+        # repo_donustur.isle (convert aşaması) zip'ten çıkan klasörü normal işler
+        r = RD.isle(sp, sessiz=True)
+        self.assertEqual(r.get("durum"), "ok", r)
+        self.assertTrue((sp / "cleaned" / "arsiv-repo" / "arsiv-repo.md").is_file())
+        self.assertEqual(json.loads((sp / "cleaned" / "arsiv-repo" / "_meta.json").read_text(encoding="utf-8"))["kind"], "repo")
+        sym = (sp / "index" / "symbols.tsv").read_text(encoding="utf-8")
+        self.assertTrue(any(ln.startswith("arsiv-repo\t") and "zip_foo" in ln for ln in sym.splitlines()))
+        self.assertIn("Zip Repo", (sp / "cleaned" / "arsiv-repo" / "arsiv-repo.md").read_text(encoding="utf-8"))
+        # .env içeriği cleaned/ ve indekse girmez
+        for f in [sp / "cleaned" / "arsiv-repo" / "arsiv-repo.md", sp / "index" / "symbols.tsv",
+                  sp / "index" / "repo_map.md"]:
+            if f.is_file():
+                self.assertNotIn("ZIP_GIZLI_DEGER", f.read_text(encoding="utf-8"), f.name)
+
+        # aynı adlı ikinci zip → slug çakışması -2 (tek kök olmadığından kök kırpılmaz)
+        self._zip_yaz(inbox / "arsiv-repo.zip", {"src/b.py": "def ikinci():\n    return 1\n",
+                                                  "README.md": "# İkinci\n"})
+        res2 = KG.stage_intake(self.ctx, {}, {}, 2)
+        self.assertIn("repo=1", res2["note"])
+        self.assertTrue((sp / "sources" / "repos" / "arsiv-repo-2" / "src" / "b.py").is_file())
+        self.assertTrue((sp / "sources" / "repos" / "arsiv-repo-2.zip").is_file())
+
+        # bozuk zip → rejected/on_kontrol + yarım klasör temizlenir
+        write(inbox / "bozuk.zip", "bu bir zip değil")
+        res3 = KG.stage_intake(self.ctx, {}, {}, 3)
+        self.assertIn("red=1", res3["note"])
+        self.assertIn("desteklenmeyen=0", res3["note"])
+        self.assertTrue((sp / "sources" / "raw" / "rejected" / "on_kontrol" / "bozuk.zip").is_file())
+        self.assertFalse((sp / "sources" / "repos" / "bozuk").exists())
+        self.assertFalse((sp / "sources" / "raw" / "bozuk.zip").exists())
+        self.assertIn("RED gecersiz zip", (sp / "outputs" / "logs" / "grind.log").read_text(encoding="utf-8"))
+
+    def test_bilinmeyen_uzanti_raw_ve_ikili_katalog(self):
+        inbox, sp = self.inbox, self.space
+        write(inbox / "tuhaf.xyz", "tanınmayan uzantı metni")
+        (inbox / "veri.bin").write_bytes(b"\x01\x02\x00\xff" * 8)
+        res = KG.stage_intake(self.ctx, {}, {}, 1)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["note"], "alinan=2 kopya=0 red=0 desteklenmeyen=0")
+        self.assertTrue((sp / "sources" / "raw" / "tuhaf.xyz").is_file())
+        self.assertTrue((sp / "sources" / "raw" / "veri.bin").is_file())
+        self.assertFalse((inbox / "_desteklenmeyen").exists())
+        log = (sp / "outputs" / "logs" / "grind.log").read_text(encoding="utf-8")
+        self.assertIn("intake: alindi (bilinmeyen uzanti, ikili katalog adayi): tuhaf.xyz", log)
+        self.assertIn("intake: alindi (bilinmeyen uzanti, ikili katalog adayi): veri.bin", log)
+        # metin_donustur.isle bilinmeyen uzantılar için ikili katalog sayfası yazar (kind "binary")
+        r = MD.isle(sp, sessiz=True)
+        self.assertEqual(r["hatali"], 0, r)
+        for slug, ad in (("tuhaf", "tuhaf.xyz"), ("veri", "veri.bin")):
+            md = sp / "cleaned" / slug / f"{slug}.md"
+            self.assertTrue(md.is_file(), slug)
+            meta = json.loads((sp / "cleaned" / slug / "_meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["kind"], "binary", slug)
+            self.assertIn(f"# {ad}", md.read_text(encoding="utf-8"))
+
+    def test_karmasik_inbox_hepsi_islenir(self):
+        import gorsel_donustur as GD
+        inbox, sp = self.inbox, self.space
+        write(inbox / "ayar.json", '{"ad": "deneme", "surum": 1}\n')           # genel metin
+        (inbox / "resim.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 24)     # görsel (mock açıklama)
+        write(inbox / "kod.py", "def karmasik(a):\n    return a + 1\n")
+        write(inbox / "notlar.txt", "merhaba dünya\n")
+        self._zip_yaz(inbox / "paket.zip", {
+            "paket/src/lib.py": "def zip_func():\n    return 7\n",
+            "paket/README.md": "# Paket\n",
+            "paket/.env": "COK_GIZLI_MIXED=zip-ici\n",
+        })
+        (inbox / "veri.bin").write_bytes(b"\x00\x01bilinmeyen-ikili")
+        write(inbox / ".env", "COK_GIZLI_MIXED=kok-dizin\n")                    # gizli → red
+        (inbox / "bos.txt").write_bytes(b"")                                    # boş → red
+
+        res = KG.stage_intake(self.ctx, {}, {}, 1)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["note"], "alinan=5 kopya=0 red=2 desteklenmeyen=0 repo=1")
+        self.assertEqual(KG.inbox_pending_items(inbox), [])
+        for ad in ("ayar.json", "resim.png", "kod.py", "notlar.txt", "veri.bin"):
+            self.assertTrue((sp / "sources" / "raw" / ad).is_file(), ad)
+        self.assertFalse((sp / "sources" / "raw" / "paket.zip").exists())
+        self.assertTrue((sp / "sources" / "repos" / "paket" / "src" / "lib.py").is_file())
+        self.assertTrue((sp / "sources" / "repos" / "paket.zip").is_file())
+        self.assertTrue((sp / "sources" / "raw" / "rejected" / "gizli" / ".env").is_file())
+        self.assertTrue((sp / "sources" / "raw" / "rejected" / "on_kontrol" / "bos.txt").is_file())
+        self.assertFalse((inbox / "_desteklenmeyen").exists())
+
+        tanim = {"metin": "Görselde mavi bir daire ve \"DENEME\" yazısı var.", "hata": None,
+                 "meta": {"format": "PNG", "width": 1, "height": 1, "ext": ".png", "bytes": 32}}
+        with mock.patch.object(GD, "aciklama_uret", return_value=tanim) as m_gorsel:
+            r_m = MD.isle(sp, sessiz=True)
+            r_k = KD.isle(sp, sessiz=True)
+            r_r = RD.isle(sp, sessiz=True)
+        self.assertTrue(m_gorsel.called)
+        self.assertEqual(r_m["hatali"], 0, r_m)
+        self.assertEqual(r_k.get("hatali", 0), 0, r_k)
+        self.assertEqual(r_r.get("durum"), "ok", r_r)
+
+        def meta(slug):
+            return json.loads((sp / "cleaned" / slug / "_meta.json").read_text(encoding="utf-8"))
+
+        self.assertEqual(meta("ayar")["kind"], "text")
+        self.assertIn("deneme", (sp / "cleaned" / "ayar" / "ayar.md").read_text(encoding="utf-8"))
+        self.assertEqual(meta("resim")["kind"], "image")
+        self.assertIn("Görselde mavi bir daire", (sp / "cleaned" / "resim" / "resim.md").read_text(encoding="utf-8"))
+        self.assertEqual(meta("kod")["kind"], "py")
+        self.assertEqual(meta("notlar")["kind"], "book")
+        self.assertEqual(meta("veri")["kind"], "binary")
+        self.assertEqual(meta("paket")["kind"], "repo")
+        sym = (sp / "index" / "symbols.tsv").read_text(encoding="utf-8")
+        self.assertTrue(any(ln.startswith("paket\t") and "zip_func" in ln for ln in sym.splitlines()))
+        self.assertTrue(any(ln.startswith("kod\t") and "karmasik" in ln for ln in sym.splitlines()))
+        # .env içerikleri (kök + zip içi) hiçbir cleaned dosyasına girmez
+        for md in (sp / "cleaned").glob("*/*.md"):
+            icerik = md.read_text(encoding="utf-8")
+            self.assertNotIn("COK_GIZLI_MIXED", icerik, md.name)
+
+    def test_xls_ole_denetleme_haric_kabul(self):
+        """`.xls` eski OLE başlığı taşır: gizlilik_tara.dosya_denetle ÇAĞRILMAMALI (denetim intake_dogrula'da)."""
+        sp, inbox = self.space, self.inbox
+        (inbox / "eski.xls").write_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 32)
+        import gizlilik_tara
+        import ofis_donustur
+        with mock.patch.object(ofis_donustur, "intake_dogrula", return_value=(True, "ok")) as m_of, \
+                mock.patch.object(gizlilik_tara, "dosya_denetle", side_effect=AssertionError("xls icin cagrilmamali")):
+            res = KG.stage_intake(self.ctx, {}, {}, 1)
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["note"], "alinan=1 kopya=0 red=0 desteklenmeyen=0")
+        self.assertTrue(m_of.called)
+        self.assertTrue((sp / "sources" / "raw" / "eski.xls").is_file())
 
 
 # --------------------------------------------------------------------------- #
