@@ -978,8 +978,8 @@ class TestChunkBook(unittest.TestCase):
         # 23 Aralik 2026: 90 eser -> 56.286 chunk (eski 24.216). Sabit sayi degil, makul aralik:
         if len(md_dirs) >= 50:
             self.assertGreater(toplam, 30000)
-            # 8. tur: 5 bozuk kitabin yeniden OCR'i buyuk md uretiyor (~57-59k beklenir); ust sinir rahat.
-            self.assertLessEqual(toplam, 65000)
+            # 8. tur: 5 OCR kitabi (~57k). 5 ajanli plan Dalga 2: 139 eser (84 + 55 yeni) -> 86.894 chunk.
+            self.assertLessEqual(toplam, 120000)
 
 
 class TestAskKovanPromptButcesi(unittest.TestCase):
@@ -1106,8 +1106,12 @@ class TestAskKovanPromptButcesi(unittest.TestCase):
         modul.KovanLLM = FakeLLM
         hits = [self._hit("kitap-a", 10, 12, "parca", 0.9)]
         cards = [self._kart("Phugoid", "mod", 0.7)]
+        # Gerçek peteğe sızmamak için ROOT geçici dizin: config.yaml yok (önbellek varsayılan kapalı),
+        # kimlikler.json yok; aksi halde answer() cevap önbelleğine yazıp sonraki koşuda FakeLLM'i atlar.
+        izole_kok = Path(tempfile.mkdtemp(prefix="kovan_ak_root_"))
         with mock.patch.dict(sys.modules, {"kovan_llm": modul}), \
-                mock.patch.object(AK, "_persona", return_value="PERSONA"):
+                mock.patch.object(AK, "_persona", return_value="PERSONA"), \
+                mock.patch.object(AK, "ROOT", izole_kok):
             txt, secs = AK.answer("soru?", hits, cards)
         self.assertEqual((txt, secs), ("Cevap [K1] [G1]", 1.25))
         self.assertEqual(yakalanan["prompt"], AK._prompt_kur("soru?", hits, cards, "PERSONA"))
@@ -1117,7 +1121,8 @@ class TestAskKovanPromptButcesi(unittest.TestCase):
         # cards=None -> retrieve_cards cagrilir; hata olursa bos kart listesi
         with mock.patch.dict(sys.modules, {"kovan_llm": modul}), \
                 mock.patch.object(AK, "_persona", return_value=""), \
-                mock.patch.object(AK, "retrieve_cards", side_effect=RuntimeError("yok")):
+                mock.patch.object(AK, "retrieve_cards", side_effect=RuntimeError("yok")), \
+                mock.patch.object(AK, "ROOT", Path(tempfile.mkdtemp(prefix="kovan_ak_root_"))):
             txt2, _ = AK.answer("soru2", hits)
         self.assertEqual(txt2, "Cevap [K1] [G1]")
         self.assertNotIn("GRAF BILGI KARTLARI", yakalanan["prompt"])
