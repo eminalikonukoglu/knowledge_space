@@ -1,13 +1,31 @@
-"""KOVAN — uçtan uca cevap hattı (Faz 1 demo).
+"""KOVAN — uçtan uca cevap hattı (KOVAN-native).
 
-soru -> bge-m3 vektor arama (top 24) -> bge-reranker (500/250 kar pencere max, top 5)
-     -> LLM'e alintili pasajlar (baglam butcesi ~4000/8000 token) -> cevap + kaynak listesi
+soru -> bge-m3 vektor arama (top 24) -> bge-reranker (700/350 kar pencere, top_k config'ten)
+     -> LLM'e alintili pasajlar (baglam butcesi config'ten; varsayilan ~4000/8000 token)
+     -> cevap + kaynak listesi
+
+Ayarlar (<petek>/config.yaml; dosya yoksa/gecersizse varsayilan + uyari — ayarlar()):
+  engine                     : graphrag (varsayilan; KOVAN ikinci arama turu) | lightrag
+  reranker.top_k_after       : cevaba girecek en iyi chunk sayisi (varsayilan 5)
+  query.context_budget_tokens: hedef baglam butcesi (varsayilan 4000)
+  query.hard_cap_tokens      : sert tavan (varsayilan 8000; hedef >= olmali)
+  query.cache                : cevap onbellegi (varsayilan kapali; acikken
+                               outputs/cache/cevap_onbellek.json)
+
+kimlikler.json (<petek>/kimlikler.json; yoksa filtre yok):
+  {"eserler": {"<slug>": {..., "kullanim": "mevcut"|"acik"|"kisisel"|"belirsiz"}}}
+  "kisisel" ve "belirsiz" kosullu eserler cevap uretiminde KULLANILMAZ
+  (adaylardan, prompt'tan ve kaynak listesinden cikarilir).
+
+Hatalar: KovanLLM error alani dondururse veya bos/yalniz bosluk metin verirse
+LLMHatasi firlatilir (sessiz bos cevap yok).
 
 Kullanim:
-  py ask_kovan.py "soru"            (tek soru)
+  py ask_kovan.py "soru"            (tek soru; tam cevap)
+  py ask_kovan.py --kisa "soru"     (ilk 900 karakter + not)
   py ask_kovan.py --eval            (altin soru setini kos -> cevap_raporu.md)
 """
-import json, re, sys, time
+import argparse, hashlib, json, os, re, sys, time, unicodedata
 from pathlib import Path
 
 import numpy as np
@@ -28,6 +46,7 @@ _CARD_SIM_CHUNK = 8192  # cards.npy (float16 mmap) benzerlik hesabi: blok blok f
 
 # Prompt baglam butcesi (6. tur, P0-1): tam metin meta artik 500 kar degil; LLM'e giden baglam
 # chunk basina ~1800 kar ile sinirlanir ve toplam tahmini token (kar/4) hedef/sert tavanla korunur.
+# Varsayilanlar; config.yaml query.context_budget_tokens / query.hard_cap_tokens ile degisir.
 CHUNK_MAX_KAR = 1800      # chunk basina prompt'a girecek en fazla karakter
 CHUNK_BAS_KAR = 1200      # uzun chunk'ta korunan bas
 CHUNK_SON_KAR = 500       # uzun chunk'ta korunan son
@@ -36,10 +55,284 @@ BAGLAM_SERT_TOKEN = 8000  # sert tavan: asla asilmaz
 KAR_PER_TOKEN = 4
 
 # Reranker pencere duzeltmesi (Dalga C): tam metin meta sonrasi CrossEncoder(max_length=512) uzun
-# chunk'ta skorlari cokertiyordu (xtra17: 0.8461 -> 0.0213). Her aday W=500 kar / adim=250 kar
+# chunk'ta skorlari cokertiyordu (xtra17: 0.8461 -> 0.0213). Her aday W=700 kar / adim=350 kar
 # pencerelere bolunur, tum (soru, pencere) ciftleri tek predict'te skorlanir; aday skoru = max.
 RERANK_PENCERE_KAR = 700
 RERANK_ADIM_KAR = 350
+
+# --- H15: config.yaml ayarlari -------------------------------------------------
+TOP_K_VARSAYILAN = 5
+MOTOR_ALIAS = {
+    "graphrag": "graphrag", "kovan": "graphrag", "native": "graphrag",
+    "ikinci-tur": "graphrag", "ikinci_tur": "graphrag", "lightrag": "lightrag",
+}
+AYAR_VARSAYILAN = {
+    "motor": "graphrag",
+    "top_k": TOP_K_VARSAYILAN,
+    "baglam_hedef_token": BAGLAM_HEDEF_TOKEN,
+    "baglam_sert_token": BAGLAM_SERT_TOKEN,
+    "onbellek": False,
+}
+
+# --- H5: kisa cikti ------------------------------------------------------------
+KISA_KAR = 900
+KISA_NOT = "\n… (kısaltıldı; tam cevap için --kisa kullanmayın)"
+
+# --- kimlikler.json: cevap uretiminde kullanilmayacak eser kosullari ------------
+KULLANIM_DISI = ("kisisel", "belirsiz")
+
+
+class LLMHatasi(Exception):
+    """LLM hata alani dondurdu veya bos/yalniz bosluk metin verdi (H2).
+
+    Sessizce bos cevaba donusmesin diye answer() bunu firlatir; ask_hibrit
+    motor="HATA-LLM" olarak dondurur.
+    """
+
+    def __init__(self, mesaj, seconds=None):
+        super().__init__(str(mesaj))
+        self.error = str(mesaj)
+        self.seconds = seconds
+
+
+def _config_yolu(root=None):
+    return (Path(root) if root is not None else ROOT) / "config.yaml"
+
+
+def _sinirli_tam_sayi(v, alt, ust):
+    if isinstance(v, bool) or not isinstance(v, int):
+        return None
+    if v < alt or v > ust:
+        return None
+    return v
+
+
+def ayarlar(root=None):
+    """Petek config.yaml -> cevap hatti ayarlari (H15).
+
+    Donen dict: {"motor", "top_k", "baglam_hedef_token", "baglam_sert_token",
+                 "onbellek", "uyarilar"}.
+    - Dosya yoksa: varsayilanlar, uyari yok (geriye uyumlu).
+    - Gecersiz deger: ilgili anahtar varsayilana duser, "uyarilar" listesine aciklama eklenir.
+    """
+    a = dict(AYAR_VARSAYILAN)
+    a["uyarilar"] = []
+    p = _config_yolu(root)
+    if not p.is_file():
+        return a
+    try:
+        import yaml
+        veri = yaml.safe_load(p.read_text(encoding="utf-8", errors="replace"))
+    except Exception as e:
+        a["uyarilar"].append(f"config.yaml okunamadi ({type(e).__name__}: {e}); varsayilanlar kullanildi")
+        return a
+    if veri is None:
+        return a
+    if not isinstance(veri, dict):
+        a["uyarilar"].append("config.yaml gecerli bir esleme degil; varsayilanlar kullanildi")
+        return a
+
+    # engine -> motor
+    if "engine" in veri and veri.get("engine") is not None:
+        ham = str(veri.get("engine")).strip().lower()
+        if ham in MOTOR_ALIAS:
+            a["motor"] = MOTOR_ALIAS[ham]
+        else:
+            a["uyarilar"].append(
+                f"config.yaml engine={veri.get('engine')!r} gecersiz (graphrag|lightrag); "
+                "varsayilan 'graphrag' kullanildi")
+
+    # reranker.top_k_after -> top_k
+    rr = veri.get("reranker")
+    if isinstance(rr, dict):
+        if "top_k_after" in rr:
+            x = _sinirli_tam_sayi(rr.get("top_k_after"), 1, 20)
+            if x is None:
+                a["uyarilar"].append(
+                    f"config.yaml reranker.top_k_after={rr.get('top_k_after')!r} gecersiz (1-20 tam sayi); "
+                    f"varsayilan {TOP_K_VARSAYILAN} kullanildi")
+            else:
+                a["top_k"] = x
+    elif rr is not None:
+        a["uyarilar"].append("config.yaml reranker bir esleme degil; varsayilan top_k kullanildi")
+
+    # query.* -> baglam butcesi + onbellek
+    qd = veri.get("query")
+    if isinstance(qd, dict):
+        if "context_budget_tokens" in qd:
+            x = _sinirli_tam_sayi(qd.get("context_budget_tokens"), 100, 200000)
+            if x is None:
+                a["uyarilar"].append(
+                    f"config.yaml query.context_budget_tokens={qd.get('context_budget_tokens')!r} gecersiz "
+                    f"(100-200000 tam sayi); varsayilan {BAGLAM_HEDEF_TOKEN} kullanildi")
+            else:
+                a["baglam_hedef_token"] = x
+        if "hard_cap_tokens" in qd:
+            x = _sinirli_tam_sayi(qd.get("hard_cap_tokens"), 100, 400000)
+            if x is None or x < a["baglam_hedef_token"]:
+                a["uyarilar"].append(
+                    f"config.yaml query.hard_cap_tokens={qd.get('hard_cap_tokens')!r} gecersiz "
+                    f"(hedef >= {a['baglam_hedef_token']} olmali); varsayilan {BAGLAM_SERT_TOKEN} kullanildi")
+            else:
+                a["baglam_sert_token"] = x
+        if "cache" in qd:
+            v = qd.get("cache")
+            if isinstance(v, bool):
+                a["onbellek"] = v
+            elif isinstance(v, str) and v.strip().lower() in ("true", "1", "yes", "on"):
+                a["onbellek"] = True
+            elif isinstance(v, str) and v.strip().lower() in ("false", "0", "no", "off"):
+                a["onbellek"] = False
+            else:
+                a["uyarilar"].append(
+                    f"config.yaml query.cache={v!r} gecersiz (true|false); varsayilan false kullanildi")
+    elif qd is not None:
+        a["uyarilar"].append("config.yaml query bir esleme degil; varsayilanlar kullanildi")
+
+    if a["baglam_sert_token"] < a["baglam_hedef_token"]:
+        a["baglam_sert_token"] = a["baglam_hedef_token"]
+    return a
+
+
+# --- kimlikler.json filtresi ------------------------------------------------------
+def _kullanim_norm(s):
+    s = str(s or "").strip().casefold()
+    s = s.translate(str.maketrans({"ı": "i", "İ": "i", "ş": "s", "ç": "c", "ö": "o", "ü": "u", "ğ": "g"}))
+    s = unicodedata.normalize("NFKD", s)
+    return "".join(c for c in s if not unicodedata.combining(c)).strip()
+
+
+def kimlikler_oku(root=None):
+    """<root>/kimlikler.json -> eserler sozlugu; dosya yok/bozuksa None."""
+    try:
+        p = (Path(root) if root is not None else ROOT) / "kimlikler.json"
+        if not p.is_file():
+            return None
+        veri = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+    except Exception:
+        return None
+    if not isinstance(veri, dict):
+        return None
+    es = veri.get("eserler")
+    return es if isinstance(es, dict) else None
+
+
+def kullanilamaz_eserler(root=None):
+    """Cevap uretiminde kullanilamayacak eser slug'lari (kullanim: kisisel | belirsiz).
+
+    kimlikler.json yoksa bos kume (geriye uyumlu; filtre yok).
+    """
+    es = kimlikler_oku(root)
+    if not es:
+        return set()
+    out = set()
+    for slug, kayit in es.items():
+        if not isinstance(kayit, dict):
+            continue
+        if _kullanim_norm(kayit.get("kullanim")) in KULLANIM_DISI:
+            out.add(str(slug).strip())
+    return out
+
+
+def eser_kullanilabilir(slug, dis=None):
+    if dis is None:
+        dis = kullanilamaz_eserler()
+    return str(slug or "").strip() not in dis
+
+
+def hit_filtrele(hits, dis=None, root=None):
+    """hits: [(meta, skor)] -> kullanilamaz eserlere ait adaylari cikarir."""
+    hits = list(hits or [])
+    if dis is None:
+        dis = kullanilamaz_eserler(root)
+    if not dis:
+        return hits
+    return [(mt, sc) for mt, sc in hits if str((mt or {}).get("book") or "").strip() not in dis]
+
+
+def kart_kullanilabilir(kart, dis):
+    if not dis:
+        return True
+    kitaplar = str((kart or {}).get("books") or "")
+    for b in re.split(r"[,\s]+", kitaplar):
+        if b.strip() in dis:
+            return False
+    return True
+
+
+def kart_filtrele(cards, dis=None, root=None):
+    """cards: [(kart, skor)] -> kitaplarindan biri kullanilamaz ise karti cikarir."""
+    cards = list(cards or [])
+    if dis is None:
+        dis = kullanilamaz_eserler(root)
+    if not dis:
+        return cards
+    return [(cd, sc) for cd, sc in cards if kart_kullanilabilir(cd, dis)]
+
+
+def kart_birlestir(ana, ek):
+    """Iki kart listesini ada gore tekillestirip skora gore (buyuk once) siralar."""
+    out, adlar = [], set()
+    for cd, sc in list(ana or []) + list(ek or []):
+        ad = str((cd or {}).get("name") or "").strip().lower()
+        if ad and ad in adlar:
+            continue
+        if ad:
+            adlar.add(ad)
+        out.append((cd, sc))
+
+    def _sc(x):
+        try:
+            return float(x[1])
+        except Exception:
+            return 0.0
+    out.sort(key=lambda x: -_sc(x))
+    return out
+
+
+# --- atif denetimi (H9) -----------------------------------------------------------
+ATIF_RE = re.compile(r"\[([^\[\]\n]{1,80})\]")
+
+
+def atif_denetle(txt, k_sayi, g_sayi=None):
+    """Metindeki [K#]/[G#] atiflarini verilen kaynak sayilariyla karsilastirir.
+
+    k_sayi: prompt'a giren K blogu sayisi; g_sayi: G blogu sayisi (None -> G denetimi yapilmaz).
+    Donen: gecersiz atif etiketleri, sirayla ve tekrarsiz (orn. ["[K9]"]).
+    """
+    try:
+        k_sinir = max(0, int(k_sayi))
+    except Exception:
+        k_sinir = 0
+    g_sinir = None
+    if g_sayi is not None:
+        try:
+            g_sinir = max(0, int(g_sayi))
+        except Exception:
+            g_sinir = 0
+    gecersiz, seen = [], set()
+    for ic in ATIF_RE.findall(str(txt or "")):
+        for harf, num in re.findall(r"([KG])\s*(\d+)", ic.upper()):
+            n = int(num)
+            if harf == "K":
+                gecerli = 1 <= n <= k_sinir
+            else:
+                gecerli = True if g_sinir is None else (1 <= n <= g_sinir)
+            if not gecerli:
+                et = f"[{harf}{n}]"
+                if et not in seen:
+                    seen.add(et)
+                    gecersiz.append(et)
+    return gecersiz
+
+
+def kisa_metin(txt, sinir=KISA_KAR):
+    """--kisa: ilk `sinir` karakter + kesildigi notu (H5). Kisa metin aynen doner."""
+    txt = txt or ""
+    if len(txt) <= int(sinir):
+        return txt
+    return txt[:int(sinir)] + KISA_NOT
+
 
 def pencere_bol(text, W=RERANK_PENCERE_KAR, stride=RERANK_ADIM_KAR):
     """Metni W karakterlik, stride adimli kayan pencerelere boler (reranker icin).
@@ -70,10 +363,11 @@ def pencere_bol(text, W=RERANK_PENCERE_KAR, stride=RERANK_ADIM_KAR):
             out.append(son)
     return out
 
+
 def rerank_puanla(rr, q, metinler):
     """Reranker'i pencere bazli calistirir (saf yardimci; rr.predict disinda yan etki yok).
 
-    Her metin pencere_bol ile W=500/adim=250 pencerelere bolunur; tum (q, pencere) ciftleri TEK
+    Her metin pencere_bol ile W=700/adim=350 pencerelere bolunur; tum (q, pencere) ciftleri TEK
     rr.predict(pairs, show_progress_bar=False) cagrisinda skorlanir. Donen skor her metin icin
     pencerelerinin MAKSIMUMUDUR (uzun chunk'in kuyrugundaki kanit 512 token sinirina takilmaz).
     Donen: float listesi, uzunluk = len(metinler).
@@ -94,6 +388,7 @@ def rerank_puanla(rr, q, metinler):
         out.append(float(ham[bas:son].max()) if son > bas else 0.0)
     return out
 
+
 def rerank_model():
     global MODEL_RR
     if MODEL_RR is None:
@@ -102,7 +397,9 @@ def rerank_model():
         MODEL_RR = CrossEncoder(rr_dir, device=kp.device(), max_length=512)
     return MODEL_RR
 
+
 _MODEL_EMB_OBJ = None
+
 
 def emb_model():
     global _MODEL_EMB_OBJ
@@ -113,9 +410,13 @@ def emb_model():
         _MODEL_EMB_OBJ.max_seq_length = 512
     return _MODEL_EMB_OBJ
 
-def retrieve(q, top_k=5, cand=24):
+
+def retrieve(q, top_k=None, cand=24):
+    """Vektor arama + reranker; top_k None ise config.yaml reranker.top_k_after (yoksa 5)."""
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    if top_k is None:
+        top_k = ayarlar()["top_k"]
     E = np.load(IDXD / "_all.npy")
     with open(IDXD / "_all.meta.jsonl", encoding="utf-8") as f:
         meta = [json.loads(l) for l in f if l.strip()]
@@ -124,12 +425,18 @@ def retrieve(q, top_k=5, cand=24):
     m = emb_model()
     qv = m.encode([q], normalize_embeddings=True).astype(np.float32)[0]
     sims = E @ qv
-    top = np.argsort(-sims)[:cand]
+    dis = kullanilamaz_eserler()
+    sira = np.argsort(-sims)
+    if dis:
+        top = [int(i) for i in sira if str(meta[int(i)].get("book") or "").strip() not in dis][:cand]
+    else:
+        top = sira[:cand]
     rr = rerank_model()
     texts = [meta[i]["text"] for i in top]
     scores = rerank_puanla(rr, q, texts)
     order = np.argsort(-np.asarray(scores))[:top_k]
     return [(meta[top[i]], float(scores[i])) for i in order]
+
 
 def _cards_data():
     """Kaldıraç 3: fact-card indeksi (cards.npy + cards.jsonl) — yoksa None.
@@ -149,6 +456,7 @@ def _cards_data():
             _CARDS = (E, meta)
     return _CARDS
 
+
 def _card_sims(E, qv, chunk=_CARD_SIM_CHUNK):
     """E (n×d, mmap; float16/float32) @ qv (float32) → float32 benzerlik vektoru.
 
@@ -162,30 +470,42 @@ def _card_sims(E, qv, chunk=_CARD_SIM_CHUNK):
         out[s:s + blk.shape[0]] = blk @ qv
     return out
 
+
 def retrieve_cards(q, top_k=3, cand=12, esik=0.05):
-    """Soruya en yakin graf varlik kartlari: embed -> on-secim -> rerank -> esik."""
+    """Soruya en yakin graf varlik kartlari: embed -> on-secim -> rerank -> esik.
+
+    Kimlikler.json'da kisisel/belirsiz isaretli kitaplara dayanan kartlar elenir.
+    """
     E, meta = _cards_data()
     if E is None:
         return []
     m = emb_model()
     qv = m.encode([q], normalize_embeddings=True).astype(np.float32)[0]
     sims = _card_sims(E, qv)
-    top = np.argsort(-sims)[:cand]
+    dis = kullanilamaz_eserler()
+    sira = np.argsort(-sims)
+    if dis:
+        top = [int(i) for i in sira if kart_kullanilabilir(meta[int(i)], dis)][:cand]
+    else:
+        top = sira[:cand]
     rr = rerank_model()
     texts = [meta[i]["text"] for i in top]
     scores = rerank_puanla(rr, q, texts)
     order = np.argsort(-np.asarray(scores))[:top_k]
     return [(meta[top[i]], float(scores[i])) for i in order if float(scores[i]) >= esik]
 
+
 def _persona():
     p = ROOT / "persona.md"
     return p.read_text(encoding="utf-8").strip() if p.exists() else ""
+
 
 GOREV_METNI = ("GOREV: Asagidaki kaynak parcalarina DAYANARAK soruyu cevapla. "
                "Cevabinda kullandigin parcalari [K1], [K2] gibi isaret et. "
                "Graf bilgi kartlari ([G1], [G2]...) yapisal ozet sunar; onlardan yararlanirsan [G#] ile isaret et. "
                "Kaynaklarda olmayan bilgiyi uydurma; yoksa 'kaynaklarda yok' de. "
                "Kaynak gostergesi olarak daima [K1]/[K2]... (ve gerekirse [G1]...) bicimini kullan.")
+
 
 def _chunk_kirp(metin, max_kar=CHUNK_MAX_KAR, bas=CHUNK_BAS_KAR, son=CHUNK_SON_KAR):
     """Chunk metnini prompt icin kirpar: kisa chunk TAM; uzun chunk bas 1200 + "\\n…\\n" + son 500."""
@@ -194,21 +514,30 @@ def _chunk_kirp(metin, max_kar=CHUNK_MAX_KAR, bas=CHUNK_BAS_KAR, son=CHUNK_SON_K
         return metin
     return metin[:bas] + "\n…\n" + metin[-son:]
 
+
 def _tahmini_token(kar):
     """Kaba token tahmini: karakter / 4 (yukari yuvarlanir)."""
     return (int(kar) + KAR_PER_TOKEN - 1) // KAR_PER_TOKEN
 
-def _baglam_kur(hits, cards=None, hedef_token=BAGLAM_HEDEF_TOKEN, sert_token=BAGLAM_SERT_TOKEN):
+
+def _baglam_kur(hits, cards=None, hedef_token=None, sert_token=None):
     """LLM prompt baglamini (K ve G bloklarini) butceye gore kurar (saf; model/LLM cagirmaz).
 
     - Chunk basina en cok ~1800 kar: kisa chunk tam, uzun chunk bas 1200 + "\\n…\\n" + son 500.
     - Tahmini token = toplam baglam karakteri / 4 (blok etiketleri ve kartlar dahil).
+    - hedef_token/sert_token None ise config.yaml'dan (yoksa 4000/8000) okunur.
     - Hedef ~4000 token: asilirsa en dusuk skorlu chunk/kart (siralamanin sonu) disarida birakilir;
       en iyi chunk (K1) korunur, kartlar da dusuk skorluysa dusurulebilir. Sert tavan 8000 token.
     - Kalan bloklar sirasi korunur ve [K1]..[Kn] / [G1]..[Gm] olarak ardil numaralanir.
     Donen: {"bloklar", "gbloklar", "tahmini_token", "kar", "hit_sayisi", "kart_sayisi",
-            "hit_toplam", "kart_toplam"}
+            "hit_toplam", "kart_toplam", "hit_idx", "kart_idx"}
     """
+    if hedef_token is None or sert_token is None:
+        ay = ayarlar()
+        if hedef_token is None:
+            hedef_token = ay["baglam_hedef_token"]
+        if sert_token is None:
+            sert_token = ay["baglam_sert_token"]
     hits = list(hits or [])
     cards = list(cards or [])
     h_parca = []
@@ -285,13 +614,17 @@ def _baglam_kur(hits, cards=None, hedef_token=BAGLAM_HEDEF_TOKEN, sert_token=BAG
     bloklar, gbloklar = _bloklari_kur()
     tumu = bloklar + gbloklar
     kar = sum(len(x) for x in tumu) + 2 * max(0, len(tumu) - 1)
+    hit_idx = [i for i, a in enumerate(h_aktif) if a]
+    kart_idx = [j for j, a in enumerate(g_aktif) if a]
     return {"bloklar": bloklar, "gbloklar": gbloklar, "tahmini_token": _tahmini_token(kar),
             "kar": int(kar), "hit_sayisi": len(bloklar), "kart_sayisi": len(gbloklar),
-            "hit_toplam": len(hits), "kart_toplam": len(cards)}
+            "hit_toplam": len(hits), "kart_toplam": len(cards),
+            "hit_idx": hit_idx, "kart_idx": kart_idx}
 
-def _prompt_kur(q, hits, cards=None, persona=""):
-    """LLM prompt'unu kurar (saf; LLM cagirmaz). Cikti bicimi eski answer() ile aynidir."""
-    baglam = _baglam_kur(hits, cards)
+
+def _prompt_ve_baglam(q, hits, cards=None, persona="", hedef_token=None, sert_token=None):
+    """(prompt, baglam): LLM prompt'unu ve kullanilan blok bilgisini birlikte dondurur."""
+    baglam = _baglam_kur(hits, cards, hedef_token, sert_token)
     parts = []
     if persona:
         parts.append(persona + "\n\n---")
@@ -300,57 +633,211 @@ def _prompt_kur(q, hits, cards=None, persona=""):
     if baglam["gbloklar"]:
         parts.append("GRAF BILGI KARTLARI:\n" + "\n".join(baglam["gbloklar"]))
     parts.append(f"SORU: {q}")
-    return "\n\n".join(parts)
+    return "\n\n".join(parts), baglam
 
-def answer(q, hits, cards=None):
+
+def _prompt_kur(q, hits, cards=None, persona=""):
+    """LLM prompt'unu kurar (saf; LLM cagirmaz). Cikti bicimi eski answer() ile aynidir."""
+    return _prompt_ve_baglam(q, hits, cards, persona)[0]
+
+
+# --- cevap onbellegi (config.yaml query.cache) -----------------------------------
+ONBELLEK_DOSYA = Path("outputs") / "cache" / "cevap_onbellek.json"
+ONBELLEK_SINIR = 1000
+
+
+def _onbellek_yolu(root=None):
+    return (Path(root) if root is not None else ROOT) / ONBELLEK_DOSYA
+
+
+def _onbellek_oku(root=None):
+    try:
+        p = _onbellek_yolu(root)
+        if not p.is_file():
+            return {}
+        d = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _onbellek_yaz(anahtar, metin, seconds, root=None):
+    try:
+        p = _onbellek_yolu(root)
+        d = _onbellek_oku(root)
+        d[anahtar] = {"text": metin, "seconds": seconds,
+                      "zaman": time.strftime("%Y-%m-%dT%H:%M:%S")}
+        if len(d) > ONBELLEK_SINIR:
+            for k in list(d.keys())[:len(d) - ONBELLEK_SINIR]:
+                d.pop(k, None)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(p.name + f".tmp{os.getpid()}")
+        tmp.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, p)
+    except Exception:
+        pass
+
+
+def answer(q, hits, cards=None, meta=None, ek_kartlar=None):
+    """KOVAN-native cevap: (metin, llm_saniye).
+
+    - Kisisel/belirsiz eserler (kimlikler.json) hits/kartlardan cikarilir.
+    - LLM hata alani dondurur veya bos/yalniz bosluk metin verirse LLMHatasi firlatilir (H2).
+    - meta (istege bagli dict): kullanilan blok sayilari/indeksleri buraya yazilir
+      (hit_sayisi, kart_sayisi, hit_idx, kart_idx, tahmini_token, onbellek).
+    - ek_kartlar: ikinci turda graf komsusu kartlari gibi ek kart listesi (birlestirilir).
+    """
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from kovan_llm import KovanLLM
+    ay = ayarlar()
+    dis = kullanilamaz_eserler()
+    hits = hit_filtrele(hits, dis)
     if cards is None:
         try:
             cards = retrieve_cards(q)
         except Exception:
             cards = []
-    prompt = _prompt_kur(q, hits, cards, _persona())
+    cards = kart_filtrele(cards, dis)
+    if ek_kartlar:
+        cards = kart_birlestir(cards, kart_filtrele(ek_kartlar, dis))
+    prompt, baglam = _prompt_ve_baglam(q, hits, cards, _persona())
+    if meta is not None:
+        meta.update({"hit_sayisi": baglam["hit_sayisi"], "kart_sayisi": baglam["kart_sayisi"],
+                     "hit_idx": baglam["hit_idx"], "kart_idx": baglam["kart_idx"],
+                     "tahmini_token": baglam["tahmini_token"]})
+    anahtar = None
+    if ay["onbellek"]:
+        anahtar = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+        kayit = _onbellek_oku().get(anahtar)
+        if isinstance(kayit, dict) and isinstance(kayit.get("text"), str) and kayit["text"].strip():
+            if meta is not None:
+                meta["onbellek"] = True
+            return kayit["text"], kayit.get("seconds")
     r = KovanLLM().ask(prompt)
-    return r.get("text", ""), r.get("seconds")
+    if not isinstance(r, dict):
+        raise LLMHatasi("gecersiz LLM yaniti")
+    ham = r.get("text")
+    metin = ham.strip() if isinstance(ham, str) else ""
+    if r.get("error") or not metin:
+        raise LLMHatasi(r.get("error") or "bos cevap", seconds=r.get("seconds"))
+    if anahtar is not None:
+        _onbellek_yaz(anahtar, metin, r.get("seconds"))
+    return metin, r.get("seconds")
 
-def run_one(q):
+
+def run_one(q, kisa=False):
+    """Tek soru: tam cevap basar (--kisa: ilk 900 + not). Donen: cikis kodu."""
     t0 = time.time()
     hits = retrieve(q)
     cards = retrieve_cards(q)
-    txt, secs = answer(q, hits, cards)
-    print(f"\n== {q}\n{txt[:900]}\n[Kaynaklar]")
-    for i, (mt, sc) in enumerate(hits, 1):
-        src = f"{mt['book']} s.{mt['p0']}-{mt['p1']}" if mt["p0"] else mt["book"]
+    meta = {}
+    try:
+        txt, secs = answer(q, hits, cards, meta=meta)
+    except Exception as e:
+        # LLMHatasi (H2) ve beklenmeyen LLM/ag hatalari: traceback yerine acik hata
+        mesaj = str(e) or type(e).__name__
+        sn = getattr(e, "seconds", None)
+        print(f"\n[MOTOR: HATA — LLM: {mesaj}]\n== {q}\nLLM hatası: {mesaj}")
+        print(f"(arama+cevap {time.time()-t0:.0f} sn, llm {sn} sn)")
+        return 1
+    dis = kullanilamaz_eserler()
+    hits = hit_filtrele(hits, dis)
+    cards = kart_filtrele(cards, dis)
+    try:
+        import hybrid_ask as ha
+        ret = ha.ret_mi(txt)
+    except Exception:
+        ret = False
+    k_sayi = meta.get("hit_sayisi", len(hits))
+    g_sayi = meta.get("kart_sayisi", len(cards))
+    gecersiz = atif_denetle(txt, k_sayi, g_sayi)
+    if ret:
+        etiket = "[MOTOR: KOVAN-ret — kaynak yetersiz]"
+    elif gecersiz:
+        etiket = f"[MOTOR: KOVAN-native — UYARI: geçersiz atıf {', '.join(gecersiz)}]"
+    else:
+        etiket = "[MOTOR: KOVAN-native]"
+    govde = kisa_metin(txt) if kisa else txt
+    print(f"\n{etiket}\n== {q}\n{govde}")
+    if gecersiz:
+        print(f"UYARI: geçersiz atıf: {', '.join(gecersiz)} (verilen kaynak: K1-K{k_sayi}, G1-G{g_sayi})")
+    print("[Kaynaklar]")
+    hit_idx = meta.get("hit_idx")
+    kullanilan = [hits[i] for i in hit_idx if 0 <= i < len(hits)] if isinstance(hit_idx, list) else hits
+    for i, (mt, sc) in enumerate(kullanilan, 1):
+        src = f"{mt['book']} s.{mt['p0']}-{mt['p1']}" if mt.get("p0") else mt["book"]
         print(f"  K{i} {src} rr={sc:.2f}")
-    for j, (cd, cs) in enumerate(cards, 1):
+    kart_idx = meta.get("kart_idx")
+    kk = [cards[j] for j in kart_idx if 0 <= j < len(cards)] if isinstance(kart_idx, list) else cards
+    for j, (cd, cs) in enumerate(kk, 1):
         print(f"  G{j} {cd['name']} ({cd['type']}) rr={cs:.2f}")
     print(f"(arama+cevap {time.time()-t0:.0f} sn, llm {secs} sn)")
+    return 0
 
-def main():
-    OUTD.mkdir(parents=True, exist_ok=True)
-    if len(sys.argv) > 1 and sys.argv[1] != "--eval":
-        run_one(sys.argv[1])
-        return
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="ask_kovan.py", description="KOVAN cevap hatti (KOVAN-native)")
+    ap.add_argument("soru", nargs="?", help="soru metni")
+    ap.add_argument("--eval", action="store_true", help="altin soru setini kos -> cevap_raporu.md")
+    ap.add_argument("--kisa", action="store_true", help="cevabin ilk 900 karakterini bas (tam cevap icin kullanmayin)")
+    args = ap.parse_args(argv)
+    if not args.eval:
+        soru = (args.soru or "").strip()
+        if not soru:
+            ap.print_usage(sys.stderr)
+            print('hata: soru gerekli (veya --eval). Ornek: python ask_kovan.py "phugoid nedir?"',
+                  file=sys.stderr)
+            return 2
+        return run_one(soru, kisa=args.kisa)
+
     import yaml
-    qs = yaml.safe_load(open(ROOT / "eval" / "questions.yaml", encoding="utf-8"))
-    lines = ["# Altin Soru Cevap Raporu (Faz 1 demo)", ""]
+    OUTD.mkdir(parents=True, exist_ok=True)
+    with open(ROOT / "eval" / "questions.yaml", encoding="utf-8") as f:
+        qs = yaml.safe_load(f) or []
+    lines = ["# Altin Soru Cevap Raporu (KOVAN-native)", ""]
     for q in qs:
         print("###", q["id"], flush=True)
         hits = retrieve(q["soru"])
         cards = retrieve_cards(q["soru"])
-        txt, secs = answer(q["soru"], hits, cards)
-        lines += [f"## [{q['id']}] {q['soru']}", "", txt, "", "Kaynaklar:"]
-        for i, (mt, sc) in enumerate(hits, 1):
+        meta = {}
+        try:
+            txt, secs = answer(q["soru"], hits, cards, meta=meta)
+        except Exception as e:
+            mesaj = str(e) or type(e).__name__
+            lines += [f"## [{q['id']}] {q['soru']}", "",
+                      f"[MOTOR: HATA — LLM: {mesaj}] LLM hatası: {mesaj}", ""]
+            continue
+        dis = kullanilamaz_eserler()
+        hits = hit_filtrele(hits, dis)
+        cards = kart_filtrele(cards, dis)
+        k_sayi = meta.get("hit_sayisi", len(hits))
+        g_sayi = meta.get("kart_sayisi", len(cards))
+        gecersiz = atif_denetle(txt, k_sayi, g_sayi)
+        try:
+            import hybrid_ask as ha
+            ret = ha.ret_mi(txt)
+        except Exception:
+            ret = False
+        etiket = ("[MOTOR: KOVAN-ret — kaynak yetersiz]" if ret else
+                  (f"[MOTOR: KOVAN-native — UYARI: geçersiz atıf {', '.join(gecersiz)}]" if gecersiz
+                   else "[MOTOR: KOVAN-native]"))
+        lines += [f"## [{q['id']}] {q['soru']}", "", etiket, "", txt, "", "Kaynaklar:"]
+        hit_idx = meta.get("hit_idx")
+        kullanilan = [hits[i] for i in hit_idx if 0 <= i < len(hits)] if isinstance(hit_idx, list) else hits
+        for i, (mt, sc) in enumerate(kullanilan, 1):
             src = f"{mt['book']} s.{mt['p0']}-{mt['p1']}" if mt["p0"] else mt["book"]
             lines.append(f"- K{i} {src} rr={sc:.2f}")
-        for j, (cd, cs) in enumerate(cards, 1):
+        kart_idx = meta.get("kart_idx")
+        kk = [cards[j] for j in kart_idx if 0 <= j < len(cards)] if isinstance(kart_idx, list) else cards
+        for j, (cd, cs) in enumerate(kk, 1):
             lines.append(f"- G{j} {cd['name']} ({cd['type']}) rr={cs:.2f}")
         lines.append("")
     rp = OUTD / "cevap_raporu.md"
     rp.write_text("\n".join(lines), encoding="utf-8")
     print("rapor:", rp)
+    return 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

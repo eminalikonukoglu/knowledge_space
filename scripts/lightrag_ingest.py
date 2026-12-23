@@ -38,7 +38,11 @@ async def llm_func(prompt, system_prompt=None, history_messages=None, **kwargs):
             parts.append(f"[{m.get('role','user')}]\n{c}")
         parts.append(f"[user]\n{prompt}")
         r = get_llm().ask("\n\n".join(parts))
-        return r.get("text", "")
+        # H2: LLM hata alani dondururse veya bos metin verirse sessizce bos cevaba donme.
+        if not isinstance(r, dict) or r.get("error") or not str(r.get("text") or "").strip():
+            hata = r.get("error") if isinstance(r, dict) else "gecersiz yanit"
+            raise RuntimeError(f"LLM hatasi: {hata or 'bos cevap'}")
+        return str(r.get("text")).strip()
     return await asyncio.to_thread(_do)
 
 _LLM = None

@@ -1,25 +1,32 @@
-"""KOVAN — Hibrit yönlendirici (Faz 2 / D7): KOVAN native -> LightRAG fallback.
+"""KOVAN — Hibrit yönlendirici + cevap hattı (Dalga 1: H2, H3, H5, H9, H10, H13, H15, H17).
 
-Akis:
+Akis (varsayilan motor = graphrag; config.yaml engine / KOVAN_MOTOR / --motor):
   1) ask_kovan.retrieve() (bge-m3 vektor + bge-reranker) -> en iyi rerank (rr) skoru
-  2) rr >= esik : KOVAN native cevap            [MOTOR: KOVAN-native]
-  3) rr <  esik : LightRAG hybrid sorguya dus   [MOTOR: LightRAG-fallback (en iyi rr=X)]
-     - LR cevabi ret imzasi tasiyorsa (lr_red_mi: "bilgi bulunmamaktadir",
-       "yanitlayamiyorum", "do not have enough information" ...)
-                                     -> [MOTOR: RED — kaynak yetersiz]
-  Etiket cevabin BASINA eklenir (kaynaksiz okuma icin).
+  2) rr >= esik : KOVAN-native cevap                   [MOTOR: KOVAN-native]
+       - LLM hata/bos metin -> LLMHatasi -> HATA-LLM   [MOTOR: HATA — LLM: ...]
+       - cevap ret imzasi tasiyorsa                    [MOTOR: KOVAN-ret — kaynak yetersiz]
+       - [K#]/[G#] aralik disi atif -> gecersiz_atif + UYARI (gecerli sayilmaz)
+  3) rr <  esik : IKINCI ARAMA TURU (LightRAG degil):
+       (a) Turkce sorgu -> LLM ile Ingilizce arama terimleri (hata/zaman asiminda atla)
+       (b) FTS5 kelime aramasi (lexical_indeks; index/lexical.sqlite) terimler + orijinal sorgu
+       (c) graf komsusu fact-card'lar (index/fact_cards/cards.jsonl + outputs/logs/graph_edges_clean.jsonl)
+       (d) tum adaylar reranker ile yeniden siralanir (q + Ingilizce terimler, max)
+       (e) yeterliyse KOVAN-native (2. tur); hala esik altindaysa durust RET [MOTOR: KOVAN-ret]
+  4) LightRAG YALNIZ istege bagli: --motor lightrag / KOVAN_MOTOR=lightrag / config engine: lightrag
+       - LR cevabi ret imzasi tasiyorsa -> [MOTOR: RED — kaynak yetersiz]
+       - degilse -> [MOTOR: LightRAG-fallback (en iyi rr=X)]
+     LightRAG sayfa kaniti vermez: kaynak listesi bos + acik not (elenen KOVAN adaylari basilmaz).
 
 Esik (etkin_esik() — calisma aninda cozulur, oncelik sirasi):
   1) KOVAN_RR_ESIK ortam degiskeni (sonlu float; test/elle override)
   2) <ROOT>/outputs/logs/esik_kalibrasyon.json -> "onerilen_esik"
-     (esik_kalibrasyon.py uretir; gecerli sayi ve 0.02-0.50 araliginda ise)
   3) varsayilan RR_ESIK = 0.15
-  Dosya yoksa/bozuksa/gecersizse sessizce 0.15'e dusulur. Modul import edilirken
-  dosya okunmaz (ilk etkin_esik() cagrisinda okunur); boylece import asla cokmez.
 
 Kullanim:
-  py hybrid_ask.py "soru"       (tek soru)
-  py hybrid_ask.py --eval       (tum altin sorular -> outputs/testler/hibrit_eval.md)
+  py hybrid_ask.py "soru"                 (tek soru; tam cevap)
+  py hybrid_ask.py --kisa "soru"          (ilk 900 karakter + not)
+  py hybrid_ask.py --motor lightrag "soru" (LightRAG yedegi)
+  py hybrid_ask.py --eval [--questions <yaml>] [--out <md>]
 """
 import argparse, asyncio, json, os, re, sys, time, unicodedata
 from pathlib import Path
@@ -33,6 +40,36 @@ RR_ESIK = 0.15  # varsayilan esik (env ve kalibrasyon dosyasi yoksa)
 RR_ESIK_ENV = "KOVAN_RR_ESIK"
 RR_ESIK_DOSYA = Path("outputs") / "logs" / "esik_kalibrasyon.json"
 RR_ESIK_ARALIK = (0.02, 0.50)  # kalibrasyon dosyasindan kabul edilen onerilen_esik araligi
+
+# --- motor secimi (H3 / H15) ------------------------------------------------------
+MOTOR_VARSAYILAN = "graphrag"
+MOTOR_ORTAM = "KOVAN_MOTOR"
+MOTOR_GRAPH_VARIANLARI = ("graphrag", "kovan", "native", "ikinci-tur", "ikinci_tur")
+
+# --- kisa cikti (H5) --------------------------------------------------------------
+KISA_KAR = 900
+KISA_NOT = "\n… (kısaltıldı; tam cevap için --kisa kullanmayın)"
+
+# --- ikinci arama turu (H3) -------------------------------------------------------
+LEXICAL_K = 8        # FTS5'ten alinacak en iyi aday sayisi
+GRAF_KART_K = 4      # dogrudan eslesen kart sayisi
+GRAF_KOMSU_K = 4     # graf komsusu kart sayisi
+CEVIRI_ISTEMI = (
+    "Asagidaki Turkce soruyu, Ingilizce teknik metinlerde arama yapmak icin "
+    "3-8 kisa Ingilizce anahtar terime cevir. Yalnizca virgulle ayrilmis terimleri yaz; "
+    "aciklama, numara veya tirnak ekleme.\nSORU: {q}\nTERIMLER:"
+)
+# Turkce + Ingilizce yaygin soru/ilgi sozcukleri (FTS5 ve graf eslesmesinde gurultu olmasin)
+STOPWORDS = frozenset("""
+ve veya ile icin gibi ama fakat ancak cok daha en bir bu su o da de ki mi mu mı
+nedir nasil neden niye nicin hangi hangisi kim kime kimi ne neler kac tane kadar
+hakkinda ilgili olarak olan olur olmaz var yok misin musun mudur midir
+the a an and or of for to in on at by from with without into about as is are was were be been
+being this that these those it its their there here what which who whom whose how why when
+where does do did can could should would will shall may might must not no nor if then than
+also more most less least such very only just some any all each every other another same
+explain describe define discuss show give list tell me please
+""".split())
 
 
 def _esik_sayi(v):
@@ -82,11 +119,53 @@ def etkin_esik(root=None):
     """ask_hibrit'in kullandigi etkin rr esigi (float)."""
     return esik_coz(root)[0]
 
-# --- LightRAG ret (RED) imzalari ---------------------------------------------
-# LightRAG cevabi reddettiginde bunu genelde cevabin BASINDA soyler; imzalar
-# yalnizca ilk LR_RED_PENCERE karakterde aranir. Boylece kaynakli bir cevabin
-# ortasinda/sonunda gecen "bu yontem onerilmiyor" ya da "... parcalarda yer
-# almamaktadir [K4]" gibi ifadeler yanlislikla RED sayilmaz.
+
+def _ayarlar(root=None):
+    """ask_kovan.ayarlar sarmalayici (config.yaml: motor/top_k/butce/onbellek)."""
+    try:
+        import ask_kovan as ak
+        return ak.ayarlar(root)
+    except Exception:
+        return {"motor": MOTOR_VARSAYILAN, "top_k": 5, "baglam_hedef_token": 4000,
+                "baglam_sert_token": 8000, "onbellek": False, "uyarilar": []}
+
+
+def _motor_norm(deger):
+    """Ham motor degerini normalize eder: graphrag | lightrag | None (gecersiz)."""
+    m = str(deger or "").strip().lower()
+    if m in MOTOR_GRAPH_VARIANLARI:
+        return "graphrag"
+    if m == "lightrag":
+        return "lightrag"
+    return None
+
+
+def motor_sec(motor=None, root=None):
+    """(motor, kaynak, uyari): acik arg > KOVAN_MOTOR env > config.yaml engine > graphrag.
+
+    LightRAG yalniz acikca istenirse (--motor lightrag / KOVAN_MOTOR=lightrag / engine: lightrag).
+    Gecersiz deger -> varsayilan graphrag + uyari metni.
+    """
+    for deger, kaynak in ((motor, "arg"), (os.environ.get(MOTOR_ORTAM), "env")):
+        if deger is None or str(deger).strip() == "":
+            continue
+        n = _motor_norm(deger)
+        if n is None:
+            return (MOTOR_VARSAYILAN, "varsayilan",
+                    f"UYARI: gecersiz motor {deger!r} ({kaynak}); varsayilan '{MOTOR_VARSAYILAN}' kullanilacak")
+        return n, kaynak, None
+    ayar = _ayarlar(root)
+    cfg_motor = ayar.get("motor") or MOTOR_VARSAYILAN
+    if cfg_motor not in ("graphrag", "lightrag"):
+        cfg_motor = MOTOR_VARSAYILAN
+    return cfg_motor, "config", None
+
+
+# --- ret (RED) imzalari ------------------------------------------------------------
+# Cevap reddettiginde bunu genelde BASINDA soyler; imzalar yalnizca ilk LR_RED_PENCERE
+# karakterde aranir. Boylece kaynakli bir cevabin ortasinda/sonunda gecen "bu yontem
+# onerilmiyor" ya da "... parcalarda yer almamaktadir [K4]" gibi ifadeler yanlislikla RED sayilmaz.
+# Ana yol (KOVAN-native) ve LightRAG ret denetimi ayni imzalari kullanir (H9).
 LR_RED_PENCERE = 500
 
 # Turkce I/İ -> i (casefold sonrasi İ = "i" + U+0307; NFKD diakritikleri sadelestirir)
@@ -125,6 +204,9 @@ LR_RED_KALIPLAR = (
     r"|yer almamakta\w*|yer almiyor\w*|yer verilmemekte\w*|yer verilmiyor\w*"
     r"|bahsedilmemekte\w*|bahsedilmiyor\w*|deginilmemekte\w*|deginilmiyor\w*"
     r"|soz edilmemekte\w*|soz edilmiyor\w*)",
+    # H9: "kaynaklarda yok / kaynaklarda yoktur / baglamda mevcut degil" (sistem istemindeki kalip)
+    r"\b" + _BAGLAM_AD + r"\b[^.]{0,80}?\b(?:yok(?:tur|tu|mus|mudur)?\b|mevcut degil\w*)",
+    # "kaynaklarda bilgi yok" zaten yukarida; "bu bilgi kaynaklarda yok" da ayni kaliba girer
     # "saglanan bilgiler bu soruyu yanitlamak icin yeterli degildir"
     r"\b(?:bilgi\w*|veri\w*|kaynak\w*|baglam\w*|icerik\w*)\b[^.]{0,60}?\b(?:yeterli|yeterince)\s+degil\w*",
     # "yanitlayamiyorum / cevaplayamiyorum / yanit veremem / cevap veremiyorum ..."
@@ -161,17 +243,32 @@ LR_RED_KALIPLAR = (
     r"(?:the\s+|any\s+)?(?:provided|given|supplied|above|context|information|documents?|text|passages?|sources?|excerpts?|materials?|data)\b",
     r"\b(?:information|answer|details?|data)\s+(?:is|was|are|were)\s+not\s+"
     r"(?:available|provided|given|found|present|included|mentioned|contained)\b",
+    # "kaynaklarda yok" kalibinin Ingilizce karsiliklari
+    r"\bnot\s+(?:available|found|present)\s+in\s+(?:the\s+)?(?:provided\s+|given\s+)?(?:sources?|documents?|books?)\b",
+    r"\b(?:sources?|documents?)\s+(?:do|does)\s+not\s+(?:contain|include|have|mention)\b",
 )
 LR_RED_RE = re.compile("|".join(f"(?:{p})" for p in LR_RED_KALIPLAR))
 
 
-def lr_red_mi(txt):
-    """LightRAG cevabi kaynak yetersizligi retti mi? (EN + TR kaliplar, cevabin basi)."""
+def ret_mi(txt):
+    """Cevap kaynak yetersizligi retti mi? (EN + TR kaliplar, cevabin basi)."""
     return bool(LR_RED_RE.search(_lr_norm(txt)[:LR_RED_PENCERE]))
 
 
+# Geriye uyumluluk: eski ad (LightRAG ret denetimi) ayni fonksiyon.
+lr_red_mi = ret_mi
+
+
 def _src(mt):
-    return f"{mt['book']} s.{mt['p0']}-{mt['p1']}" if mt["p0"] else mt["book"]
+    return f"{mt['book']} s.{mt['p0']}-{mt['p1']}" if mt.get("p0") else mt["book"]
+
+
+def kisa_metin(txt, sinir=KISA_KAR):
+    """--kisa: ilk `sinir` karakter + kesildigi notu (H5). Kisa metin aynen doner."""
+    txt = txt or ""
+    if len(txt) <= int(sinir):
+        return txt
+    return txt[:int(sinir)] + KISA_NOT
 
 
 def retrieve_kovan(q):
@@ -182,10 +279,10 @@ def retrieve_kovan(q):
     return hits, time.time() - t0
 
 
-def kovan_cevap(q, hits):
-    """ask_kovan.answer sarici: (text, llm_sn)."""
+def kovan_cevap(q, hits, meta=None, ek_kartlar=None):
+    """ask_kovan.answer sarici: (text, llm_sn). meta/ek_kartlar cevap_hatti icin."""
     import ask_kovan as ak
-    return ak.answer(q, hits)
+    return ak.answer(q, hits, meta=meta, ek_kartlar=ek_kartlar)
 
 
 def lightrag_cevap(q):
@@ -205,33 +302,426 @@ def lightrag_cevap(q):
     return asyncio.run(_run())
 
 
-def ask_hibrit(q):
-    """Yonlendirici: en iyi rr >= etkin_esik() ise native, degilse LightRAG.
+# ==================================================================================
+# IKINCI ARAMA TURU (H3)
+# ==================================================================================
+def _tokens(s):
+    """lexical_indeks tokenizer'i (space_explore.tokens + fold); modul yoksa basit regex."""
+    try:
+        import lexical_indeks as lx
+        return lx._tokens(s or "")
+    except Exception:
+        return re.findall(r"[^\W_]+", (s or "").casefold())
 
-    Etkin esik: KOVAN_RR_ESIK env > kalibrasyon dosyasi > RR_ESIK (0.15).
 
-    Donus: {"etiket", "motor", "best_rr", "ret_s", "gen_s", "wall_s",
-            "text", "sources", "fallback"}
+def terim_ayikla(metin):
+    """LLM cevirisinden arama terimlerini ayiklar (satir/virgul/noktali virgul; tokenlar)."""
+    s = str(metin or "").strip()
+    if not s:
+        return []
+    s = re.sub(r"```[a-zA-Z]*", " ", s).replace("```", " ")
+    out, seen = [], set()
+    for p in re.split(r"[,;\n\r]+", s):
+        p = p.strip().strip("-*•\"'`").strip()
+        if not p:
+            continue
+        for tok in _tokens(p):
+            tok = str(tok).strip().lower()
+            if len(tok) < 2 or tok in STOPWORDS or tok.isdigit():
+                continue
+            if tok in seen:
+                continue
+            seen.add(tok)
+            out.append(tok)
+            if len(out) >= 12:
+                return out
+    return out
+
+
+def ceviri_terimleri(q):
+    """Turkce sorguyu KovanLLM ile Ingilizce arama terimlerine cevirir; hata/bos/zaman asimi -> None."""
+    try:
+        from kovan_llm import KovanLLM
+        r = KovanLLM().ask(CEVIRI_ISTEMI.format(q=q))
+        if not isinstance(r, dict) or r.get("error"):
+            return None
+        metin = r.get("text")
+        if not isinstance(metin, str) or not metin.strip():
+            return None
+        return terim_ayikla(metin) or None
+    except Exception:
+        return None
+
+
+def arama_terimleri(q, cevrilmis=None):
+    """FTS5 icin terim listesi: cevrilmis Ingilizce terimler + orijinal sorgu tokenlari."""
+    out, seen = [], set()
+    for kaynak, limit, en_az in (((cevrilmis or []), 12, 2), (_tokens(q), 8, 3)):
+        n = 0
+        for tok in kaynak:
+            tok = str(tok).strip().lower()
+            if len(tok) < en_az or tok in STOPWORDS or tok.isdigit():
+                continue
+            if tok in seen:
+                continue
+            seen.add(tok)
+            out.append(tok)
+            n += 1
+            if n >= limit:
+                break
+    return out[:16]
+
+
+def lexical_adaylar(terimler, k=LEXICAL_K, root=None):
+    """FTS5 kelime aramasi (lexical_indeks.ara): [(meta, bm25_skor)]. Hata/db yoksa []."""
+    kok = Path(root) if root is not None else ROOT
+    terimler = [str(t) for t in dict.fromkeys(terimler or []) if str(t).strip()]
+    if not terimler:
+        return []
+    try:
+        import lexical_indeks as lx
+        db = lx.db_yolu(kok)
+        if not db.is_file() or lx.gerekli_mi(kok):
+            try:
+                lx.kur(kok, sessiz=True)
+            except Exception:
+                pass
+        if not db.is_file():
+            return []
+        r = lx.ara(kok, terimler, k=max(1, int(k)))
+    except Exception:
+        return []
+    out = []
+    for skor, _idx, m in (r.get("top") or []):
+        if not isinstance(m, dict):
+            continue
+        mt = {"book": m.get("book") or "", "p0": m.get("p0") or 0,
+              "p1": m.get("p1") or 0, "text": m.get("text") or ""}
+        if m.get("kind"):
+            mt["kind"] = m["kind"]
+        if m.get("loc"):
+            mt["loc"] = m["loc"]
+        out.append((mt, float(skor)))
+    return out
+
+
+_KART_IND = {}   # {cards.jsonl yolu: (mtime_ns, {normalize(ad): byte_offset})}
+
+
+def _kart_indeksi(kok):
+    """cards.jsonl -> (yol, {ad_norm: bayt_ofseti}) (mtime degisince yenilenir)."""
+    p = Path(kok) / "index" / "fact_cards" / "cards.jsonl"
+    if not p.is_file():
+        return None, {}
+    try:
+        mtime = p.stat().st_mtime_ns
+    except OSError:
+        return None, {}
+    key = str(p)
+    ent = _KART_IND.get(key)
+    if ent and ent[0] == mtime:
+        return p, ent[1]
+    idx = {}
+    try:
+        with open(p, "rb") as f:
+            while True:
+                off = f.tell()
+                ln = f.readline()
+                if not ln:
+                    break
+                if not ln.strip():
+                    continue
+                try:
+                    c = json.loads(ln.decode("utf-8", "replace"))
+                except Exception:
+                    continue
+                nm = str((c or {}).get("name") or "").strip()
+                if not nm:
+                    continue
+                k = _lr_norm(nm)
+                if k and k not in idx:
+                    idx[k] = off
+    except OSError:
+        return None, {}
+    _KART_IND[key] = (mtime, idx)
+    return p, idx
+
+
+def _kart_oku(p, off):
+    try:
+        with open(p, "rb") as f:
+            f.seek(int(off))
+            ln = f.readline()
+        c = json.loads(ln.decode("utf-8", "replace"))
+        return c if isinstance(c, dict) else None
+    except Exception:
+        return None
+
+
+def _kullanilamaz(kok):
+    try:
+        import ask_kovan as ak
+        return ak.kullanilamaz_eserler(kok)
+    except Exception:
+        return set()
+
+
+def _kart_uygun(c, dis):
+    if not dis:
+        return True
+    for b in re.split(r"[,\s]+", str((c or {}).get("books") or "")):
+        if b.strip() in dis:
+            return False
+    return True
+
+
+def graf_komsu_kartlari(q, cevrilmis=None, root=None, dogrudan_k=GRAF_KART_K, komsu_k=GRAF_KOMSU_K):
+    """Soru terimleriyle isabetli fact-card'lar + grafdaki komsu kartlari: [(kart, puan)].
+
+    Terimler: cevrilmis Ingilizce terimler + orijinal sorgu tokenlari (>=3 harf, stopword haric).
+    - Dogrudan kart: adi terimlerle ortusen kartlar (tam ad eslesmesi one).
+    - Komsu kart: graph_edges_clean.jsonl'da secili kartin komsusu olan varliklarin kartlari.
+    Kartlarin kaynak kitaplari ("books") korunur; kimlikler.json'da kisisel/belirsiz
+    isaretli kitaba dayanan kartlar elenir.
     """
-    t0 = time.time()
-    hits, ret_s = retrieve_kovan(q)
-    best_rr = float(hits[0][1]) if hits else 0.0
-    sources = [f"{_src(mt)} (rr={sc:.2f})" for mt, sc in hits]
+    kok = Path(root) if root is not None else ROOT
+    p, idx = _kart_indeksi(kok)
+    if p is None or not idx:
+        return []
+    terimler = set()
+    for t in list(cevrilmis or []) + _tokens(q):
+        tt = _lr_norm(t)
+        if len(tt) >= 3 and tt not in STOPWORDS and not tt.isdigit():
+            terimler.add(tt)
+    if not terimler:
+        return []
+    skorlu = []
+    for ad, off in idx.items():
+        ad_tok = set(re.findall(r"[a-z0-9]+", ad))
+        ortak = ad_tok & terimler
+        if not ortak:
+            continue
+        tam = 1 if ad in terimler else 0
+        kap = len(ortak) / max(1, len(ad_tok))
+        skorlu.append(((tam, len(ortak), kap), ad, off))
+    if not skorlu:
+        return []
+    skorlu.sort(key=lambda x: (-x[0][0], -x[0][1], -x[0][2], x[1]))
+    dis = _kullanilamaz(kok)
+    secili, adlar, out = [], set(), []
+    for _s, ad, off in skorlu[:max(1, int(dogrudan_k)) * 3]:
+        c = _kart_oku(p, off)
+        if not c or not _kart_uygun(c, dis):
+            continue
+        secili.append(c)
+        adlar.add(_lr_norm(c.get("name") or ""))
+        out.append((c, 0.55))
+        if len(secili) >= max(1, int(dogrudan_k)):
+            break
+    if not secili:
+        return []
+    # graf komsulari
+    komsu_sayim = {}
+    edges_p = kok / "outputs" / "logs" / "graph_edges_clean.jsonl"
+    if komsu_k > 0 and edges_p.is_file():
+        try:
+            with open(edges_p, encoding="utf-8", errors="replace") as f:
+                for ln in f:
+                    if not ln.strip():
+                        continue
+                    try:
+                        r = json.loads(ln)
+                    except Exception:
+                        continue
+                    a = _lr_norm(r.get("from") or "")
+                    b = _lr_norm(r.get("to") or "")
+                    if a in adlar and b and b not in adlar:
+                        komsu_sayim[b] = komsu_sayim.get(b, 0) + 1
+                    elif b in adlar and a and a not in adlar:
+                        komsu_sayim[a] = komsu_sayim.get(a, 0) + 1
+        except OSError:
+            komsu_sayim = {}
+    eklenen = 0
+    for b, _n in sorted(komsu_sayim.items(), key=lambda kv: (-kv[1], kv[0])):
+        if eklenen >= max(0, int(komsu_k)):
+            break
+        off = idx.get(b)
+        if off is None:
+            continue
+        c = _kart_oku(p, off)
+        if not c or not _kart_uygun(c, dis):
+            continue
+        ad = _lr_norm(c.get("name") or "")
+        if ad in adlar:
+            continue
+        adlar.add(ad)
+        out.append((c, 0.45))
+        eklenen += 1
+    return out
 
-    if best_rr >= etkin_esik():
-        txt, gen_s = kovan_cevap(q, hits)
-        return {"motor": "KOVAN-native", "etiket": "[MOTOR: KOVAN-native]",
-                "best_rr": best_rr, "ret_s": round(ret_s, 1), "gen_s": gen_s,
-                "wall_s": round(time.time() - t0, 1), "text": txt,
-                "sources": sources, "fallback": False}
 
-    # --- fallback: kanit zayif (rr < esik) -> LightRAG ---
-    # (gecici GPU/servis timeout'larina karsi tek retry)
+def ikinci_tur(q, hits, root=None):
+    """2. arama turu: sorgu cevirisi -> FTS5 lexical + graf komsusu kartlar -> rerank.
+
+    Donen dict:
+      hits          : [(meta, rr_skor)] en iyi `top_k` (config) aday, skora gore azalan
+      kaynaklar     : her secili hit icin kaynak etiketi ("vektor", "lexical", "vektor+lexical")
+      cards         : [(kart, puan)] graf komsusu kartlar (prompt'a G blogu olarak eklenir)
+      terimler      : FTS5'te kullanilan terimler
+      ceviri        : LLM cevirisinden gelen terimler (basarisizsa None)
+      lexical_sayisi: lexical'ten gelen aday sayisi
+      kart_sayisi   : graf kart sayisi
+      rerank_ok     : reranker calisti mi
+    """
+    kok = Path(root) if root is not None else ROOT
+    ceviri = ceviri_terimleri(q)
+    terimler = arama_terimleri(q, ceviri)
+    dis = _kullanilamaz(kok)
+    lex = lexical_adaylar(terimler, k=LEXICAL_K, root=kok) if terimler else []
+    if dis:
+        lex = [(mt, sc) for mt, sc in lex if str(mt.get("book") or "").strip() not in dis]
+    kartlar = graf_komsu_kartlari(q, ceviri, root=kok)
+
+    def _anahtar(mt):
+        return (str(mt.get("book") or ""), int(mt.get("p0") or 0), int(mt.get("p1") or 0),
+                str(mt.get("text") or "")[:80])
+    havuz = {}
+    for mt, sc in (hits or []):
+        if not isinstance(mt, dict):
+            continue
+        if dis and str(mt.get("book") or "").strip() in dis:
+            continue
+        k = _anahtar(mt)
+        if k in havuz:
+            havuz[k]["kaynak"].add("vektor")
+            continue
+        try:
+            skor = float(sc)
+        except Exception:
+            skor = 0.0
+        havuz[k] = {"meta": mt, "skor": skor, "kaynak": {"vektor"}}
+    for mt, _ls in lex:
+        k = _anahtar(mt)
+        if k in havuz:
+            havuz[k]["kaynak"].add("lexical")
+            continue
+        havuz[k] = {"meta": mt, "skor": 0.0, "kaynak": {"lexical"}}
+
+    rerank_ok = False
+    if havuz:
+        try:
+            import ask_kovan as ak
+            rr = ak.rerank_model()
+            anahtarlar = list(havuz.keys())
+            metinler = [str(havuz[k]["meta"].get("text") or "") for k in anahtarlar]
+            skorlar = ak.rerank_puanla(rr, q, metinler)
+            if ceviri:
+                alt = " ".join(ceviri)
+                alt_skorlar = ak.rerank_puanla(rr, alt, metinler)
+                skorlar = [max(float(a), float(b)) for a, b in zip(skorlar, alt_skorlar)]
+            for k, sc in zip(anahtarlar, skorlar):
+                havuz[k]["skor"] = float(sc)
+            rerank_ok = True
+        except Exception:
+            rerank_ok = False
+    ayar = _ayarlar(kok)
+    try:
+        top_k = max(1, int(ayar.get("top_k") or 5))
+    except Exception:
+        top_k = 5
+    sirali = sorted(havuz.items(), key=lambda kv: (-kv[1]["skor"], kv[0][0], kv[0][1], kv[0][2]))
+    secili = sirali[:top_k]
+    cikti_hits = [(e["meta"], float(e["skor"])) for _k, e in secili]
+    kaynaklar = ["+".join(sorted(e["kaynak"])) for _k, e in secili]
+    return {"hits": cikti_hits, "kaynaklar": kaynaklar, "cards": kartlar,
+            "terimler": terimler, "ceviri": ceviri, "lexical_sayisi": len(lex),
+            "kart_sayisi": len(kartlar), "rerank_ok": rerank_ok}
+
+
+# ==================================================================================
+# YONLENDIRICI
+# ==================================================================================
+def _hata_sonucu(motor, etiket, hata, text, best_rr, ret_s, t0, fallback, tur, yol,
+                 sources_note, gen_s=None):
+    return {"motor": motor, "etiket": etiket, "best_rr": float(best_rr),
+            "ret_s": round(ret_s, 1), "gen_s": gen_s, "wall_s": round(time.time() - t0, 1),
+            "text": text, "sources": [], "sources_note": sources_note,
+            "fallback": bool(fallback), "ret": motor in ("RED", "KOVAN-ret"),
+            "gecersiz_atif": [], "gecerli": False, "uyari": None, "hata": hata,
+            "tur": tur, "yol": yol, "kaynak_turu": []}
+
+
+def _native_uret(q, hits, best_rr, ret_s, t0, fallback, tur=1, ek_kartlar=None, kaynak_turu=None):
+    """KOVAN-native cevap + H2 (HATA-LLM) + H9 (ret / atif denetimi) + H10 (kaynaklar)."""
+    meta = {}
+    try:
+        if ek_kartlar:
+            txt, gen_s = kovan_cevap(q, hits, meta=meta, ek_kartlar=ek_kartlar)
+        else:
+            txt, gen_s = kovan_cevap(q, hits, meta=meta)
+    except Exception as e:
+        # LLMHatasi (error alani / bos metin) veya beklenmeyen LLM hatasi -> sessiz bos cevap yok.
+        msg = str(e) or type(e).__name__
+        if not msg or msg == "None":
+            msg = type(e).__name__
+        r = _hata_sonucu("HATA-LLM", f"[MOTOR: HATA — LLM: {msg}]", msg,
+                         f"LLM hatası: {msg}", best_rr, ret_s, t0, fallback, tur, "hata",
+                         "Cevap uretilemedi (LLM hatasi); kaynak listesi yok.")
+        r["tur"] = tur
+        return r
+    txt = txt if isinstance(txt, str) else ""
+    try:
+        gen_s = round(float(gen_s), 1) if gen_s is not None else None
+    except Exception:
+        gen_s = None
+    idx = meta.get("hit_idx")
+    if isinstance(idx, list):
+        kullanilan = [hits[i] for i in idx if isinstance(i, int) and 0 <= i < len(hits)]
+    else:
+        kullanilan = list(hits)
+    kaynak_listesi = [f"{_src(mt)} (rr={sc:.2f})" for mt, sc in kullanilan]
+    k_sayi = meta.get("hit_sayisi", len(kullanilan))
+    g_sayi = meta.get("kart_sayisi")  # None ise (mock) G denetimi yapilmaz
+    ret = ret_mi(txt)
+    try:
+        import ask_kovan as ak
+        gecersiz = ak.atif_denetle(txt, k_sayi, g_sayi)
+    except Exception:
+        gecersiz = []
+    uyari = None
+    if gecersiz:
+        aralik = f"K1-K{k_sayi}" + (f", G1-G{g_sayi}" if g_sayi else "")
+        uyari = f"UYARI: geçersiz atıf: {', '.join(gecersiz)} (verilen kaynak: {aralik})"
+    if ret:
+        motor = "KOVAN-ret"
+        etiket = "[MOTOR: KOVAN-ret — kaynak yetersiz]"
+    elif gecersiz:
+        motor = "KOVAN-native"
+        etiket = f"[MOTOR: KOVAN-native — UYARI: geçersiz atıf {', '.join(gecersiz)}]"
+    else:
+        motor = "KOVAN-native"
+        etiket = "[MOTOR: KOVAN-native]" if tur == 1 else "[MOTOR: KOVAN-native · 2. tur]"
+    sources_note = None
+    if not kaynak_listesi:
+        sources_note = "Kaynak yok (aday bulunamadi)."
+    return {"motor": motor, "etiket": etiket, "best_rr": float(best_rr),
+            "ret_s": round(ret_s, 1), "gen_s": gen_s, "wall_s": round(time.time() - t0, 1),
+            "text": txt, "sources": kaynak_listesi, "sources_note": sources_note,
+            "fallback": bool(fallback), "ret": bool(ret), "gecersiz_atif": list(gecersiz),
+            "gecerli": bool(not ret and not gecersiz), "uyari": uyari, "hata": None,
+            "tur": tur, "yol": ("ret" if ret else ("ikinci-tur" if tur == 2 else "native")),
+            "kaynak_turu": list(kaynak_turu or [])}
+
+
+def _lightrag_dali(q, best_rr, ret_s, t0, root):
+    """Eski yol: yalniz motor=lightrag iken. Kaynak listesi LightRAG'e ait DEGIL (H10)."""
     lr_txt, lr_s = None, None
     last_err = None
-    for deneme in (1, 2):
+    for _deneme in (1, 2):
         try:
             lr_txt, lr_s = lightrag_cevap(q)
+            if not isinstance(lr_txt, str) or not lr_txt.strip():
+                raise RuntimeError("bos cevap")
             last_err = None
             break
         except Exception as e:
@@ -239,80 +729,216 @@ def ask_hibrit(q):
             time.sleep(2)
     if last_err is not None:
         e = last_err
-        return {"motor": "HATA-LightRAG",
-                "etiket": f"[MOTOR: HATA — LightRAG {type(e).__name__}]",
-                "best_rr": best_rr, "ret_s": round(ret_s, 1), "gen_s": None,
-                "wall_s": round(time.time() - t0, 1),
-                "text": f"LightRAG hatasi: {e}", "sources": sources,
-                "fallback": True}
-
-    if lr_red_mi(lr_txt):
+        msg = f"{type(e).__name__}: {e}"
+        return _hata_sonucu("HATA-LightRAG", f"[MOTOR: HATA — LightRAG {type(e).__name__}]",
+                            msg, f"LightRAG hatasi: {e}", best_rr, ret_s, t0, True, 0, "lightrag",
+                            "Bu motor sayfa kanıtı vermiyor (LightRAG); KOVAN'ın elenen adayları kaynak olarak gösterilmez.")
+    if ret_mi(lr_txt):
         etiket = "[MOTOR: RED — kaynak yetersiz]"
         motor = "RED"
+        ret = True
     else:
         etiket = f"[MOTOR: LightRAG-fallback (en iyi rr={best_rr:.2f})]"
         motor = "LightRAG-fallback"
-    return {"motor": motor, "etiket": etiket, "best_rr": best_rr,
-            "ret_s": round(ret_s, 1), "gen_s": round(lr_s, 1),
-            "wall_s": round(time.time() - t0, 1), "text": lr_txt,
-            "sources": sources, "fallback": True}
+        ret = False
+    try:
+        lr_sn = round(float(lr_s), 1) if lr_s is not None else None
+    except Exception:
+        lr_sn = None
+    return {"motor": motor, "etiket": etiket, "best_rr": float(best_rr),
+            "ret_s": round(ret_s, 1), "gen_s": lr_sn, "wall_s": round(time.time() - t0, 1),
+            "text": lr_txt, "sources": [],
+            "sources_note": "Bu motor sayfa kanıtı vermiyor (LightRAG); KOVAN'ın elenen adayları kaynak olarak gösterilmez.",
+            "fallback": True, "ret": bool(ret), "gecersiz_atif": [], "gecerli": bool(not ret),
+            "uyari": None, "hata": None, "tur": 0, "yol": "lightrag", "kaynak_turu": []}
 
 
-def run_one(q):
-    r = ask_hibrit(q)
-    print(f"\n{r['etiket']}\n\n{r['text'][:900]}\n[Kaynaklar]")
-    for s in r["sources"]:
-        print("  -", s)
+def ask_hibrit(q, motor=None, root=None):
+    """Yonlendirici: en iyi rr >= esik ise native; degilse ikinci arama turu (varsayilan)
+    veya acikca istenmisse LightRAG.
+
+    motor: None -> KOVAN_MOTOR env > config.yaml engine > graphrag; "lightrag" -> eski yol.
+    root: None -> ROOT (testlerde gecici petek icin).
+
+    Donus: {"motor", "etiket", "best_rr", "ret_s", "gen_s", "wall_s", "text", "sources",
+            "sources_note", "fallback", "ret", "gecersiz_atif", "gecerli", "uyari", "hata",
+            "tur", "yol", "kaynak_turu", ...}
+    """
+    t0 = time.time()
+    kok = Path(root) if root is not None else ROOT
+    mod, _mod_kaynak, mod_uyari = motor_sec(motor, kok)
+    cfg_uyari = "; ".join(_ayarlar(kok).get("uyarilar") or []) or None
+    mod_uyari = "; ".join(x for x in (mod_uyari, cfg_uyari) if x) or None
+    hits, ret_s = retrieve_kovan(q)
+    # kimlikler.json: kisisel/belirsiz eserler adaylardan cikarilir (dosya yoksa filtre yok)
+    try:
+        import ask_kovan as ak
+        dis = ak.kullanilamaz_eserler(kok)
+        if dis:
+            hits = ak.hit_filtrele(hits, dis)
+    except Exception:
+        pass
+    hits = list(hits or [])
+    best_rr = float(hits[0][1]) if hits else 0.0
+    esik = etkin_esik(kok)
+
+    if best_rr >= esik:
+        r = _native_uret(q, hits, best_rr, ret_s, t0, fallback=False, tur=1)
+        if mod_uyari:
+            r["motor_uyari"] = mod_uyari
+        return r
+
+    if mod == "lightrag":
+        r = _lightrag_dali(q, best_rr, ret_s, t0, kok)
+        if mod_uyari:
+            r["motor_uyari"] = mod_uyari
+        return r
+
+    # --- varsayilan: ikinci arama turu (LightRAG cagrilmaz) ---
+    ik = ikinci_tur(q, hits, root=kok)
+    ik_hits = ik["hits"]
+    best2 = float(ik_hits[0][1]) if ik_hits else 0.0
+    if best2 >= esik:
+        r = _native_uret(q, ik_hits, best2, ret_s, t0, fallback=True, tur=2,
+                         ek_kartlar=ik["cards"], kaynak_turu=ik["kaynaklar"])
+        r["ilk_rr"] = best_rr
+        r["ikinci_tur"] = {"ceviri": ik["ceviri"], "terimler": ik["terimler"],
+                           "lexical_sayisi": ik["lexical_sayisi"], "kart_sayisi": ik["kart_sayisi"],
+                           "rerank_ok": ik["rerank_ok"]}
+    else:
+        txt = (f"Kaynaklarda yok. Bu soruya ilişkin yeterli kanıt bulunamadı "
+               f"(ikinci arama turu sonrası en iyi skor {best2:.2f} < eşik {esik:g}).")
+        r = {"motor": "KOVAN-ret", "etiket": "[MOTOR: KOVAN-ret — kaynak yetersiz]",
+             "best_rr": best2, "ilk_rr": best_rr, "ret_s": round(ret_s, 1), "gen_s": None,
+             "wall_s": round(time.time() - t0, 1), "text": txt, "sources": [],
+             "sources_note": "Kaynak yetersiz: ikinci tur sonrası adaylar eşiğin altında; elenen adaylar kaynak olarak gösterilmez.",
+             "fallback": True, "ret": True, "gecersiz_atif": [], "gecerli": False,
+             "uyari": None, "hata": None, "tur": 2, "yol": "ret", "kaynak_turu": [],
+             "ikinci_tur": {"ceviri": ik["ceviri"], "terimler": ik["terimler"],
+                            "lexical_sayisi": ik["lexical_sayisi"], "kart_sayisi": ik["kart_sayisi"],
+                            "rerank_ok": ik["rerank_ok"]}}
+    if mod_uyari:
+        r["motor_uyari"] = mod_uyari
+    return r
+
+
+def run_one(q, kisa=False, motor=None):
+    """Tek soru: tam cevap basar (--kisa: ilk 900 + not). Donen: sonuc sozlugu."""
+    r = ask_hibrit(q, motor=motor)
+    govde = kisa_metin(r["text"]) if kisa else r["text"]
+    print(f"\n{r['etiket']}\n\n{govde}")
+    for uy in (r.get("motor_uyari"), r.get("uyari")):
+        if uy:
+            print(uy)
+    print("[Kaynaklar]")
+    if r["sources"]:
+        for s in r["sources"]:
+            print("  -", s)
+    else:
+        print("  -", r.get("sources_note") or "(kaynak yok)")
     print(f"(arama {r['ret_s']} sn, uretim {r['gen_s']} sn, toplam {r['wall_s']} sn)")
+    return r
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("soru", nargs="?")
-    ap.add_argument("--eval", action="store_true")
-    args = ap.parse_args()
+def _eval_motor_ozet(rows):
+    from collections import Counter
+    say = Counter(r["motor"] for r in rows)
+    return ", ".join(f"{k}: {v}" for k, v in sorted(say.items()))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="hybrid_ask.py",
+                                 description="KOVAN cevap hatti: KOVAN-native + ikinci arama turu (LightRAG istege bagli)")
+    ap.add_argument("soru", nargs="?", help="soru metni")
+    ap.add_argument("--eval", action="store_true", help="altin soru setini kos (varsayilan: outputs/testler/hibrit_eval.md)")
+    ap.add_argument("--motor", default=None, choices=["graphrag", "kovan", "native", "lightrag"],
+                    help="arama motoru (varsayilan: KOVAN_MOTOR / config.yaml engine / graphrag)")
+    ap.add_argument("--kisa", action="store_true", help="cevabin ilk 900 karakterini bas (tam cevap icin kullanmayin)")
+    ap.add_argument("--questions", default=None, help="eval soru dosyasi (yaml; varsayilan eval/questions.yaml)")
+    ap.add_argument("--out", default=None, help="eval rapor dosyasi (md; varsayilan outputs/testler/hibrit_eval.md)")
+    args = ap.parse_args(argv)
 
     if not args.eval:
-        run_one(args.soru)
-        return
+        soru = (args.soru or "").strip()
+        if not soru:
+            ap.print_usage(sys.stderr)
+            print('hata: soru gerekli (veya --eval). Ornek: python hybrid_ask.py "phugoid nedir?"',
+                  file=sys.stderr)
+            return 2
+        run_one(soru, kisa=args.kisa, motor=args.motor)
+        return 0
 
     import yaml
     from datetime import date
-    qs = yaml.safe_load(open(ROOT / "eval" / "questions.yaml", encoding="utf-8"))
+    kok = ROOT
+    qyolu = Path(args.questions) if args.questions else (kok / "eval" / "questions.yaml")
+    with open(qyolu, encoding="utf-8") as f:
+        qs = yaml.safe_load(f) or []
     nq = len(qs)
-    esik = etkin_esik()
-    OUTD.mkdir(parents=True, exist_ok=True)
+    esik = etkin_esik(kok)
+    outp = Path(args.out) if args.out else (kok / "outputs" / "testler" / "hibrit_eval.md")
+    outp.parent.mkdir(parents=True, exist_ok=True)
     rows, detay = [], []
     for qrow in qs:
         q = qrow["soru"]
         print(f"### {qrow['id']} :: {q[:60]}", flush=True)
-        r = ask_hibrit(q)
+        r = ask_hibrit(q, motor=args.motor)
         rows.append({"id": qrow["id"], "soru": q, **r})
-        print(f"  -> {r['motor']} (rr={r['best_rr']:.2f}) "
-              f"ret={r['ret_s']} sn uretim={r['gen_s']} sn toplam={r['wall_s']} sn",
-              flush=True)
+        print(f"  -> {r['motor']} (rr={r['best_rr']:.2f}, ret={r['ret']}) "
+              f"ret={r['ret_s']} sn uretim={r['gen_s']} sn toplam={r['wall_s']} sn", flush=True)
         detay += [f"### [{qrow['id']}] {q}", "",
                   f"**Motor:** {r['etiket']}",
+                  f"**Motor kodu:** {r['motor']}",
+                  f"**Ret:** {'evet' if r['ret'] else 'hayır'}",
                   f"**Sure:** arama {r['ret_s']} sn · üretim {r['gen_s']} sn · toplam {r['wall_s']} sn",
-                  f"**Fallback:** {'EVET (rr < %g)' % esik if r['fallback'] else 'hayır'}",
-                  "", r["etiket"], "", r["text"], "", "Kaynaklar (KOVAN retrieve):"]
-        detay += [f"- {s}" for s in r["sources"]] + [""]
+                  f"**Fallback:** {'EVET (rr < %g)' % esik if r['fallback'] else 'hayır'}"]
+        if r.get("motor_uyari"):
+            detay.append(f"**Motor uyarısı:** {r['motor_uyari']}")
+        if r.get("hata"):
+            detay.append(f"**Hata:** {r['hata']}")
+        if r.get("gecersiz_atif"):
+            detay.append(f"**Geçersiz atıf:** {', '.join(r['gecersiz_atif'])}")
+        if r.get("uyari"):
+            detay.append(f"**Uyarı:** {r['uyari']}")
+        if r.get("sources_note"):
+            detay.append(f"**Kaynak notu:** {r['sources_note']}")
+        detay += ["", r["etiket"], "", r["text"], "", "Kaynaklar:"]
+        if r["sources"]:
+            detay += [f"- {s}" for s in r["sources"]]
+        else:
+            detay.append(f"- ({r.get('sources_note') or 'kaynak yok'})")
+        detay.append("")
 
-    lines = ["# Hibrit Yönlendirici Eval — KOVAN native → LightRAG fallback", "",
-             f"Tarih: {date.today().isoformat()} · Eşik: best_rr < {esik:g} → fallback · {nq} soru", "",
-             "| Soru | Motor | En iyi rr | Arama sn | Üretim sn | Toplam sn |",
-             "|---|---|---|---|---|---|"]
+    motor_etiket = args.motor or "config/varsayılan"
+    lines = ["# Hibrit Yönlendirici Eval — KOVAN (ikinci arama turu; LightRAG isteğe bağlı)", "",
+             f"Tarih: {date.today().isoformat()} · Eşik: best_rr < {esik:g} → ikinci tur · {nq} soru · motor: {motor_etiket}", "",
+             "| Soru | Motor | En iyi rr | Arama sn | Üretim sn | Toplam sn | Ret | Uyarı |",
+             "|---|---|---|---|---|---|---|---|"]
     for r in rows:
+        notlar = []
+        if r.get("hata"):
+            notlar.append(f"HATA: {r['hata']}")
+        if r.get("gecersiz_atif"):
+            notlar.append("geçersiz atıf: " + ", ".join(r["gecersiz_atif"]))
+        if r.get("uyari") and not r.get("gecersiz_atif"):
+            notlar.append(r["uyari"])
+        if r.get("motor_uyari"):
+            notlar.append(r["motor_uyari"][:120])
+        uy = " ".join(notlar).replace("|", "/") or "-"
         lines.append(f"| [{r['id']}] {r['soru'][:50]} | {r['motor']} | "
-                     f"{r['best_rr']:.2f} | {r['ret_s']} | {r['gen_s']} | {r['wall_s']} |")
+                     f"{r['best_rr']:.2f} | {r['ret_s']} | {r['gen_s']} | {r['wall_s']} | "
+                     f"{'EVET' if r['ret'] else 'hayır'} | {uy} |")
     fb = sum(1 for r in rows if r["fallback"])
-    red = sum(1 for r in rows if r["motor"] == "RED")
-    lines += ["", f"**Fallback tetiklenen soru:** {fb}/{nq} · **RED:** {red}", "",
+    red = sum(1 for r in rows if r["ret"])
+    hata = sum(1 for r in rows if str(r["motor"]).startswith("HATA"))
+    gec = sum(1 for r in rows if r.get("gecersiz_atif"))
+    lines += ["", f"**Fallback tetiklenen soru:** {fb}/{nq} · **RET:** {red} · **HATA:** {hata} · **Geçersiz atıf:** {gec}", "",
+              f"**Motor dağılımı:** {_eval_motor_ozet(rows)}", "",
               "---", "", "## Soru başına tam cevaplar", ""] + detay
-    rp = OUTD / "hibrit_eval.md"
-    rp.write_text("\n".join(lines), encoding="utf-8")
-    print("rapor:", rp, flush=True)
+    outp.write_text("\n".join(lines), encoding="utf-8")
+    print("rapor:", outp, flush=True)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
