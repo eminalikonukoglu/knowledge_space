@@ -231,3 +231,23 @@ Kaynak: `docs/tam_icerik_analizi_2026-12-23.md` ("her şey tüm her şeyiyle iş
 | requirements pinleri | ✅ | `onnxruntime==1.20.1` (markitdown import çöküşünü de düzeltti), `setuptools==80.10.2`, `ctranslate2==4.6.0`, `faster-whisper==1.2.1`, `pillow-heif==1.9.0`, `av==18.1.1`, `openpyxl==3.1.5`, `python-pptx==1.0.2`, `python-docx==1.2.0`, `mammoth==1.13.1`, `python-calamine==0.11.0`, `tree-sitter==0.27.0`, `tree-sitter-language-pack==2.2.0` |
 
 **Güncel (2026-12-23, 8. tur + 9. tur ekleri):** 90 eser · **56.050 chunk** (v2, vektör indeks) · 120.330 varlık · 91.314 ilişki · 117.631 kart · **30/30 kabul (eşik 0,33)** · **708 test** · kapsam **166 uzantı** (`.doc/.ppt/.xls` Office COM ile; RTF vurgu+tablo; `.tar.bz2/.xz/.bz2/.xz` arşivleri) + arşivler + medya · **5 bozuk kitabın OCR'ı: 4/5 bitti** (adaptive-control, aeroelasticity, aircraft-flight-dynamics-and-control, nonlinear-systems), `optimal-state-estimation` sürüyor → bitince yeniden gömme/indeks/graf/kart/kalibrasyon/eval veri hattı; 85 native PDF'in toplu yeniden dönüşümü gece işi · ayrıntı `docs/gece_raporu.md` §22, `docs/duzeltme_dogrulama_8_2026-12-23.md`.
+
+## 11. 5 ajanlı plan (2026-12-23) — Dalga 1 kod, Dalga 2 veri, Dalga 3 ölçüm
+
+Analiz raporunun 18 hatası (H1–H18) üç dalgada kapatıldı; ayrıntılı kapanış: `docs/plan_5_ajan_sonuc.md`.
+
+| Alan | Sonuç | Kanıt |
+|---|---|---|
+| Kimlik (H1) | 139 eser `kimlikler.json`: dogrulandi 128, insan-baksin 11, reddedildi 0; 16 ad düzeltme, 6 ayrılan | `docs/kimlik.md`, `docs/veri_guncelleme_2026-12-23.md` |
+| Cevap hattı (H2/H3/H5/H9/H10/H13/H15/H17) | `HATA-LLM` + `KOVAN-ret` + geçersiz atıf uyarısı görünür; LightRAG varsayılan değil → ikinci arama turu (çeviri+FTS5+graf kartları+rerank); `config.yaml` okunur | `docs/cevap_hatti.md`, `tests/test_cevap_hatti.py` |
+| Graf/indeks (H7/H8/H12/H16/H18) | 116.758 varlık / 87.984 ilişki (88 eser; çok kaynaklı 3.727/60; eş anlam 55); 892 bozuk satır karantina; `makine-ogrenmesi` 276 chunk; 29 eser (kişisel/belirsiz) graf/kart/paket/cevap dışı | `docs/graf_butunlugu.md`, `docs/veri_guncelleme_2026-12-23.md` |
+| Veri (Dalga 2) | 139 eser; `_all` 86.835×1024; lexical 137,2 MB; 114.179 kart; paylaşılan paket 110 kitap / 68.453 chunk; kanıt→sayfa %91,2; kart→sayfa %78,3 | `docs/veri_guncelleme_2026-12-23.md` |
+| Kurulum/güvenlik/ölçüm (H4/H11/H14/H6) | requirements cu126 kanalı + 202 pin (dry-run 202 paket); panel H11 (Host/Origin 403, anahtar 401, 200 MB 413, yarım yükleme 400+sil; 29 test); `test_medya` 3/3; **sınav seti 75**: doğru kaynak 45/50 · sadakat 0,856 · doğru ret 25/25 · HATA-LLM 0/75; eski 30 gerileme: 30/30 native, 0 ret/hata, beklenen kitap 25/30 | `docs/olcum.md`, `docs/sinav_seti.md`, `docs/panel.md` |
+| Test | Kapı 2: **925 test OK** (548 sn); Dalga 3'te `test_sinav.py` +4 test (25→29; toplam 929 beklenir) | — |
+
+**Güncel (2026-12-23 akşam):** 139 eser (paylaşılan paket 110) · **86.835 chunk** (v2, vektör+lexical) ·
+116.758 varlık / 87.984 ilişki (88 eser) · 114.179 kart · bağımsız sınav seti: doğru kaynak 45/50 ·
+sadakat 0,856 · doğru ret 25/25 · HATA-LLM 0/75 · eşik 0,33 (ayar seti kalibrasyonu örtüştü) ·
+**925 test** (Kapı 2) · açık: 22 eserin grafı, 7 bozuk-OCR, görsel tasvir, 11 insan-baksin kimlik,
+uzman kontrolü ≥20 cevap.
+

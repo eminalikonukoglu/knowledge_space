@@ -183,6 +183,21 @@ class SinavEvalTestleri(unittest.TestCase):
         self.assertFalse(se.kaynak_eslesme("kitap-a", "baskakitap-a s.1"))
         self.assertFalse(se.kaynak_eslesme("", "kitap-a s.1"))
 
+    def test_kart_girdileri_g_kart_etiketi_ve_tekil(self):
+        kartlar = [({"name": "Phugoid", "type": "OLGU", "text": "kart metni"}, 0.55),
+                   ({"name": "Phugoid", "type": "OLGU", "text": "kart metni"}, 0.40),
+                   {"name": "Uçak", "type": "UCUS_ARACI", "text": "ikinci kart"}]
+        g = se._kart_girdileri(kartlar)
+        self.assertEqual(len(g), 2)
+        self.assertEqual(g[0]["kaynak"], "G-kart: Phugoid (OLGU)")
+        self.assertEqual(g[0]["metin"], "kart metni")
+        self.assertEqual(g[1]["kaynak"], "G-kart: Uçak (UCUS_ARACI)")
+        self.assertEqual(se._kart_girdileri([]), [])
+        # hakem istemi G-kartlarını bağlamın parçası sayar
+        self.assertIn("G-kart", hp.SISTEM_ISTEMI)
+        blok = hp.kaynaklari_hazirla(g)
+        self.assertIn("G-kart: Phugoid", blok)
+
     def test_kaynak_satiri_sozluk_ve_hits_destegi(self):
         # Ajan 3 sonrası olası biçimler: sözlük kaynak listesi ya da ham hits
         self.assertEqual(se.kaynak_satiri({"book": "kitap-a", "p0": 2, "p1": 4, "rr": 0.8}),
@@ -215,6 +230,66 @@ class SinavEvalTestleri(unittest.TestCase):
         self.assertFalse(se.ret_mi(hata))  # hata ret sayılmaz
         self.assertTrue(se.hata_mi({"text": "", "error": "timeout"}))
         self.assertFalse(se.hata_mi({"motor": "KOVAN-native", "etiket": "[MOTOR: KOVAN-native]", "text": "cevap"}))
+
+    def test_ret_alanı_otoritedir_uzun_cevapta_gec_kalip_ret_saymaz(self):
+        # Dalga 3'te yakalanan hata: geçerli uzun cevabın sonundaki "kaynaklarda bulunmayan..."
+        # notu ret sayılmamalı; cevap hattının ret alanı (False) otoritedir.
+        uzun = ("## Doğrudan cevap\nKritik Mach sayısı ... [K1].\n" + "dolgu " * 300
+                + "\n**Kapsam dışı:** Bu soru için kaynaklarda bulunmayan hususlar (ör. viskoz etkiler).")
+        c = se.cevabi_normalle({"motor": "KOVAN-native", "etiket": "[MOTOR: KOVAN-native]",
+                                "text": uzun, "sources": ["kitap-a s.1 (rr=0.9)"], "ret": False,
+                                "gecerli": True, "tur": 1, "yol": "native"})
+        self.assertFalse(se.ret_mi(c))
+        # ret alanı yoksa (eski biçim) kalıp yalnız ilk 500 karakterde aranır
+        c2 = se.cevabi_normalle({"motor": "KOVAN-native", "text": uzun})
+        self.assertIsNone(c2["ret"])
+        self.assertFalse(se.ret_mi(c2))
+        c3 = se.cevabi_normalle({"motor": "KOVAN-native", "text": "Kaynaklarda yok. Bu soruya ilişkin yeterli kanıt yok."})
+        self.assertTrue(se.ret_mi(c3))
+        # gerçek ret: ret alanı True
+        c4 = se.cevabi_normalle({"motor": "KOVAN-ret", "etiket": "[MOTOR: KOVAN-ret — kaynak yetersiz]",
+                                 "text": "Kaynaklarda yok.", "ret": True, "sources": []})
+        self.assertTrue(se.ret_mi(c4))
+
+    def test_ajan3_cevap_bicimi_ret_uyari_ve_hata(self):
+        # Ajan 3 cevap hattı: KOVAN-ret / ret alanı / geçersiz atıf uyarısı / HATA-LLM
+        ret = se.cevabi_normalle({"motor": "KOVAN-ret", "etiket": "[MOTOR: KOVAN-ret — kaynak yetersiz]",
+                                  "text": "Kaynaklarda yok. Bu soruya ilişkin yeterli kanıt bulunamadı.",
+                                  "sources": [], "ret": True, "gecersiz_atif": [], "gecerli": False,
+                                  "tur": 2, "yol": "ret", "fallback": True, "hata": None})
+        self.assertTrue(se.ret_mi(ret))
+        self.assertFalse(se.hata_mi(ret))
+        self.assertEqual(ret["tur"], 2)
+        r2 = se.cevabi_normalle({"motor": "KOVAN-ret", "text": "baska metin", "ret": True, "sources": []})
+        self.assertTrue(se.ret_mi(r2))  # ret alanı True → metin kalıbına gerek yok
+        uy = se.cevabi_normalle({"motor": "KOVAN-native",
+                                 "etiket": "[MOTOR: KOVAN-native — UYARI: geçersiz atıf [K9]]",
+                                 "text": "Cevap [K1] ve [K9].", "sources": ["kitap-a s.1 (rr=0.80)"],
+                                 "ret": False, "gecersiz_atif": ["[K9]"], "gecerli": False,
+                                 "uyari": "UYARI: geçersiz atıf: [K9]", "tur": 1, "yol": "native",
+                                 "fallback": False, "hata": None})
+        self.assertFalse(se.ret_mi(uy))
+        self.assertFalse(se.hata_mi(uy))
+        d = se.satir_puanla({"id": "x", "tip": "cevaplanabilir", "beklenen_kaynaklar": ["kitap-a"],
+                             "kaynak_yer": "s.1"}, uy, None)
+        self.assertTrue(d["puan"]["dogru_kaynak"])
+        self.assertEqual(d["puan"]["gecersiz_atif"], ["[K9]"])
+        h = se.cevabi_normalle({"motor": "HATA-LLM", "etiket": "[MOTOR: HATA — LLM: timeout]",
+                                "text": "LLM hatası: timeout", "sources": [], "ret": False,
+                                "gecersiz_atif": [], "gecerli": False, "tur": 1, "yol": "hata",
+                                "fallback": False, "hata": "timeout"})
+        self.assertTrue(se.hata_mi(h))
+        self.assertFalse(se.ret_mi(h))
+        rows = [{"id": "x", "tip": "cevaplanabilir", "kategori": "", "soru": "s", "beklenen_kisa": "",
+                 "beklenen_kaynak": "kitap-a", "kaynak_yer": "s.1", "zorluk": "orta",
+                 "cevap": uy, "hata": False, "ret": False, "puan": d["puan"], "sure_sn": 0.1}]
+        o = se.ozet_hesapla(rows)
+        self.assertEqual(o["motor_dagilimi"], {"KOVAN-native": 1})
+        self.assertEqual(o["gecersiz_atif_sayisi"], 1)
+        self.assertEqual(o["gecersiz_atif_idler"], ["x"])
+        self.assertEqual(o["uyarili_sayisi"], 1)
+        self.assertEqual(o["tur_dagilimi"], {"1": 1})
+        self.assertEqual(o["ret_sayisi"], 0)
 
     def test_sahte_akis_uc_puan(self):
         """Doğru kaynak → doğru; cevapsız → ret; uydurma → sadakatsiz; HATA-LLM satırı."""
@@ -488,6 +563,26 @@ class HakemTestleri(unittest.TestCase):
         self.assertEqual(s["gerekce"], "kismi destek")
         self.assertIsNone(s["hata"])
         self.assertIn("ikinci-model", s["hakem_model"])
+
+    def test_hakem_bozuk_json_bir_kez_yeniden_dener(self):
+        cagri = {"n": 0}
+
+        def once_bozuk(prompt):
+            cagri["n"] += 1
+            if cagri["n"] == 1:
+                return "Üzgünüm, JSON üretemedim."
+            if "ÖNEMLİ" not in prompt:
+                return "yine bozuk"
+            return '{"sadakat_puan": 4, "desteklenmeyen_iddialar": [], "gerekce": "iyi"}'
+
+        s = hp.puanla("q", "cevap", [{"kaynak": "k", "metin": "m"}], llm=once_bozuk)
+        self.assertEqual(cagri["n"], 2)
+        self.assertEqual(s["sadakat_puan"], 4.0)
+        self.assertIsNone(s["hata"])
+        # iki denemede de bozuksa hata kalır
+        s2 = hp.puanla("q", "cevap", [{"kaynak": "k", "metin": "m"}], llm=lambda p: "bozuk")
+        self.assertIsNone(s2["sadakat_puan"])
+        self.assertTrue(s2["hata"])
 
     def test_puanla_llm_hatasi_ve_bozuk_yanit(self):
         def hata_llm(prompt):

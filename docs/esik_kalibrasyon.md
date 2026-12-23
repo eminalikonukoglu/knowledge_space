@@ -273,3 +273,22 @@ Pencere boyu deneyi (W/stride; aynı chunk v2 indeksi):
   `--questions` ile alırsa hata verir. Eşik yalnız ayar setiyle seçilir; sınav seti Dalga 3'te açılır.
 - Çıktı JSON'una `sorular_dosyasi` ve `sinav_seti_kullanilmadi: true` alanları eklendi.
 - Ayrıntılar: `docs/olcum.md` §1-2, `docs/sinav_seti.md`.
+
+## Dalga 3 ayar seti denemesi (2026-12-23 akşam, Ajan 5)
+
+İlk kez yeni **ayar seti** (`eval/ayar_seti.yaml`: 28 cevaplanabilir + 22 cevapsiz) ile koşuldu
+(sinav seti kullanılmadı; `sorular_dosyasi: ayar_seti.yaml`, `sinav_seti_kullanilmadi: true`;
+3 dk 15 sn; arşiv: `outputs/logs/_esik_bak_dalga3_20261223_180421/esik_kalibrasyon_dalga3_ortusuk.json|.md`):
+
+| Öğe | Değer |
+|---|---|
+| in-domain (n=28) | min **0,0715** (a018) · p5 0,1681 · medyan 0,9063 · max 0,9932 |
+| OOD (n=22) | min 0,0001 · medyan 0,0613 · p95 0,5611 · max **0,7475** (Rafale azami hızı sorusu) |
+| Güvenli aralık | **yok** (max_ood 0,7475 ≥ min_native 0,0715) · önerilen eşik `null` |
+| Mevcut 0,33 ile | in-domain **24/28** native (a018 0,0715 · a022 0,1635 · a011 0,1765 · a020 0,315 2. tura düşer) · OOD **19/22** fallback (3'ü eşik üstü: 0,3594 Leishman alıştırması · 0,5717 dizel BMEP · 0,7475 Rafale) |
+
+**Karar:** örtüşen deneme JSON/MD'si arşive alındı ve **mevcut 0,33 korundu** (yukarıdaki 2026-12-23
+sabahı 90 eserlik koşunun JSON/MD'si yedekten geri yüklendi: `onerilen_esik 0.33`, aralık
+[0.2584, 0.4289]; `hybrid_ask.etkin_esik()` → 0,33 'kalibrasyon'). Sınav seti ölçümü bu eşikle
+yapıldı (bkz. `docs/olcum.md` §4-5).
+

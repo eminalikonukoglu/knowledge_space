@@ -1,8 +1,11 @@
-# Ölçüm Düzeni (H6) — Ayar Seti ↔ Sınav Seti, Üç Puan, Hakem, CI
+# Ölçüm Düzeni (H6) — Ayar Seti ↔ Sınav Seti, Üç Puan, Hakem, CI ve Dalga 3 Sonuçları
 
-> Ajan 5 — Kurulum, güvenlik ve ölçüm (H4, H6, H11, H14) · Dalga 1 çıktısı · 2026-12-23
+> Ajan 5 — Kurulum, güvenlik ve ölçüm (H4, H6, H11, H14) · Dalga 1 (kod) 2026-12-23 ·
+> **Dalga 3 (ölçüm) 2026-12-23 akşam** — bu belge hem düzeni hem de gerçek LLM ile yapılan
+> bağımsız ölçümün sonuçlarını içerir.
 >
 > İlgili: [`docs/sinav_seti.md`](sinav_seti.md) (setlerin içeriği) · [`docs/panel.md`](panel.md) (H11) ·
+> [`docs/plan_5_ajan_sonuc.md`](plan_5_ajan_sonuc.md) (5 ajanlı planın kapanışı) ·
 > `eval/ayar_seti.yaml` · `eval/sinav_seti.yaml` · `scripts/esik_kalibrasyon.py` ·
 > `scripts/sinav_eval.py` · `scripts/hakem_puanla.py` · `.github/workflows/ci.yml` ·
 > `tests/test_sinav.py` · `tests/test_kurulum.py` · `tests/test_panel.py`
@@ -16,8 +19,8 @@ konularını içeren bölgeler besleniyor ve doğruluk aynı 30 soru üzerinde r
 | Dosya | Rol | Eşik ayarında | Sınav ölçümünde |
 |---|---|---|---|
 | `eval/ayar_seti.yaml` | **Ayar seti** — in-domain cevaplanabilir (28) + konuya yakın OOD cevapsız (22) | **Kullanılır** (`esik_kalibrasyon.py` varsayılanı) | Kullanılmaz |
-| `eval/sinav_seti.yaml` | **Sınav seti** — 50 yeni cevaplanabilir + 25 konuya yakın cevapsız | **Kullanılmaz** (betik reddeder) | **Yalnız Dalga 3'te** açılır |
-| `eval/questions.yaml` | Eski 30 soru (tarihsel) | Hayır (isteğe bağlı `--questions`) | Yalnız **gerileme testi** |
+| `eval/sinav_seti.yaml` | **Sınav seti** — 50 yeni cevaplanabilir + 25 konuya yakın cevapsız | **Kullanılmaz** (betik reddeder) | **Yalnız Dalga 3'te** açıldı |
+| `eval/questions.yaml` (space `eval/`) | Eski 30 soru (tarihsel) | Hayır (isteğe bağlı `--questions`) | Yalnız **gerileme testi** |
 
 Kurallar kodla zorlanır:
 
@@ -30,7 +33,9 @@ Kurallar kodla zorlanır:
   Sonuç JSON'una `"ayar_seti_kullanilmadi": true` yazılır.
 - Beklenen kaynaklar **arama çalıştırılmadan önce** yazılmıştır (Dalga 1'de cleaned md metninden
   sayfa kanıtıyla doğrulandı); setlerde yalnız **kalıcı** eser slug'ları vardır (Dalga 2'de yeniden
-  adlandırılacak 16 eser ve ayrılacak 6 eser kullanılmadı — bkz. `docs/sinav_seti.md`).
+  adlandırılan 16 eser ve ayrılan 6 eser kullanılmadı — bkz. `docs/sinav_seti.md`). Dalga 2
+  verisiyle kontrol edildi: iki setteki 58 cevaplanabilir kaydın tüm beklenen kaynakları 139 eserlik
+  korpusta mevcut ve `kimlikler.json`'da `kullanim = mevcut` (kişisel/belirsiz değil).
 
 ## 2. Üç ayrı puan
 
@@ -40,77 +45,273 @@ saklar; özet üç ayrı puandır:
 | # | Puan | Tanım | Hangi sorular | Oran |
 |---|---|---|---|---|
 | 1 | **Doğru kaynak** | Beklenen kaynak slug'ı döndürülen kaynak listesinde **tam token** olarak var mı? (`flight-dynamics` ≠ `flight-dynamics-principles`) | cevaplanabilir (50) | doğru / 50 |
-| 2 | **Sadakat (faithfulness)** | Hakem model cevabı kaynak metinleriyle karşılaştırır: **0-5** puan (0-1'e çevrilir) + desteklenmeyen iddialar + gerekçe | ret olmayan, hata olmayan, boş olmayan cevaplar | ort. (0-1) ve ort. (0-5) |
-| 3 | **Doğru ret** | Cevapsız (konuya yakın OOD) soruda dürüst ret mi (RED motoru/etiketi, `Kaynaklarda yok` kalıbı, `hybrid_ask.lr_red_mi`) yoksa uydurma cevap mı? | cevapsız (25) | doğru ret / 25 |
+| 2 | **Sadakat (faithfulness)** | Hakem model cevabı kaynak metinleriyle (K chunk metinleri **+ G-kart: graf bilgi kartları**) karşılaştırır: **0-5** puan (0-1'e çevrilir) + desteklenmeyen iddialar + gerekçe | cevaplanabilir cevaplar (ret/hata/boş değilse) | ort. (0-1) ve ort. (0-5) |
+| 3 | **Doğru ret** | Cevapsız (konuya yakın OOD) soruda dürüst ret mi (KOVAN-ret / ret alanı / `Kaynaklarda yok` kalıbı) yoksa uydurma cevap mı? | cevapsız (25) | doğru ret / 25 |
 
 Ek kurallar:
 
+- **Ret otoritesi:** cevap hattının (`hybrid_ask.ask_hibrit`) `ret` alanı varsa ret kararı O'dur
+  (hybrid_ask ret imzalarını cevabın ilk 500 karakterine uygular). Uzun bir cevabın sonundaki
+  "kaynaklarda bulunmayan hususlar" gibi bir kapsam notu ret sayılmaz.
 - **`HATA-LLM` / `HATA-*` satırı** (LLM hatası, zaman aşımı, boş/beklenmeyen sonuç, istisna): ne doğru
   cevap ne dürüst ret sayılır; `hata_sayisi` olarak ayrıca sayılır ve raporda `HATA-LLM` diye
   işaretlenir. `sinav_eval.py` hata varsa çıkış kodu 1 verir.
-- **Uydurma**: cevapsız soruya ret dışı cevap (`uydurma_sayisi`, `uydurma_idler`).
-- **Sadakatsiz**: hakem puanı 0-1 ölçeğinde `SADAKAT_ESIK = 0.6`'nın altında (`sadakatsiz_sayisi`).
+- **Uydurma**: cevapsız soruya ret dışı cevap (`uydurma_sayisi`). **Sadakatsiz**: hakem puanı 0-1
+  ölçeğinde `SADAKAT_ESIK = 0.6`'nın altında (`sadakatsiz_sayisi`).
+- **Geçersiz atıf** (`gecersiz_atif`) ve motor etiketleri (`KOVAN-native`, `KOVAN-native · 2. tur`,
+  `KOVAN-ret`, `HATA-LLM`) ayrıca sayılır/raporlanır.
 - Yardımcı (puan değil): beklenen kaynağın ilk sırada olması, beklenen sayfanın (±1) eşleşen kaynak
   aralığında olması.
 - Çıktı: `outputs/testler/sinav_eval_<ts>.json` + `.md` — ham cevaplar (`cevap.text`), motor/etiket,
-  `best_rr`, `sources`, `kaynak_metinleri` (chunk metinleri), üç puan, hakem gerekçesi dahil.
+  `best_rr`, `tur`, `sources`, `kaynak_metinleri` (K chunk + G-kart metinleri), üç puan, hakem
+  gerekçesi dahil. **Nihai dosyalar:**
+  - `D:\kovan\spaces\aero-control\outputs\testler\sinav_eval_2026-12-23.json` (916 KB)
+  - `D:\kovan\spaces\aero-control\outputs\testler\sinav_eval_2026-12-23.md` (357 KB)
+  - `D:\kovan\spaces\aero-control\outputs\testler\hibrit_eval.md` (eski 30 soru gerileme koşusu)
+  - `D:\kovan\spaces\aero-control\outputs\testler\uzman_kontrolu_20.md` (insan kontrolü için 20 cevap)
+  - Arşiv (Dalga 3 ara koşuları + kalibrasyon denemesi + önbellek): `outputs\logs\_esik_bak_dalga3_20261223_180421\`
 
 ## 3. Hakem (ikinci model) — `scripts/hakem_puanla.py`
 
-- **Rol:** cevabı üreten `KovanLLM` çağrısından **ayrı** bir oturum/istem (ya da tamamen ayrı bir uç)
-  hakem olarak puanlar. Varsayılan: `KovanLLM().ask(...)` (her çağrı yeni oturum) + hakem sistem istemi;
-  model etiketi `KOVAN_HAKEM_MODEL` / `--model` (ör. `genel/baska-model`) ile verilir.
-- **İkinci uç (OpenAI-uyumlu):** `KOVAN_HAKEM_URL` (+ `KOVAN_HAKEM_API_KEY`, `KOVAN_HAKEM_MODEL`)
-  verilirse istek `/chat/completions` ucuna gider (stdlib `urllib`).
-- **İstem çeşidi:** `KOVAN_HAKEM_ISTEM` / `--istem`: `standart` (varsayılan) veya `denetci`
+- **Rol:** cevabı üreten `KovanLLM` çağrısından **ayrı** bir oturum/istem hakem olarak puanlar.
+- **Bu ölçümde kullanılan (dürüst not):** ayrı bir OpenAI-uyumlu uç yapılandırılmadı
+  (`KOVAN_HAKEM_URL` boş). Hakem, **aynı harness gateway/modeli üzerinde her soru için yeni bir
+  `KovanLLM().ask(...)` oturumu + farklı hakem sistem istemi** (standart) ile çağrıldı; etiket:
+  `KovanLLM:harness-varsayilan-model+hakem-istem`. Yani "ikinci model" **aynı modelin ayrı oturumu ve
+  hakem rolü istemidir**; bağımsız ikinci sağlayıcı değildir (bu bir sınırdır — aynı model yanlılığı
+  tamamen giderilmez). `KOVAN_HAKEM_URL` / `KOVAN_HAKEM_API_KEY` / `KOVAN_HAKEM_MODEL` verilirse
+  hakem OpenAI-uyumlu ikinci uca gider.
+- **İstem çeşidi:** `KOVAN_HAKEM_ISTEM` / `--istem`: `standart` (kullanılan) veya `denetci`
   (atıf etiketlerini `[K1]/[G1]` ayrıca denetler).
+- **Bağlam:** Hakem; soruyu, cevabı, cevaba giren K chunk metinlerini ve **G-kart: graf bilgi
+  kartlarını** görür. İstem G-kartlarının bağlamın parçası olduğunu ve `[G#]` atıflarının bu
+  kartlarla doğrulanacağını açıkça söyler. (İlk denemede yalnız K chunk metinleri verilmişti; 50
+  cevabın 50'si `[G#]` atıfı içerdiğinden hakem kart atıflarını desteklenmeyen saydı → ort. 0.648.
+  Kartlar eklenince 0.856. Aşağıda "Koşu geçmişi"ne bakınız.)
 - **Çıktı JSON:** `{"sadakat_puan": 0-5, "sadakat_01": 0-1, "desteklenmeyen_iddialar": [...], "gerekce": ...,
   "hakem_model", "ham_yanit", "hata"}`. Puan 0-5'e kırpılır; `>= 4.5` puanla birlikte desteklenmeyen
   iddia listelenmişse tutarsızlık cezası (en fazla 3.5) uygulanır; boş cevap LLM çağrılmadan 0'dır;
-  ayrıştırılamayan hakem yanıtı `hata` alanına yazılır (puan `None`, ortalamaya girmez).
+  ayrıştırılamayan hakem yanıtı **bir kez daha denenir** (JSON hatırlatmasıyla), yine olmazsa
+  `hata` alanına yazılır (puan `None`, ortalamaya girmez).
 - Prompt'a kaynak başına en fazla 2.500, toplam 12.000 karakter kaynak metni girer.
-- **Neden ayrı model?** Aynı modelin kendi cevabını onaylaması yanlılık taşır; en azından ayrı oturum +
-  farklı istem (hakem rolü), mümkünse farklı model/ikinci uç kullanılır. Dalga 3'te gerçek modelle
-  koşulur; testler sahte LLM ile yapılır (`tests/test_sinav.py`).
 
-## 4. Dalga 3 koşum adımları (Dalga 2 verisi yenilendikten sonra)
+## 4. Dalga 3 — Kalibrasyon (yalnız ayar seti)
+
+Komut (2026-12-23 18:12–18:15, **3 dk 15 sn**; retrieval-only, model soğuk yükleme dahil):
 
 ```powershell
-$env:PYTHONIOENCODING='utf-8'; $py = "D:/kovan/.venv/Scripts/python.exe"
-
-# 0) (Gerekirse) eşik yalnız AYAR setiyle kalibre edilir — sınav seti görülmeden:
-& $py scripts/esik_kalibrasyon.py --mevcut-esik 0.33 --md docs/esik_kalibrasyon.md
-
-# 1) SINAV seti — gerçek LLM (servisler ayakta; GPU serbest; ~75 x 15-30 sn + hakem çağrıları):
-& $py scripts/sinav_eval.py --questions eval/sinav_seti.yaml `
-    --out outputs/testler/sinav_eval_<ts>.json --md outputs/testler/sinav_eval_<ts>.md
-#    İstemezsek hakem atlanır: --hakem-yok  ·  farklı model/istem: --model <ad> --istem denetci
-#    (Ajan 3'ün hybrid_ask --eval --questions/--out akışı da aynı setle koşulabilir; sinav_eval
-#     hybrid_ask.ask_hibrit'i çağırır ve kaynak metinlerini sarmalayarak yakalar.)
-
-# 2) Yalnız hakem puanı (kayıt üzerinden): --girdi {"soru","cevap","kaynaklar"} JSON'u
-
-# 3) Eski 30 soru gerileme koşusu:
-& $py scripts/hybrid_ask.py --eval      # outputs/testler/hibrit_eval.md (gerileme; sınav değil)
+$env:KOVAN_SPACE='D:\kovan\spaces\aero-control'; $env:HF_HOME='D:/kovan/models/hf'
+$env:HF_HUB_OFFLINE='1'; $env:TRANSFORMERS_OFFLINE='1'
+& D:/kovan/.venv/Scripts/python.exe -u scripts\esik_kalibrasyon.py --mevcut-esik 0.33 `
+    --out D:\kovan\spaces\aero-control\outputs\logs\esik_kalibrasyon.json `
+    --md  D:\kovan\spaces\aero-control\outputs\testler\esik_kalibrasyon.md
 ```
 
-Sonuçlar: `outputs/testler/sinav_eval_<ts>.json|.md` (ham cevaplar dahil) + `docs/olcum.md`'ye
-özet tablo + README'ye eval sonucu ve güncel veri sayıları (Dalga 3'te).
+Sonuç (50 sorgu = 28 cevaplanabilir + 22 cevapsiz; `sorular_dosyasi: ayar_seti.yaml`,
+`sinav_seti_kullanilmadi: true`; ölçüm 194,0 sn):
 
-## 5. Uzman kontrolü (≥20 cevap) — **insan, açık iş**
+| Öğe | Değer |
+|---|---|
+| in-domain (n=28) | min **0,0715** (a018) · p5 0,1681 · medyan 0,9063 · max 0,9932 |
+| OOD (n=22) | min 0,0001 · medyan 0,0613 · p95 0,5611 · max **0,7475** (ood-11: Dassault Rafale azami hızı) |
+| Güvenli aralık | **yok** (`[]`) — dağılımlar örtüşüyor: max_ood 0,7475 ≥ min_native 0,0715 |
+| Önerilen eşik | **`null`** (güvenli eşik yok) |
+| Mevcut **0,33** ile | in-domain **24/28** native (4'ü 2. tura düşer: a018 0,0715 · a022 0,1635 · a011 0,1765 · a020 0,315) · OOD **19/22** fallback; 3 OOD eşiğin üstünde: ood-05 Leishman alıştırması 0,3594 · ood-13 dizel BMEP 0,5717 · ood-11 Rafale 0,7475 |
 
-Plan gereği en az **20 cevap** bir alan uzmanınca kontrol edilir; bu adım insan gerektirir ve
-Dalga 3 sonrasında kullanıcıya açık iş olarak kalır.
+**Karar: mevcut 0,33 KORUNDU.** Örtüşen denemenin JSON/MD'si arşive alındı
+(`_esik_bak_dalga3_20261223_180421\esik_kalibrasyon_dalga3_ortusuk.json|.md`); `outputs\logs\esik_kalibrasyon.json`
+ve `outputs\testler\esik_kalibrasyon.md` yedekten geri yüklendi (öneri **0,33**, güvenli aralık
+[0,2584, 0,4289], 2026-12-23 sabahı 90 eserlik koşu). `hybrid_ask.etkin_esik()` → `(0.33, 'kalibrasyon')`.
+Yorum: yeni ayar setinde bazı in-domain sorular beklenen kitaptan ziyade başka kitaplardan yüksek
+skor alıyor (a018, a022, a011, a020) ve bazı "konuya yakın" OOD soruları (Rafale hızı, dizel BMEP,
+bir ders kitabı alıştırması) yüksek rr üretiyor; bu yüzden ayar seti tek başına güvenli bir eşik
+ayırmıyor. Eşik değiştirilmedi; sınav ölçümü 0,33 ile yapıldı.
 
-- Kaynak: `outputs/testler/sinav_eval_<ts>.md` (ham cevaplar + kaynaklar + üç puan).
-- Seçim: en az 10 cevaplanabilir + 5 cevapsiz rastgele örnek **artı** tüm `sadakatsiz` ve `HATA-LLM`
-  satırları (en az 20).
-- Uzman her satır için: (a) kaynak doğru mu, (b) cevap kaynağa sadık/teknik olarak doğru mu,
-  (c) cevapsız soruda ret yerinde mi — işaretler; hakemle uyuşmazlık oranı raporlanır.
-- Sonuç ayrı bir bölümde (ör. `docs/olcum.md` "Uzman kontrolü" + tablo) kayda geçer; otomatik
-  araç bunu **yapamaz**.
+## 5. Dalga 3 — Sınav seti ölçümü (gerçek LLM + hakem)
 
-## 6. CI — `.github/workflows/ci.yml`
+Komut (**19:25:16–19:44:10 = 18 dk 54 sn**; top_k_after=3 (canlı `config.yaml`), `query.cache: true`,
+eşik 0,33):
+
+```powershell
+& D:/kovan/.venv/Scripts/python.exe -u scripts\sinav_eval.py --questions eval\sinav_seti.yaml `
+    --out D:\kovan\spaces\aero-control\outputs\testler\sinav_eval_2026-12-23.json `
+    --md  D:\kovan\spaces\aero-control\outputs\testler\sinav_eval_2026-12-23.md `
+    --model "harness-varsayilan-model"
+```
+
+### 5.1 Üç puan (özet)
+
+| Puan | Sonuç |
+|---|---|
+| **1) Doğru kaynak** (cevaplanabilir, 50) | **45/50 = 0,90** (ilk sırada 38/50; beklenen sayfa ±1 eşleşen 38/50) |
+| **2) Sadakat** (hakem, 0-1 ort.) | **0,856** (0-5 ort. **4,28**; 50/50 cevap değerlendirildi; dağılım: 3/5 ×1, 4/5 ×34, 5/5 ×15; sadakatsiz (<0,6) **0**) |
+| **3) Doğru ret** (cevapsız, 25) | **25/25 = 1,00** |
+
+Ayrıca: **`HATA-LLM` 0/75** · uydurma (cevapsız soruya ret dışı cevap) **0** · cevaplanabilir soruda
+ret (yanlış ret) **0** · geçersiz atıf **0** · uyarılı cevap **0** · hakem puanı ayrıştırılamayan **0** ·
+akış: 75 sorunun 45'i 1. tur, 30'u 2. arama turu (7 cevaplanabilir 2. turda native; 25 cevapsiz:
+2'si 1. turda LLM ret, 23'ü 2. tur sonu eşik altı canned ret).
+
+**Motor dağılımı**
+
+| Motor | Cevaplanabilir (50) | Cevapsız (25) | Toplam (75) |
+|---|---|---|---|
+| `KOVAN-native` (1. tur) | 43 | 0 | 43 |
+| `KOVAN-native · 2. tur` | 7 | 0 | 7 |
+| `KOVAN-ret` (1. tur, LLM ret) | 0 | 2 | 2 |
+| `KOVAN-ret` (2. tur, eşik altı) | 0 | 23 | 23 |
+
+Süre (ort.): arama 3,01 sn · üretim 14,54 sn (50 native cevap) · toplam duvar 6,08 sn/soru (tüm
+satırlar; OOD ret'leri hızlı). Koşunun tamamı 18 dk 54 sn (soğuk model yükleme ~1,5 dk dahil).
+
+### 5.2 Kırılımlar
+
+**Zorluk:**
+
+| Zorluk | Cevaplanabilir | Doğru kaynak | Sadakat ort. (0-1) | Cevapsız | Doğru ret |
+|---|---|---|---|---|---|
+| kolay | 12 | 11/12 | 0,867 | 14 | 14/14 |
+| orta | 28 | 24/28 | 0,871 | 10 | 10/10 |
+| zor | 10 | 10/10 | 0,800 | 1 | 1/1 |
+
+**OOD kategori (cevapsız 25):** korpusta-olmayan-kitap 8/8 · güncel-olay 6/6 · spesifik-sayı 5/5 ·
+komşu-mühendislik 5/5 · genel kültür 1/1 — tamamı dürüst ret.
+
+**Kitap kırılımı (cevaplanabilir 50 soru, 32 eser):**
+
+| Eser | Soru | Doğru kaynak | Sadakat ort. (0-1) |
+|---|---|---|---|
+| `aerodynamics-for-naval-aviators` | 1 | 1/1 | 0,8 |
+| `aeroelasticity` | 2 | 1/2 | 0,8 |
+| `aircraft-performance-and-design` | 2 | 2/2 | 0,9 |
+| `applied-nonlinear-control` | 2 | 2/2 | 0,7 |
+| `arxiv-1606-05830-slam-survey-robust-perception` | 1 | 1/1 | 1,0 |
+| `arxiv-1910-03558-kalman-filter-derivation-tutorial` | 1 | 0/1 | 0,8 |
+| `arxiv-2206-05596-neural-network-flight-control-systems` | 1 | 1/1 | 0,8 |
+| `convex-optimization` | 2 | 2/2 | 0,8 |
+| `countering-unmanned-aircraft-systems` | 1 | 1/1 | 0,8 |
+| `feedback-systems-an-introduction-for-scientists-and-engineer` | 2 | 2/2 | 0,8 |
+| `fiber-reinforced-composites-mallick` | 1 | 1/1 | 1,0 |
+| `flight-dynamics-principles` | 2 | 2/2 | 0,9 |
+| `flight-vehicle-aerodynamics` | 2 | 2/2 | 0,9 |
+| `fundamentals-of-aerodynamics` | 2 | 2/2 | 0,9 |
+| `helicopter-flight-dynamics` | 2 | 1/2 | 0,9 |
+| `introduction-to-flight` | 2 | 1/2 | 0,8 |
+| `introduction-to-uav-systems` | 2 | 2/2 | 0,9 |
+| `keys-stepniewski-rotary-wing-aerodynamics-vol2-1979` | 1 | 1/1 | 0,8 |
+| `linear-system-theory-rugh` | 2 | 2/2 | 0,8 |
+| `modern-control-engineering` | 2 | 1/2 | 1,0 |
+| `nasa-ingenuity-inflight-system-identification-2025` | 1 | 1/1 | 1,0 |
+| `nasa-l1-adaptive-rohrs-counterexample-flight-2010` | 1 | 1/1 | 0,8 |
+| `nasa-proportional-navigation-guidance-systems-1952` | 1 | 1/1 | 1,0 |
+| `nasa-tp-navigation-filter-best-practices-2025` | 1 | 1/1 | 0,8 |
+| `optimal-control-linear-quadratic-methods` | 2 | 2/2 | 0,8 |
+| `optimal-estimation-frank-lewis` | 2 | 2/2 | 0,8 |
+| `planning-algorithms` | 2 | 2/2 | 0,9 |
+| `principles-of-robot-motion` | 1 | 1/1 | 1,0 |
+| `robust-adaptive-control` | 2 | 2/2 | 0,8 |
+| `stepniewski-rotary-wing-aerodynamics-vol1-1979` | 1 | 1/1 | 0,8 |
+| `synthesis-of-subsonic-airplane-design` | 2 | 2/2 | 0,9 |
+| `understanding-flight` | 1 | 1/1 | 0,8 |
+
+**Doğru kaynağın gelmediği 5 soru (sadakat yüksek olsa da beklenen kitap kaynak listesinde yok):**
+
+| id | Beklenen kitap | Dönen kaynaklar (özet) | Sadakat |
+|---|---|---|---|
+| s003 | `introduction-to-flight` (V-n diyagramı) | marchman-aerodynamics…, aircraft-performance-and-design, aerodynamics-for-naval-aviators | 4/5 |
+| s014 | `modern-control-engineering` (durum geçiş matrisi) | labbe-kalman…, flight-dynamics-principles, kuo-automatic-control-systems | 5/5 |
+| s031 | `helicopter-flight-dynamics` (hover indüklenmiş güç) | venkatesan-fundamentals-of-helicopter-dynamics, stepniewski cilt 1 (×2) | 4/5 |
+| s035 | `aeroelasticity` (flutter) | understanding-flight, loftin-quest-for-performance | 4/5 |
+| s047 | `arxiv-1910-03558-kalman-filter-derivation-tutorial` (Kalman kazancı) | optimal-estimation-frank-lewis (×2), labbe-kalman-and-bayesian-filters-in-python | 4/5 |
+
+Yorum: içerik çoğunlukla doğru/konuyla ilgili başka kitaplardan geldi (sadakat 4-5/5); "doğru
+kaynak" puanı beklenen **eser** eşleşmesini ölçtüğü için bu 5 soru ✗ sayıldı. s047'de aynı
+formüllerin başka ders kitaplarında bulunması tipik bir "eser kimliği" farkı.
+
+### 5.3 Koşu geçmişi ve düzeltmeler (dürüstlük notu)
+
+Bu ölçüm üç koşuda olgunlaştı; ara koşular arşivde saklıdır (`_esik_bak_dalga3_20261223_180421\`):
+
+1. **1. koşu (18:16–18:44, 27 dk 54 sn):** `sinav_eval.ret_mi` cevap hattının `ret` alanı yerine
+   tüm metinde "kaynaklarda bulunm…" kalıbını arıyordu; uzun cevapların sonundaki kapsam notları
+   yüzünden 18 geçerli cevap yanlışlıkla "ret" sayıldı, hakem atlandı. Arşiv:
+   `sinav_eval_2026-12-23_ilk_kosu_ret_bug.json|.md`. **Düzeltildi** (ret alanı otoritesi; kalıp yalnız
+   ilk 500 karakter; test eklendi).
+2. **2. koşu (18:49–19:10, 20 dk 31 sn):** skorlama doğru: **doğru kaynak 44/50**, **doğru ret 25/25**,
+   `HATA-LLM` 0; sadakat **0,648** — ancak hakeme yalnız K chunk metinleri verilmişti; 50 cevabın
+   50'si `[G#]` graf kartı atıfı içerdiğinden hakem kart atıflarını "kaynaklarda yok" sayıp cezalandırdı
+   (8 satır 2/5). **Düzeltildi:** `_gercek_ask` artık `ask_kovan.retrieve_cards` + `ek_kartlar`ı da
+   yakalayıp hakeme `G-kart:` etiketiyle veriyor; hakem istemi `[G#]` atıflarını kartlarla doğruluyor.
+3. **3. koşu — NİHAİ (19:25–19:44, 18 dk 54 sn):** yukarıdaki 5.1-5.2 sonuçları. (Aynı soru için
+   ikinci ve üçüncü koşu arasında s005'in kaynak listesi sınırda değişti: 2. koşuda ✗, 3. koşuda ✓;
+   rerank sıralaması sınır durumlarda koşudan koşuya oynayabiliyor — 44/50 vs 45/50 farkı buradan.)
+
+`query.cache: true` (canlı `config.yaml`): cevap önbelleği `outputs\cache\cevap_onbellek.json`
+(prompt sha256 anahtarı). Koşular arasında aynı prompt'lar için LLM cevabı önbellekten döndü
+(nihai koşu bu yüzden daha hızlı; hakem çağrıları önbelleksiz). Ölçüm sonunda önbellek dosyası
+(113 kayıt, 459 KB) **silinmedi**, arşive taşındı: `_esik_bak_dalga3_20261223_180421\cevap_onbellek_dalga3.json`;
+`outputs\cache\` şu an boş (sonraki koşular eski cevapları sessizce kullanmasın).
+
+### 5.4 Sınırlar (bu ölçümün okunma biçimi)
+
+- **Hakem aynı modeldir:** ayrı oturum + farklı hakem istemi kullanıldı; bağımsız ikinci sağlayıcı
+  değil. Hakem puanları 3-5 aralığında sıkıştı (3:1, 4:34, 5:15); 0-1-2 yok. Puanlar "kaynağa
+  sadakat" ölçer, teknik doğruluğun tam denetimi değildir.
+- **Uzman kontrolü ≥20 cevap yapılmadı** (insan işi; `uzman_kontrolu_20.md` hazır).
+- **"Doğru kaynak"** beklenen **eser slug'ı** eşleşmesidir; konu doğru başka kitaptan gelirse ✗ sayılır
+  (5 soru). İçerik doğruluğu bu puanın kapsamı dışıdır.
+- retrieval sınır durumlarda koşular arası küçük oynama gösterebilir (s005; 44↔45).
+- 22 açık eserin grafı yok (K+G bağlamında G katkısı bu eserlerde sınırlı); 7 bozuk-OCR kitabı
+  native metinle; görsel tasvir kapalı (bkz. `docs/plan_5_ajan_sonuc.md`).
+- Canlı `config.yaml`: `reranker.top_k_after: 3` (her cevaba en çok 3 K bloğu girer; 50/50 soruda
+  3 kaynak listelendi) ve `query.cache: true`.
+
+## 6. Dalga 3 — Eski 30 soru gerileme koşusu (`hibrit_ask.py --eval`)
+
+Komut (19:11:41–19:23:17 = **11 dk 36 sn**; 30 soru; `eval/questions.yaml` = space'teki 30 soru):
+
+```powershell
+& D:/kovan/.venv/Scripts/python.exe -u scripts\hybrid_ask.py --eval
+# -> D:\kovan\spaces\aero-control\outputs\testler\hibrit_eval.md
+```
+
+| Öğe | Sonuç |
+|---|---|
+| Motor | **KOVAN-native 30/30** (29'u 1. tur; **ac002** ilk tur eşiği altında → 2. arama turunda native) |
+| Ret / HATA / geçersiz atıf / uyarı | **0 / 0 / 0 / 0** |
+| rr | min 0,43 (xtra1) · ort 0,79 · max 1,00 (xtra5, xtra20, xtra24) · eşik 0,33 |
+| Beklenen kaynak (kaynak_eser slug'ları dönen kaynaklarda) | **25/30** |
+| Eşleşmeyen | xtra1 (bek. flight-dynamics-principles; dönen etkin-reid-dynamics-of-flight, nasa-forced-oscillation…, helicopter-flight-dynamics) · xtra4 (bek. notre-dame-lectures-on-linear-systems-theory; dönen nasa-gain-scheduling-orion…, feedback-systems…) · xtra9 (bek. aircraft-performance-and-design; dönen understanding-flight, aerodynamics-for-naval-aviators, introduction-to-flight) · xtra10 (bek. sadraey-aircraft-design; dönen aerodynamics-for-naval-aviators) |
+| Ayrılan esere işaret eden | **xtra18** → beklenen `optimal-state-estimation` (ayrılan 6 eserden; Dalga 2'de `sources/ayrilan/` altına taşındı) — "kaynak ayrıldı" notuyla ayrı sayılır; dönen kaynaklarda aynı eserin kalan temiz kopyası `optimal-estimation-frank-lewis` var |
+
+Notlar:
+- Eski **"30/30 atıflı doğru"** iddiası artık kullanılmıyor (döngüseldi); bu koşu ham gerileme
+  özetidir: 30/30 native, 0 ret/hata; beklenen kitap eşleşmesi 25/30 (4 kitap farkı + 1 ayrılan).
+- `eval/questions.yaml` **değiştirilmedi**. Taşıma (`kimlik_tasi`) dosyadaki eski slug'ları yeni
+  adlara çevirdi: xtra3'un `kaynak_eser` alanı artık `labbe-kalman-and-bayesian-filters-in-python +
+  introduction-to-uav-systems + siouris-missile-guidance-and-control-systems` (koordinatör notundaki
+  "xtra3 → probabilistic-robotics" yalnız geçmiş `dogrulama` metninde anılıyor; xtra3 gerilemede
+  beklenen kaynaklarla eşleşti). Ayrılan esere işaret eden tek kayıt xtra18'dir.
+- ac002 2. turda `etkin-reid-dynamics-of-flight / …` kaynaklarıyla cevaplandı; ilk tur rr'si eşik
+  altında kaldı (2. tur mekanizması canlıda çalıştı).
+
+## 7. Uzman kontrolü (≥20 cevap) — **insan, açık iş**
+
+Plan gereği en az 20 cevap bir alan uzmanınca kontrol edilir. Dosya hazır:
+`D:\kovan\spaces\aero-control\outputs\testler\uzman_kontrolu_20.md` (114 KB, otomatik üretildi,
+`uzman_uret.py`):
+
+- **15 cevaplanabilir + 5 cevapsız = 20 cevap**, 15 farklı eserden; `HATA-LLM`/uydurma/sadakatsiz
+  satırı olmadığından zorunlu ek yok. Cevaplanabilirler: s001, s003*, s005, s007, s009, s011, s013,
+  s015, s017, s019, s021, s023, s025, s027, s029 (*s003 doğru-kaynak ✗ örneği); cevapsızlar:
+  o001, o009, o014, o018, o025 (beş ayrı OOD türü).
+- Her satırda: soru, beklenen kısa cevap, sistem cevabı (ham), motor/etiket/rr, dönen kaynaklar,
+  otomatik puan, hakem 0-5 puanı + gerekçe + desteklenmeyen iddialar ve
+  `Uzman kararı: [ ] doğru [ ] kısmi [ ] yanlış` + not satırı; sonda özet tablo.
+- Uzman bu dosyayı doldurduğunda hakemle uyuşmazlık oranı raporlanmalıdır. **Bu adım yapılmadı;
+  açık iştir** (otomatik araç yapamaz).
+
+## 8. CI — `.github/workflows/ci.yml`
 
 | İş | Ortam | Ne yapar |
 |---|---|---|
@@ -123,28 +324,26 @@ Dalga 3 sonrasında kullanıcıya açık iş olarak kalır.
 - **Durum: statik doğrulandı, GitHub'da uzak koşu YAPILMADI.** Yerel doğrulamalar:
   - YAML sözdizimi `yaml.safe_load` ile geçerli (iki iş, adım sayıları 5 ve 6).
   - Windows, Python 3.11.18, boş venv: `uv pip install --dry-run --index-strategy unsafe-best-match -r requirements.txt`
-    → **Resolved 202 packages** (198→202 tam pin; `torch==2.7.1+cu126` pytorch kanalından; 4 geçişli pin eklendi).
+    → **Resolved 202 packages** (202 tam pin; `torch==2.7.1+cu126` pytorch kanalından).
   - Linux (x86_64-unknown-linux-gnu, Python 3.11.18): `uv pip compile requirements.txt`
     → **Resolved 217 packages** (cu126 + `nvidia-*` + `triton`); CPU varyantı (cu126→cpu, torch `+cpu`)
     → **Resolved 202 packages** (`torch==2.7.1+cpu`, nvidia yok).
   - Mevcut `D:/kovan/.venv` (3.11.18): `python scripts/kur_kovan.py --kur --kuru`
     → `Checked 202 packages ... Would make no changes` (ortam pinlerle birebir uyumlu).
 
-## 7. Dalga 1 kabul çıktıları (H4 · H11 · H14 · H6)
+## 9. Dalga 1 kabul çıktıları (H4 · H11 · H14 · H6 kod)
 
 ### H4 — requirements temiz kurulum
-- `requirements.txt`: başa `--extra-index-url https://download.pytorch.org/whl/cu126` (ve uv için
-  `--index-strategy unsafe-best-match` notu); `torch==2.7.1+cu126` satırı korundu; 8. tur ekleri
-  (openpyxl, python-pptx, python-docx, mammoth, python-calamine, faster-whisper, pillow-heif, av,
-  ctranslate2==4.6.0, onnxruntime==1.20.1, setuptools==80.10.2, tree-sitter, tree-sitter-language-pack)
-  yerinde; dry-run'ın açtığı 4 geçişli pin eklendi (coloredlogs, humanfriendly, lxml, pyreadline3);
-  toplam **202 tam pin**, çift pin / yasak satır yok.
+- `requirements.txt`: başta `--extra-index-url https://download.pytorch.org/whl/cu126` (ve uv için
+  `--index-strategy unsafe-best-match` notu); `torch==2.7.1+cu126`; 8. tur ekleri yerinde; dry-run'ın
+  açtığı 4 geçişli pin eklendi (coloredlogs, humanfriendly, lxml, pyreadline3); toplam **202 tam pin**,
+  çift pin / yasak satır yok.
 - `scripts/kur_kovan.py`: `--kur` / `--kur --kuru` (uv varsa `uv pip install --python sys.executable
   --index-strategy unsafe-best-match`, yoksa `python -m pip install`), `requirements_denetle()` ve
-  `--check` çıktısında `kurulum:requirements.txt` satırı; `OPTIONAL_PKGS`'e ofis/medya/kod paketleri eklendi.
+  `--check` çıktısında `kurulum:requirements.txt` satırı; `OPTIONAL_PKGS`'e ofis/medya/kod paketleri.
 - Not: Python 3.13+ bu pinlerle çözülmez (`magika==1.0.3` orada `onnxruntime>=1.24.1` ister);
   README/requirements başlığı Python 3.11/3.12 der.
-- `tests/test_kurulum.py`: 11 test OK.
+- Tam kurulum (torch cu126 ~2,5 GB) **denenmedi** — dry-run + mevcut venv uyumu + Linux compile ile doğrulandı.
 
 ### H11 — Panel güvenliği (`scripts/kovan_panel.py`)
 | Saldırı / senaryo | Beklenen | Sonuç |
@@ -177,23 +376,31 @@ Dalga 3 sonrasında kullanıcıya açık iş olarak kalır.
   sabit veri üzerinedir). Smoke testine de `>= 0.0` eklendi.
 - Üst üste **3 koşu**: 28 test · 36,3 sn OK · 36,9 sn OK · 25,5 sn OK (3/3 geçti).
 
-### H6 — Ölçüm düzeni
+### H6 — Ölçüm düzeni (kod + setler, Dalga 1)
 - `eval/ayar_seti.yaml`: **28 cevaplanabilir + 22 cevapsiz = 50** (26 farklı eser).
-- `eval/sinav_seti.yaml`: **50 cevaplanabilir + 25 cevapsiz = 75** (32 farklı eser) — **tam**
-  (taslak değil; Dalga 3'te doğrudan koşulabilir).
+- `eval/sinav_seti.yaml`: **50 cevaplanabilir + 25 cevapsiz = 75** (32 farklı eser) — tam.
 - Sayfa kanıtı: tüm cevaplanabilir kayıtlarda `kaynak_yer` sayfa işareti cleaned md'de mevcut
   (Dalga 1 doğrulaması: eksik sayfa 0); setler arasında soru/eser+sayfa örtüşmesi 0.
 - `scripts/sinav_eval.py` + `scripts/hakem_puanla.py` + `esik_kalibrasyon.py` güncellemesi;
-  `tests/test_sinav.py`: **25 test OK** (sahte LLM/hakem; doğru kaynak, ret, uydurma→sadakatsiz,
-  `HATA-LLM`, ham cevap+kaynak saklama, sözlük/hits kaynak biçimleri). `tests/test_esik_kalibrasyon.py`
-  (mevcut 21 test) bozulmadı; `tests/test_portability.py` (15 test) OK.
+  `tests/test_sinav.py`: Dalga 1'de 24 → Dalga 3'te **29 test** (Ajan 3 cevap biçimi, ret alanı
+  otoritesi, G-kart girdileri, hakem JSON yeniden denemesi dahil). Dalga 1'deki diğer testler:
+  `test_kurulum.py` 11, `test_panel.py` 29, `test_esik_kalibrasyon.py` (mevcut) 21, `test_portability.py` 15.
 
-## 8. Açık işler
+### Test sayısı (Dalga 3 notu)
+- Kapı 2'de tam suite **925 test OK** (548 sn). Dalga 3'te yalnız `tests/test_sinav.py`'ye 4 test
+  eklendi (25 → **29**); tam suite'in yeni sayısı **929 beklenir** — Kapı 3'te koordinatör tam
+  discover ile doğrular. README'deki test sayısı 925 olarak bırakıldı.
 
-- **Uzman kontrolü ≥20 cevap** (insan) — Dalga 3 sonrası.
-- Dalga 3: sınav setinin gerçek LLM ile koşulması, ham cevapların `outputs/testler/`'e yazılması,
-  sonuçların bu belgeye ve README'ye işlenmesi, veri sayılarının güncellenmesi.
-- CI'nın GitHub'da ilk gerçek koşusu (bu makinede yalnız statik + yerel çözümleme doğrulaması yapıldı).
+## 10. Açık işler
+
+- **Uzman kontrolü ≥20 cevap** (insan) — `uzman_kontrolu_20.md` hazır, doldurulmadı.
+- **Hakem bağımsızlığı:** aynı modelin ayrı oturumu; farklı bir sağlayıcı/model (`KOVAN_HAKEM_URL`)
+  ile ikinci bir hakem koşusu yapılabilir (~10-15 dk; cevaplar JSON'da hazır).
+- **Eşik kalibrasyonu:** ayar setiyle güvenli aralık çıkmadı (örtüşme) → 0.33 korundu. Ayar setinin
+  zayıf in-domain soruları (a018, a022, a011, a020) ve yüksek skorlu OOD'ları (Rafale, dizel BMEP,
+  Leishman alıştırması) gözden geçirilip set güncellenirse kalibrasyon yinelenebilir (sınav seti
+  yine kullanılmadan).
+- CI'nın GitHub'da ilk gerçek koşusu; tam paket kurulumu; 22 açık eserin grafı; 7 bozuk-OCR kitabı;
+  görsel tasvir; 11 insan-baksin kimlik — bkz. `docs/plan_5_ajan_sonuc.md`.
 - `eval/` dosyaları depo kökünde (`<depo>/eval/`); koşucular `<space>/eval/` yoksa oraya düşer.
-  Koordinatör dilerse Dalga 3 öncesi `eval/ayar_seti.yaml` + `eval/sinav_seti.yaml`'ı
-  `<space>/eval/`'e de kopyalayabilir (yol çözümleme ikisini de destekler).
+  30 soruluk `eval/questions.yaml` space'te (`D:\kovan\spaces\aero-control\eval\questions.yaml`).

@@ -47,7 +47,9 @@ SISTEM_ISTEMI = (
     "Sen bağımsız bir hakem değerlendiricisin. Sana bir SORU, bir CEVAP ve CEVABIN dayanması "
     "gereken KAYNAK METİNLERİ verilir. Görevin: CEVAP'taki her olgusal iddiayı KAYNAK "
     "METİNLERİYLE karşılaştırmak. Kaynaklarda açıkça desteklenmeyen (uydurma) iddiaları "
-    "listele. Cevap kaynaklarda olmayan bir bilgi uyduruyorsa puanı düşür. Cevap 'Kaynaklarda "
+    "listele. Kaynak metinleri arasında 'G-kart:' etiketiyle verilen GRAF BİLGİ KARTLARI da "
+    "bağlamın parçasıdır; cevaptaki [G1], [G2] gibi atıflar bu kartlarla doğrulanır. "
+    "Cevap kaynaklarda olmayan bir bilgi uyduruyorsa puanı düşür. Cevap 'Kaynaklarda "
     "yok' diyorsa ve kaynaklar gerçekten soruyu cevaplamaya yetmiyorsa 5 ver. Cevap boşsa 0 ver.\n"
     "Puan ölçeği: 5 = tüm iddialar kaynaklarda açıkça destekli; 4 = küçük ayrıntılar eksik; "
     "3 = kısmen destekli; 2 = önemli iddialar desteklenmiyor; 1 = çoğu uydurma; "
@@ -259,6 +261,23 @@ def puanla(soru: str, cevap: str, kaynaklar, llm=None, model: str | None = None,
                 "gerekce": "", "hakem_model": hakem.etiket, "ham_yanit": "",
                 "hata": f"{type(e).__name__}: {e}", "sure_sn": round(time.time() - t0, 2)}
     out = hakem_sonucu_ayikla(ham, model=hakem.etiket)
+    if out.get("hata"):
+        # JSON ayrıştırılamadıysa bir kez daha dene (hakem bazen JSON dışına metin ekliyor)
+        try:
+            hatirlatma = ("\n\nÖNEMLİ: Yanıtın YALNIZCA geçerli bir JSON nesnesi olsun "
+                          '(ör. {"sadakat_puan": 3, "desteklenmeyen_iddialar": [], "gerekce": "..."}); '
+                          "başka hiçbir metin yazma.")
+            ham2 = hakem.sor(prompt + hatirlatma)
+            out2 = hakem_sonucu_ayikla(ham2, model=hakem.etiket)
+            if not out2.get("hata"):
+                out = out2
+            else:
+                out["ham_yanit"] = (out.get("ham_yanit", "") + "\n--- 2. deneme (JSON yok) ---\n"
+                                    + out2.get("ham_yanit", ""))[:4000]
+                out["hata"] = out2.get("hata") or out.get("hata")
+                out["deneme"] = 2
+        except Exception as e:  # noqa: BLE001
+            out["hata"] = out.get("hata") or f"{type(e).__name__}: {e}"
     out["sure_sn"] = round(time.time() - t0, 2)
     return out
 
