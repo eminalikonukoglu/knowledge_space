@@ -450,5 +450,108 @@ class TestH18KimlikFiltresi(GrafTestBase):
         self.assertIn("kimlikler.json okunamadi", out)
 
 
+class TestH7KartVeGezginGosterimi(GrafTestBase):
+    """H7: kart ve space_explore (card/entity) çıktısında kaynaklar alanı görünür; eski kayıtlar eski biçimde kalır."""
+
+    def _card_calistir(self, name, space=None):
+        import space_explore as SE
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = SE.cmd_card(space or self.space, name, 1200)
+        self.assertEqual(rc, 0)
+        return buf.getvalue()
+
+    def _entity_calistir(self, name, space=None):
+        import space_explore as SE
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = SE.cmd_entity(space or self.space, name, 1200)
+        self.assertEqual(rc, 0)
+        return buf.getvalue()
+
+    def _kartlari_kur(self, raw_ents, raw_edges):
+        import build_fact_cards as BFC
+        self.yaz(ents=raw_ents, edges=raw_edges)
+        with contextlib.redirect_stdout(io.StringIO()):
+            GN.normalize(self.logs, self.space)
+        with contextlib.redirect_stdout(io.StringIO()):
+            cards = BFC.build_cards(logs_dir=self.logs)
+        fc = self.space / "index" / "fact_cards"
+        fc.mkdir(parents=True, exist_ok=True)
+        (fc / "cards.jsonl").write_text(jl(cards), encoding="utf-8", newline="\n")
+        return cards
+
+    def test_ucak_karti_card_ciktisinda_butun_kaynak_kitaplarini_gosterir(self):
+        kitaplar = ["book-a", "book-b", "book-c", "book-d", "book-e", "book-f"]
+        raw_ents = [{"h": f"h{i}", "file": b, "name": "Uçak", "type": "UCUS_ARACI", "desc": "hava aracı"}
+                    for i, b in enumerate(kitaplar)]
+        raw_ents.append({"h": "hc", "file": "book-c", "name": "Aircraft", "type": "UCUS_ARACI", "desc": "air vehicle"})
+        raw_ents.append({"h": "hk", "file": "book-a", "name": "Kanat", "type": "UCUS_ARACI", "desc": "kanat"})
+        raw_edges = [{"h": "e1", "file": "book-e", "from": "Uçak", "to": "Kanat", "type": "MODELLENER",
+                      "evidence": "kanit"}]
+        self._kartlari_kur(raw_ents, raw_edges)
+
+        out = self._card_calistir("Uçak")
+        self.assertIn("[1] Uçak · UCUS_ARACI · deg 1", out)
+        # en sık kitap (book-e: 5 varlık + 1 ilişki) önce; eşitlikte ilk görülme sırası
+        self.assertIn("kaynaklar (6 kitap): book-e · book-a · book-b · book-c · book-d · book-f", out)
+        self.assertIn("eş anlamlı: Aircraft", out)
+        self.assertIn("(+3 kitap)", out)
+        self.assertIn("Kaynak: book-e, book-a, book-b (+3 kitap).", out)
+        for b in kitaplar:
+            self.assertIn(b, out)
+        # eş anlamlı adla arama aynı karta gider
+        out2 = self._card_calistir("Aircraft")
+        self.assertIn("[1] Uçak · UCUS_ARACI", out2)
+        self.assertIn("kaynaklar (6 kitap):", out2)
+
+    def test_entity_ciktisinda_kaynaklar_ve_es_anlamli_gorunur(self):
+        raw_ents = [
+            {"h": "a1", "file": "book-a", "name": "Uçak", "type": "UCUS_ARACI", "desc": "hava aracı"},
+            {"h": "b1", "file": "book-b", "name": "Uçak", "type": "UCUS_ARACI", "desc": "uçan araç"},
+            {"h": "c1", "file": "book-c", "name": "Aircraft", "type": "UCUS_ARACI", "desc": "air vehicle"},
+            {"h": "d1", "file": "book-d", "name": "Kanat", "type": "UCUS_ARACI", "desc": "kanat"},
+        ]
+        raw_edges = [
+            {"h": "e1", "file": "book-a", "from": "Uçak", "to": "Kanat", "type": "MODELLENER", "evidence": "kisa"},
+            {"h": "e2", "file": "book-d", "from": "Aircraft", "to": "Kanat", "type": "MODELLENER",
+             "evidence": "daha uzun kanit metni"},
+        ]
+        self.yaz(ents=raw_ents, edges=raw_edges)
+        with contextlib.redirect_stdout(io.StringIO()):
+            GN.normalize(self.logs, self.space)
+        out = self._entity_calistir("Uçak")
+        self.assertIn("1 varlık, 1 ilişki", out)
+        self.assertIn("kaynaklar (3): book-a · book-b · book-c", out)
+        self.assertIn("eş anlamlı: Aircraft", out)
+        self.assertIn("kaynaklar (2): book-a · book-d", out)       # birleşik ilişkinin kaynakları
+        self.assertIn('"daha uzun kanit metni"', out)
+        # eş anlamlı adla entity araması
+        out2 = self._entity_calistir("Aircraft")
+        self.assertIn("Uçak [UCUS_ARACI]", out2)
+
+    def test_eski_bicim_kart_ve_entity_ciktisi_degismez(self):
+        fc = self.space / "index" / "fact_cards"
+        fc.mkdir(parents=True, exist_ok=True)
+        (fc / "cards.jsonl").write_text(jl([
+            {"name": "Phugoid", "type": "DINAMIK_MOD", "text": "Phugoid (DINAMIK_MOD). mod.",
+             "books": "book-a", "deg": 2}]), encoding="utf-8")
+        out = self._card_calistir("Phugoid")
+        self.assertIn("[1] Phugoid · DINAMIK_MOD · deg 2 · book-a", out)
+        self.assertNotIn("kaynaklar (", out)
+        self.assertNotIn("eş anlamlı", out)
+        # kaynaklar alanı olmayan eski entity kaydı eski biçimde
+        (self.logs / "graph_entities_clean.jsonl").write_text(jl([
+            {"name": "Alpha", "file": "book-a", "type": "MOD", "desc": "ilk"},
+            {"name": "Beta", "file": "book-a", "type": "MOD", "desc": "ikinci"}]), encoding="utf-8", newline="\n")
+        (self.logs / "graph_edges_clean.jsonl").write_text(jl([
+            {"file": "book-a", "from": "Alpha", "to": "Beta", "type": "ETKILER", "evidence": "kanit"}]),
+            encoding="utf-8", newline="\n")
+        out2 = self._entity_calistir("Alpha")
+        self.assertIn("  1. Alpha [MOD] · book-a — ilk", out2)
+        self.assertNotIn("kaynaklar (", out2)
+        self.assertIn('· book-a · "kanit"', out2)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
