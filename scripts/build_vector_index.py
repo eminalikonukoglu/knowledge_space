@@ -9,12 +9,12 @@ Temsil derinliği (6. tur, P0-1; chunk v2: 7. tur):
   - _all tekilleştirmesi TAM METNİN sha1'i iledir (ilk 500 karakter öneki değil): aynı tam metin
     bir kez kalır; ilk 500 karakteri aynı olup kuyruğu farklı chunk'ların ikisi de kalır.
   - Tazelik (H8): <kitap>.stamp.json (md_sha1,md_mtime,chunks,model,chunk_surum,seq,built_at).
-    npy+meta varsa ve stamp.md_sha1 == md dosya sha1'i ise atlanır (metin aynı -> mtime değişse
-    bile gömülmez). Ayrıca stamp'taki `chunk_surum` (CHUNK_SURUM = "v2") ve `model` (embedding
-    model adı, ör. "bge-m3") alanları yoksa/farklıysa eser YENİDEN gömülür (chunk yöntemi ya da
-    model değişince indeks bayatlar). Eski stamp'larda bu alanlar yoktur -> yeniden gömülür.
-    stamp yok/bayatsa eski davranış: md mtime <= npy mtime ve <= meta mtime ise atlanır, değilse
-    yeniden gömülür. `--yenile <slug>` (tekrarlanabilir) kitabı stamp'ten bağımsız yeniden gömer.
+    npy+meta varsa, stamp VARSA, stamp.md_sha1 == md dosya sha1'i, `chunk_surum` == CHUNK_SURUM
+    ("v2") ve `model` == model_adi() (embedding model adı, ör. "bge-m3") ise atlanır (metin aynı
+    -> mtime değişse bile gömülmez). Stamp yoksa (stampsız eski indeks, ör. makine-ogrenmesi
+    peteği) ya da chunk_surum/model alanları yoksa/farklıysa eser YENİDEN gömülür (chunk yöntemi
+    ya da model değişince indeks bayatlar). `--yenile <slug>` (tekrarlanabilir) kitabı stamp'ten
+    bağımsız yeniden gömer.
   - Hata / dayanıklılık (H12): satır uyumsuzluğu (meta satır sayısı != npy satır sayısı), boş/bozuk
     meta satırı, npy okunamaması ya da encode hatası: kitap `hatalar` listesine yazılır ve `_all`'a
     alınmaz. Per-book npy/meta/stamp yalnız başarılı encode sonrası atomik yazılır; `_all.npy` /
@@ -515,31 +515,29 @@ def tazelik_karari(md: Path, npy: Path, met: Path, stamp: dict | None = None) ->
     """Kitap icin "atla" | "yeniden_gom" karari (saf; model gerektirmez).
 
     - npy veya meta yoksa: "yeniden_gom".
+    - stamp yoksa (eski stampsiz indeks; or. makine-ogrenmesi petegi): "yeniden_gom" — indeksin
+      hangi chunk surumu/model ile uretildigi bilinmez, guvenilmez (H8).
     - stamp varsa ve `chunk_surum` != CHUNK_SURUM ("v2") ya da `model` != model_adi():
       "yeniden_gom" (eski stamp'larda bu alanlar yoktur -> yeniden gomulur; H8).
-    - stamp.md_sha1 == md dosya sha1'i: "atla" (metin ayni; mtime degismis olsa bile).
-    - stamp yok/bayatsa eski davranis: md mtime <= npy mtime ve <= meta mtime ise "atla".
-    - aksi halde: "yeniden_gom".
+    - stamp.md_sha1 != md dosya sha1'i: "yeniden_gom" (metin degismis).
+    - aksi halde: "atla".
     stamp verilmezse npy'nin yanindaki <slug>.stamp.json okunur.
     """
     md, npy, met = Path(md), Path(npy), Path(met)
     if not (npy.is_file() and met.is_file()):
         return "yeniden_gom"
-    md_sha = dosya_sha1(md)
     if stamp is None:
         slug = npy.name[:-4] if npy.name.endswith(".npy") else md.parent.name
         stamp = stamp_oku(npy.parent, slug)
-    if isinstance(stamp, dict):
-        if stamp.get("chunk_surum") != CHUNK_SURUM:
-            return "yeniden_gom"
-        if stamp.get("model") != model_adi():
-            return "yeniden_gom"
-        if stamp.get("md_sha1") == md_sha:
-            return "atla"
-    md_m = md.stat().st_mtime
-    if md_m <= npy.stat().st_mtime and md_m <= met.stat().st_mtime:
-        return "atla"
-    return "yeniden_gom"
+    if not isinstance(stamp, dict):
+        return "yeniden_gom"
+    if stamp.get("chunk_surum") != CHUNK_SURUM:
+        return "yeniden_gom"
+    if stamp.get("model") != model_adi():
+        return "yeniden_gom"
+    if stamp.get("md_sha1") != dosya_sha1(md):
+        return "yeniden_gom"
+    return "atla"
 
 
 # ------------------------------------------------------- satir dogrulama / _all dedupe

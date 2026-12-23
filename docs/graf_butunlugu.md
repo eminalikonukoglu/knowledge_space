@@ -57,18 +57,20 @@ varlık satırında `kaynaklar (N): ...` ve `eş anlamlı: ...`, birden çok kit
 `kp.embedding_model_dir()` yolundan çıkarılan mantıksal ad (ör. `bge-m3`; snapshot hash'li yollarda
 `bge-m3` sabitine düşer).
 
-`tazelik_karari` sırası:
+`tazelik_karari` sırası (`"atla"` yalnız aşağıdaki koşulların tümü sağlanınca):
 
 1. `npy` veya `meta` yoksa → `"yeniden_gom"`.
-2. Stamp varsa: `chunk_surum != "v2"` ya da `model != model_adi()` → `"yeniden_gom"`.
-   (Eski stamp'larda bu alanlar yoktur → yeniden gömülür; H8'in amacı budur.)
-3. `stamp.md_sha1 == md sha1` → `"atla"` (mtime değişse bile).
-4. Eski davranış: `md mtime <= npy mtime` ve `<= meta mtime` → `"atla"`; değilse `"yeniden_gom"`.
+2. Stamp dosyası yoksa → `"yeniden_gom"` (stampsız eski indeksin hangi chunk sürümü/model ile
+   üretildiği bilinmez; ör. `makine-ogrenmesi` peteği — mtime'a bakılıp atlanmaz).
+3. `chunk_surum != "v2"` ya da `model != model_adi()` → `"yeniden_gom"` (eski stamp'larda bu
+   alanlar yoktur → yeniden gömülür; H8'in amacı budur).
+4. `stamp.md_sha1 != md sha1` → `"yeniden_gom"` (metin değişmiş).
+5. Aksi halde `"atla"` (metin aynı; mtime değişse bile).
 
-Stamp yoksa eski mtime davranışı korunur (`atla` ise eksik stamp yazılır). `--yenile <slug>`
-stamp'ten bağımsız yeniden gömer. Desteklenen model dışına çıkıldığında da (ör. başka embedding
-modeli) stamp `model` alanı farklı olacağından eser yeniden gömülür. Sonuç: Dalga 2'de eski stamp'lı
-90 eser ve `makine-ogrenmesi` peteği (83 chunk, 500 kar) yeniden indekslenir.
+`--yenile <slug>` stamp'ten bağımsız yeniden gömer. Desteklenen model dışına çıkıldığında da
+(ör. başka embedding modeli) stamp `model` alanı farklı olacağından eser yeniden gömülür. Sonuç:
+Dalga 2'de eski stamp'lı 90 eser (stamp'larda `chunk_surum` yok) ve `makine-ogrenmesi` peteği
+(stampsız; 83 chunk, 500 kar) yeniden indekslenir.
 
 ## H12 — Hata varsa sıfırdan farklı çıkış kodu, eski indeks korunur
 

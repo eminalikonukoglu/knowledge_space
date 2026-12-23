@@ -334,10 +334,33 @@ class TestTazelikStamp(unittest.TestCase):
         _utime(md, 3000.0)
         self.assertEqual(BVI.tazelik_karari(md, npy, met), "yeniden_gom")
 
-    def test_stamp_yok_eski_mtime_atla(self):
+    def test_stamp_yok_yeniden_gom_eski_indeks(self):
+        # H8: stampsız eski indeks (ör. makine-ogrenmesi peteği) güvenilmez → mtime eski olsa bile yeniden göm
         md, npy, met = self._dosyalar("a", md_t=1000.0, npy_t=2000.0, met_t=2000.0)
         self.assertIsNone(BVI.stamp_oku(self.idxd, "a"))
-        self.assertEqual(BVI.tazelik_karari(md, npy, met), "atla")
+        self.assertEqual(BVI.tazelik_karari(md, npy, met), "yeniden_gom")
+        # 'a' güncel stamp'li olsun (atlanır; vektör boyutu SahteModel ile uyumlu 8); 'kitap-b' stampsız yeniden gömülür
+        np.save(npy, np.ones((1, 8), dtype=np.float32))
+        BVI.stamp_yaz(self.idxd, "a", md, 1)
+        md2 = _md_yaz(self.clean, "kitap-b", [(1, "B" * 500)])
+        np.save(self.idxd / "kitap-b.npy", np.ones((1, 4), dtype=np.float32))
+        (self.idxd / "kitap-b.meta.jsonl").write_text(
+            json.dumps({"book": "kitap-b", "p0": 1, "p1": 1, "text": "B" * 500}) + "\n", encoding="utf-8")
+        _utime(md2, 1000.0)
+        _utime(self.idxd / "kitap-b.npy", 2000.0)
+        _utime(self.idxd / "kitap-b.meta.jsonl", 2000.0)
+        m = SahteModel()
+        oz, _ = _sessiz(BVI._indeksle, m, self.idxd, self.clean, self.tmp, rapor=False)
+        self.assertEqual(oz["gomulen"], ["kitap-b"])
+        self.assertEqual(oz["atlanan"], ["a"])
+        self.assertEqual(len(m.gorulen), 1)
+        self.assertTrue(m.gorulen[0].startswith("kitap-b | "))
+        self.assertEqual(BVI.stamp_oku(self.idxd, "kitap-b")["chunk_surum"], "v2")
+        # taze stamp ile sonraki koşu atlar
+        m2 = SahteModel()
+        oz2, _ = _sessiz(BVI._indeksle, m2, self.idxd, self.clean, self.tmp, rapor=False)
+        self.assertEqual(sorted(oz2["atlanan"]), ["a", "kitap-b"])
+        self.assertEqual(m2.gorulen, [])
 
     def test_stamp_yok_yeni_md_yeniden_gom(self):
         md, npy, met = self._dosyalar("a", md_t=3000.0, npy_t=2000.0, met_t=2000.0)
@@ -505,6 +528,9 @@ class TestSatirUyumsuzlugu(unittest.TestCase):
                     idxd / "bozuksatir.npy", idxd / "bozuksatir.meta.jsonl"]
         for p in dosyalar:
             _utime(p, 1000.0 if p.suffix == ".md" else 2000.0)
+        # H8: stamp yoksa _indeksle yeniden gömer; "atla" kararı için güncel (v2) stamp gerekir
+        for _slug, _md in (("iyi", md_iyi), ("uyumsuz", md_uy), ("bozuksatir", md_bs)):
+            BVI.stamp_yaz(idxd, _slug, _md, 2)
         # eski _all (önceki başarılı koşudan) — hata varken DOKUNULMAMALI (H12)
         eski_E = np.full((1, 8), 7.0, dtype=np.float32)
         np.save(idxd / "_all.npy", eski_E)
@@ -531,8 +557,6 @@ class TestSatirUyumsuzlugu(unittest.TestCase):
         self.assertEqual((idxd / "_all.meta.jsonl").read_bytes(), eski_meta_bayt)
         self.assertIn("eski _all korundu, hatali eserler: [bozuksatir, uyumsuz]", out)
         self.assertTrue((idxd / "iyi.stamp.json").is_file())
-        self.assertFalse((idxd / "uyumsuz.stamp.json").exists())
-        self.assertFalse((idxd / "bozuksatir.stamp.json").exists())
         self.assertEqual(list(idxd.glob("*.tmp*")), [])
 
     def test_hepsi_gecersizse_all_yazilmaz(self):
@@ -546,6 +570,7 @@ class TestSatirUyumsuzlugu(unittest.TestCase):
         _utime(md, 1000.0)
         _utime(idxd / "bozuk.npy", 2000.0)
         _utime(idxd / "bozuk.meta.jsonl", 2000.0)
+        BVI.stamp_yaz(idxd, "bozuk", md, 3)   # H8: güncel stamp → "atla" → satır uyumsuzluğu hatası
         oz, out = _sessiz(BVI._indeksle, SahteModel(), idxd, clean, self.tmp, rapor=False)
         self.assertTrue(oz["bos"])
         self.assertEqual(oz["all_boyut"], None)
