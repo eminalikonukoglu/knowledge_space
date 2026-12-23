@@ -1,27 +1,12 @@
-# KOVAN petek konfigürasyon şablonu — spaces/<slug>/config.yaml olarak kopyala
+# KOVAN petek konfigürasyon şablonu - spaces/<slug>/config.yaml olarak kopyala
+# Cevap hattinin (ask_kovan.py / hybrid_ask.py) gercekten okudugu anahtarlar; bilinmeyen
+# anahtarlar yok sayilir, gecersiz deger -> varsayilan + uyari (docs/cevap_hatti.md).
 slug: konu-slug
 title: "Konu Başlığı"
-engine: graphrag            # graphrag | lightrag  (kalıcı motor Faz 2 yarışından sonra)
-llm:
-  provider: openai-compatible
-  base_url_env: GENEL_API_BASE
-  key_env: GENEL_API_KEY
-  model_env: KOVAN_MODEL
-embedding:
-  backend: sentence-transformers
-  model: BAAI/bge-m3        # yerel
+engine: graphrag            # graphrag = KOVAN ikinci arama turu (varsayilan) | lightrag = istege bagli LightRAG yedegi
 reranker:
-  enabled: true
-  model: BAAI/bge-reranker-v2-m3
-  top_k_after: 3
-chunking:
-  size: 1200
-  overlap: 200
+  top_k_after: 3            # cevaba girecek en iyi chunk sayisi (1-20; varsayilan 5)
 query:
-  context_budget_tokens: 4000   # hedef; sert üst sınır 8000
-  hard_cap_tokens: 8000
-  cache: true
-citation_required: true
-concurrency:                 # indeksleme koşucusu (kalibrasyondan güncellenir)
-  max_requests: 15
-  jitter_s: 0.5
+  context_budget_tokens: 4000   # hedef baglam butcesi (token); gecersizse 4000
+  hard_cap_tokens: 8000         # sert tavan (hedef >= olmali); gecersizse 8000
+  cache: true                   # cevap onbellegi (outputs/cache/cevap_onbellek.json); varsayilan kapali

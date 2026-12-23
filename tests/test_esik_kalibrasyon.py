@@ -306,7 +306,8 @@ class TestAskHibritEsik(EsikTestTemel):
                 mock.patch.object(ha, "kovan_cevap", kovan_mock), \
                 mock.patch.object(ha, "lightrag_cevap", lr_mock), \
                 mock.patch.object(ha.time, "sleep"):
-            r = ha.ask_hibrit("test sorusu")
+            # Dalga 1 (H3): bu testler LightRAG dalinin esik cozumlemesini sinar (acikca istege bagli).
+            r = ha.ask_hibrit("test sorusu", motor="lightrag")
         return r, kovan_mock, lr_mock
 
     def test_kalibrasyon_0_2_iken_rr_0_18_fallback(self):

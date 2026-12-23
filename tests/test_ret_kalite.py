@@ -78,6 +78,10 @@ TR_RET_KALIPLARI = (
     "Sağlanan bağlam, sorunuzun cevabını içermiyor.",
     "Bu sorunun cevabı bağlamda bulunmamaktadır.",
     "Bu bilgiye ulaşılamamaktadır.",
+    # H9: sistem istemindeki kalip
+    "Kaynaklarda yok.",
+    "Kaynaklarda yoktur.",
+    "Bu bilgi kaynaklarda yok.",
 )
 
 EN_RET_KALIPLARI = (
@@ -202,7 +206,8 @@ class TestAskHibritRED(unittest.TestCase):
                 mock.patch.object(ha, "kovan_cevap", kovan_mock), \
                 mock.patch.object(ha, "lightrag_cevap", lr_mock), \
                 mock.patch.object(ha.time, "sleep"):
-            sonuc = ha.ask_hibrit("test sorusu")
+            # Dalga 1 (H3): LightRAG artik varsayilan degil; bu testler eski LightRAG dalini sinar.
+            sonuc = ha.ask_hibrit("test sorusu", motor="lightrag")
         return sonuc, kovan_mock, lr_mock
 
     def test_dusuk_rr_ret_metni_RED(self):
