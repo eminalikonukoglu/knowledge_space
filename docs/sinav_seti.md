@@ -138,10 +138,29 @@ Ayar seti 26 eser: yukarıdakilerin bir kısmı + `arxiv-2005-09858-quadrotor-co
 
 ## 6. Dalga 2 ve Dalga 3
 
-- **Dalga 2:** eserler taşınır/eklenir; bu setlerdeki slug'lar kalıcı olduğu için beklenen kaynaklar
-  değişmez. Yeni eserlerin kendisi beklenen kaynak değildir. Veri yenileme sırasında mevcut eserlerin
-  cleaned md sayfa yapısı korunursa `kaynak_yer` değerleri de değişmez (koordinatör isterse Dalga 3
-  başında kısa bir doğrulama koşusu yapılabilir).
-- **Dalga 3:** `scripts/sinav_eval.py --questions eval/sinav_seti.yaml --out outputs/testler/sinav_eval_<ts>.json`
-  ile gerçek LLM + hakem; sonuçlar `docs/olcum.md` ve README'ye işlenir; ≥20 cevabın uzman (insan)
-  kontrolü açık iş olarak kalır. Koşum komutları: `docs/olcum.md` §4.
+- **Dalga 2 (yapıldı):** eserler taşındı (16 ad + 6 ayrılan) ve 55 yeni eser eklendi; bu setlerdeki
+  slug'lar kalıcı olduğu için beklenen kaynaklar değişmedi. Dalga 3 başında doğrulandı: iki setteki
+  **58 cevaplanabilir kaydın tüm beklenen kaynakları** 139 eserlik korpusta mevcut ve
+  `kimlikler.json`'da `kullanim = mevcut` (kişisel/belirsiz değil; 22 açık eserin grafı olmasa da
+  vektör+kelime indeksindeler). Yeni eserlerin kendisi beklenen kaynak değildir.
+- **Dalga 3 (yapıldı — 2026-12-23 akşam):** `scripts/sinav_eval.py --questions eval/sinav_seti.yaml
+  --out outputs/testler/sinav_eval_2026-12-23.json --md ...md` gerçek LLM + hakem ile koşuldu
+  (18 dk 54 sn; eşik 0,33). Nihai sonuç aşağıda; ayrıntı `docs/olcum.md` §5.
+
+## 7. Dalga 3 koşu sonucu (2026-12-23, nihai koşu 19:25–19:44)
+
+| Puan | Sonuç |
+|---|---|
+| Doğru kaynak (50 cevaplanabilir) | **45/50 = 0,90** (ilk sırada 38/50; beklenen sayfa ±1 38/50) — ✗: s003, s014, s031, s035, s047 |
+| Sadakat (hakem 0-5 → 0-1; 50/50 değerlendirildi) | **0,856** (0-5 ort. 4,28; 3/5 ×1, 4/5 ×34, 5/5 ×15; sadakatsiz (<0,6) 0) |
+| Doğru ret (25 cevapsız) | **25/25 = 1,00** (tüm kategorilerde tam: korpusta-olmayan-kitap 8/8, güncel-olay 6/6, spesifik-sayı 5/5, komşu-mühendislik 5/5, genel kültür 1/1) |
+| HATA-LLM / uydurma / geçersiz atıf | **0/75 · 0 · 0** |
+
+Motor dağılımı: cevaplanabilir `KOVAN-native` 43 (1. tur) + 7 (2. tur); cevapsız `KOVAN-ret` 25
+(2'si 1. turda LLM ret, 23'ü 2. tur sonu eşik altı). Zorluk: kolay 11/12, orta 24/28, zor 10/10
+(doğru kaynak); sadakat 0,867 / 0,871 / 0,800. Ham cevaplar + kaynaklar + puanlar:
+`outputs/testler/sinav_eval_2026-12-23.json` (916 KB) ve `.md` (357 KB). Hakem: aynı harness modeli
+üzerinde **ayrı oturum + hakem istemi**; bağlam K chunk metinleri + G-kart: graf bilgi kartları.
+Uzman kontrolü dosyası: `outputs/testler/uzman_kontrolu_20.md` (15 cevaplanabilir + 5 cevapsız,
+farklı eserlerden; **insan tarafından doldurulacak açık iş**). Ayar seti kalibrasyonu denemesi
+örtüştüğü için eşik **0,33** korundu (`docs/olcum.md` §4).
