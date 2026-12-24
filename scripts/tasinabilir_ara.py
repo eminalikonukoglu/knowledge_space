@@ -4,8 +4,10 @@
 
 İnternetsiz yerel arama:
   - Anlamsal arama [S#]: bge-m3 sorgu vektörü @ _all.npy + bge-reranker-v2-m3 ile yeniden sıralama
-  - Kelime araması [L#]: SQLite FTS5 BM25 (lexical_indeks); Türkçe terimler mini TR→EN sözlüğüyle
-    İngilizceye çevrilerek de aranır
+  - Kelime araması [L#]: SQLite FTS5 BM25 (lexical_indeks); Türkçe terimler TR→EN sözlüğüyle
+    (ekli kelimeler + çok kelimeli ifadeler) İngilizceye çevrilerek de aranır
+  - Anlamsal sonuçlar zayıfsa (en iyi reranker skoru < eşik) görünür UYARI ve `(zayıf)` işareti basılır
+  - PyTorch/VC++ çalışma zamanı DLL hatasında traceback yok; kelime araması çalışmaya devam eder
 Kimlik filtresi burada UYGULANMAZ: paket kapsamı zaten süzülmüştür (yerel kapsamda kişisel
 eserler yerel aramada görünür; cevap üretimi ask_kovan/hybrid_ask içinde ayrıca filtreler).
 
@@ -20,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -37,70 +40,285 @@ import kovan_paths as kp  # noqa: E402
 KISA_METIN_KAR = 240
 CIKIS_KOMUTLARI = (":q", "q", ":quit", "quit", "exit", ":exit", ":çık", "çık", "cik", ":cik", "çıkış")
 
-# Türkçe → İngilizce mini arama sözlüğü (anahtarlar space_explore.tokens fold çıktısı: ASCII, küçük harf)
+# Anlamsal sonuç "zayıf" eşiği: <space>/outputs/logs/esik_kalibrasyon.json -> onerilen_esik;
+# dosya yok/geçersizse bu varsayılan kullanılır.
+ZAYIF_ESIK_VARSAYILAN = 0.33
+ZAYIF_UYARI_TAVSIYE = ("İngilizce anahtar kelimelerle kelime aramasını deneyin ya da ayarlar.env'e "
+                       "LLM anahtarı girip atıflı cevap alın.")
+VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
+
+# Türkçe → İngilizce arama sözlüğü (anahtarlar space_explore.tokens fold çıktısı: ASCII, küçük harf).
+# Değer birden çok İngilizce terim içerebilir (boşlukla ayrılır, her biri ayrı arama terimi olur).
+# Boşluklu anahtarlar çok kelimeli ifadelerdir (ör. "hucum acisi" → "angle attack"); token dizisinde
+# ardışık eşlenir. Tek kelimeli anahtarlar `_tr_kok_eslesir` ile ekli halleriyle de eşleşir
+# (otorotasyonu → otorotasyon, kararlılığı → kararlilik [k→g], kanatçığı → kanatcik [k→g]).
 TR_EN_KISA = {
+    # --- araç / hava aracı ---
     "ucak": "aircraft",
-    "kararlilik": "stability",
-    "kararli": "stable",
-    "kontrol": "control",
-    "denetim": "control",
-    "kanat": "wing",
-    "motor": "engine",
-    "itki": "thrust",
-    "agirlik": "weight",
-    "denge": "trim",
-    "gudum": "guidance",
-    "fuze": "missile",
-    "roket": "rocket",
-    "helikopter": "helicopter",
-    "insansiz": "unmanned",
     "hava": "air",
+    "havacilik": "aviation",
     "arac": "vehicle",
     "araci": "vehicle",
-    "ucus": "flight",
-    "dinamik": "dynamics",
-    "titresim": "vibration",
-    "yapi": "structure",
-    "malzeme": "material",
-    "kompozit": "composite",
-    "optimizasyon": "optimization",
-    "tahmin": "estimation",
-    "kestirim": "estimation",
-    "konum": "position",
-    "hiz": "velocity",
-    "hizi": "velocity",
-    "ivme": "acceleration",
-    "aci": "angle",
-    "acisi": "angle",
-    "moment": "moment",
-    "basinc": "pressure",
-    "sicaklik": "temperature",
-    "akis": "flow",
-    "turbulans": "turbulence",
+    "tasit": "vehicle",
+    "iha": "uav",
+    "insansiz": "unmanned",
+    "drone": "drone",
+    "helikopter": "helicopter",
+    "fuze": "missile",
+    "roket": "rocket",
+    "muhimmat": "munition",
+    "uydu": "satellite",
+    "uzay": "space",
+    "gemi": "ship",
+    # --- aerodinamik / yapısal ---
+    "aerodinamik": "aerodynamics",
+    "aeroelastik": "aeroelastic",
+    "aeroelastisite": "aeroelasticity",
+    "kanat": "wing",
+    "kanatcik": "aileron",
+    "kanatciklar": "aileron",
+    "dumen": "rudder",
+    "asansor": "elevator",
+    "flap": "flap",
+    "slat": "slat",
+    "spoyler": "spoiler",
+    "spoiler": "spoiler",
+    "govde": "fuselage",
+    "kuyruk": "tail",
+    "motor": "engine",
+    "pervane": "propeller",
+    "rotor": "rotor",
+    "pal": "blade",
+    "jet": "jet",
+    "nozul": "nozzle",
+    "giris": "input",
+    "egzoz": "exhaust",
+    "yakit": "fuel",
+    "batarya": "battery",
+    "pil": "battery",
+    "elektrik": "electric",
+    "guc": "power",
+    "gucu": "power",
+    "enerji": "energy",
+    "kaldirma": "lift",
+    "tasima": "lift",
+    "suruklenme": "drag",
     "surukleme": "drag",
     "surtunme": "drag",
     "direnc": "drag",
-    "kaldirma": "lift",
-    "aerodinamik": "aerodynamics",
-    "sistem": "system",
-    "model": "model",
-    "filtre": "filter",
-    "kalman": "kalman",
-    "osilasyon": "oscillation",
-    "salinim": "oscillation",
+    "itki": "thrust",
+    "itme": "thrust",
+    "agirlik": "weight",
+    "kutle": "mass",
+    "atalet": "inertia",
+    "moment": "moment",
+    "tork": "torque",
+    "kuvvet": "force",
+    "gerilme": "stress",
+    "gerilim": "stress",
+    "stres": "stress",
+    "deformasyon": "deformation",
+    "yerdegistirme": "displacement",
+    "basinc": "pressure",
+    "yogunluk": "density",
+    "sicaklik": "temperature",
+    "akis": "flow",
+    "akiskan": "fluid",
+    "turbulans": "turbulence",
+    "girdap": "vortex",
+    "sirkulasyon": "circulation",
+    "profil": "airfoil",
+    "kamber": "camber",
+    "kalinlik": "thickness",
+    "hucum": "attack",
+    "aci": "angle",
+    "acisi": "angle",
+    "acisal": "angular",
+    "yunuslama": "pitch",
+    "yalpalama": "roll",
+    "sapma": "yaw",
+    "yatay": "lateral",
+    "boyuna": "longitudinal",
+    "dikey": "vertical",
+    "egim": "slope",
     "manevra": "maneuver",
+    "ceviklik": "maneuverability",
     "seyir": "cruise",
     "rota": "trajectory",
+    "yorunge": "trajectory",
     "yonelim": "orientation",
+    "tutum": "attitude",
+    "durus": "attitude",
+    "donus": "turn",
+    "donme": "rotation",
+    "donusum": "transformation",
+    "dalis": "dive",
+    "perdovites": "stall",
+    "otorotasyon": "autorotation",
+    # --- uçuş ---
+    "ucus": "flight",
+    "tirmanma": "climb",
+    "tirmanis": "climb",
+    "suzulme": "glide",
+    "suzulus": "glide",
+    "inis": "landing",
+    "kalkis": "takeoff",
+    "irtifa": "altitude",
+    "yukseklik": "altitude",
+    "hiz": "velocity",
+    "hizi": "velocity",
+    "surat": "speed",
+    "hizlanma": "acceleration",
+    "ivme": "acceleration",
+    "konum": "position",
+    "mesafe": "distance",
+    "menzil": "range",
+    # --- kararlılık / kontrol / dinamik / matematik ---
+    "kararlilik": "stability",
+    "kararli": "stable",
+    "kararsiz": "unstable",
+    "stabilite": "stability",
+    "kontrol": "control",
+    "denetim": "control",
+    "kumanda": "control",
+    "denetleyici": "controller",
+    "kontrolor": "controller",
+    "yuzey": "surface",
+    "dinamik": "dynamics",
+    "statik": "static",
+    "kinematik": "kinematics",
+    "kinetik": "kinetic",
+    "mekanik": "mechanical",
+    "termal": "thermal",
+    "akustik": "acoustic",
+    "denge": "trim",
+    "durum": "state",
+    "sistem": "system",
+    "model": "model",
+    "algoritma": "algorithm",
+    "katsayi": "coefficient",
+    "oran": "ratio",
+    "verim": "efficiency",
+    "dogrusal": "linear",
+    "lineer": "linear",
+    "degisim": "change",
+    "gudum": "guidance",
+    # --- kestirim / kontrol / haberleşme ---
+    "kestirim": "estimation",
+    "tahmin": "estimation",
+    "kestirici": "estimator",
+    "gozlemci": "observer",
+    "gozlem": "observation",
+    "filtre": "filter",
+    "filtreleme": "filtering",
+    "kalman": "kalman",
+    "yumusatma": "smoothing",
+    "izleme": "tracking",
+    "takip": "tracking",
+    "uyarlamali": "adaptive",
+    "uyarlanabilir": "adaptive",
+    "adaptif": "adaptive",
     "sensor": "sensor",
-    "gomme": "embedded",
     "gurultu": "noise",
     "belirsizlik": "uncertainty",
+    "bozulma": "disturbance",
+    "bozucu": "disturbance",
     "kaos": "chaos",
+    "hata": "error",
+    "hatasi": "error",
+    "olcum": "measurement",
+    "cikis": "output",
+    "tepki": "response",
+    "davranis": "behavior",
+    "frekans": "frequency",
+    "sonumleme": "damping",
+    "sonum": "damping",
+    "dogal": "natural",
+    "periyot": "period",
+    "faz": "phase",
+    "gecikme": "delay",
+    "kazanc": "gain",
+    "marj": "margin",
+    "bant": "band",
+    "genislik": "width",
+    "genlik": "amplitude",
+    "rezonans": "resonance",
+    "salinim": "oscillation",
+    "osilasyon": "oscillation",
+    "titresim": "vibration",
+    "besleme": "feed",
+    "gomme": "embedded",
+    # --- yapı / malzeme ---
+    "yapi": "structure",
+    "yapisal": "structural",
+    "malzeme": "material",
+    "kompozit": "composite",
+    "metal": "metal",
+    "alasim": "alloy",
+    "yorulma": "fatigue",
+    "kirilma": "fracture",
+    "hasar": "damage",
+    "catlak": "crack",
+    "burkulma": "buckling",
+    "egilme": "bending",
+    # --- optimizasyon ---
+    "optimizasyon": "optimization",
+    "eniyileme": "optimization",
+    # --- robotik / otonomi / güvenilirlik ---
+    "robot": "robot",
+    "robotik": "robotics",
+    "eklem": "joint",
+    "tutucu": "gripper",
+    "ters": "inverse",
+    "ileri": "forward",
+    "planlama": "planning",
+    "engel": "obstacle",
+    "kacinma": "avoidance",
+    "yol": "path",
+    "suru": "swarm",
+    "guvenlik": "safety",
+    "emniyet": "safety",
+    "dayaniklilik": "robustness",
+    "saglam": "robust",
+    "saglamlik": "robustness",
+    "ariza": "fault",
+    "tani": "diagnosis",
+    "teshis": "diagnosis",
+    "varyans": "variance",
+    "kovaryans": "covariance",
+    "olasilik": "probability",
+    "dagilim": "distribution",
+    # --- çok kelimeli ifadeler (token dizisinde ardışık eşlenir) ---
+    "hucum acisi": "angle attack",
+    "sinir katmani": "boundary layer",
+    "sinir tabakasi": "boundary layer",
+    "dogrusal olmayan": "nonlinear",
+    "lineer olmayan": "nonlinear",
+    "geri besleme": "feedback",
+    "ileri besleme": "feedforward",
+    "durum uzayi": "state space",
+    "durum kestirimi": "state estimation",
+    "en iyi": "optimal",
+    "en iyileme": "optimization",
+    "kararlilik payi": "stability margin",
+    "faz payi": "phase margin",
+    "kazanc payi": "gain margin",
+    "kanat profili": "airfoil",
+    "agirlik merkezi": "center gravity",
+    "yapay sinir agi": "neural network",
+    "makine ogrenmesi": "machine learning",
+    "yorunge takibi": "trajectory tracking",
+    "yorunge planlama": "trajectory planning",
+    "yorunge planlamasi": "trajectory planning",
+    "yorunge optimizasyonu": "trajectory optimization",
+    "yer istasyonu": "ground station",
+    "akis kontrolu": "flow control",
+    "kararlilik kontrolu": "stability control",
+    "ucus kontrolu": "flight control",
 }
 
 _ONBELLEK = {}  # {(npy, meta): {"sig": (..), "E": mmap, "meta": [dict]}}
-_KANAT_KURALLARI = {"k": "g", "p": "b", "t": "d"}
+_KANAT_KURALLARI = {"k": "g", "p": "b", "t": "d", "c": "c"}
 
 
 # =========================================================================== #
@@ -182,17 +400,26 @@ def _vektor_meta(vecdir: Path):
 # Türkçe → İngilizce mini sözlük
 # =========================================================================== #
 def _tr_kok_eslesir(kelime: str, kok: str) -> bool:
-    """Kaba Türkçe gövde eşleşmesi: tam kelime, kök öneki (>=4) veya k/p/t yumuşaması (k→g, p→b, t→d)."""
+    """Kaba Türkçe gövde eşleşmesi: tam kelime; >=4 harfli kökte önek (fazlalık <=4 harf) veya
+    Türkçe ünsüz yumuşaması (k→g, p→b, t→d, ç→c) uygulanmış önek (yine fazlalık <=4).
+
+    Örnek: otorotasyonu → otorotasyon (önek +1); kararlılığı (fold: kararliligi) → kararlilik
+    (k→g: kararlilig + i); kanatçığı (kanatcigi) → kanatcik (k→g: kanatcig + i);
+    denetiminin → denetim (önek +4); uçak → ucak (tam).
+    """
     if not kelime or not kok:
         return False
     if kelime == kok:
         return True
     if len(kok) < 4:
         return False
-    if kelime.startswith(kok):
+    if kelime.startswith(kok) and len(kelime) - len(kok) <= 4:
         return True
-    if kok[-1] in _KANAT_KURALLARI and kelime.startswith(kok[:-1] + _KANAT_KURALLARI[kok[-1]]):
-        return True
+    son = kok[-1]
+    if son in _KANAT_KURALLARI:
+        govde = kok[:-1] + _KANAT_KURALLARI[son]
+        if govde != kok and kelime.startswith(govde) and len(kelime) - len(govde) <= 4:
+            return True
     return False
 
 
@@ -204,16 +431,66 @@ def _tr_tokenler(soru) -> list:
         return re.findall(r"[^\W_]+", (soru or "").casefold())
 
 
+def _tr_en_esle(token: str):
+    """Tek (fold edilmiş) token için en uzun eşleşen tek-kelimeli TR_EN_KISA anahtarının İngilizcesi.
+
+    Eşleşme yoksa None. Birden fazla anahtar eşleşirse en uzunu seçilir (ör. kanatcigi →
+    kanatcik [aileron], kanat [wing] değil).
+    """
+    if not token:
+        return None
+    en_iyi_kok, en_iyi_ing = None, None
+    for kok, ing in TR_EN_KISA.items():
+        if " " in kok:
+            continue
+        if _tr_kok_eslesir(token, kok) and (en_iyi_kok is None or len(kok) > len(en_iyi_kok)):
+            en_iyi_kok, en_iyi_ing = kok, ing
+    return en_iyi_ing
+
+
+def _tr_ifadeler() -> list:
+    """TR_EN_KISA'daki boşluklu (çok kelimeli) anahtarlar: [(kelime_listesi, ing), ...] uzun önce."""
+    out = [(k.split(), str(v)) for k, v in TR_EN_KISA.items() if " " in k]
+    out.sort(key=lambda x: (-len(x[0]), -sum(len(p) for p in x[0])))
+    return out
+
+
 def ceviri_terimleri_kisa(soru) -> list:
-    """Sorgudaki Türkçe kelimelerden TR_EN_KISA ile İngilizce arama terimleri üretir."""
+    """Sorgudaki Türkçe kelimelerden TR_EN_KISA ile İngilizce arama terimleri üretir.
+
+    Önce çok kelimeli ifadeler (ör. "hücum açısı" → angle attack, "geri besleme" → feedback),
+    sonra tek kelimeler eşlenir; sözlük anahtarı token'ın ekli haliyle `_tr_kok_eslesir` üzerinden
+    eşleşir ve her token için en uzun anahtar seçilir. Dönen liste tekrarsız ve sıralıdır.
+    """
+    kelimeler = _tr_tokenler(soru)
     out, gorulen = [], set()
-    for kelime in _tr_tokenler(soru):
-        for kok, ing in TR_EN_KISA.items():
-            if _tr_kok_eslesir(kelime, kok):
-                for t in str(ing).split():
-                    if t and t not in gorulen:
-                        gorulen.add(t)
-                        out.append(t)
+
+    def ekle(ing):
+        for t in str(ing).split():
+            if t and t not in gorulen:
+                gorulen.add(t)
+                out.append(t)
+
+    ifadeler = _tr_ifadeler()
+    i, n = 0, len(kelimeler)
+    while i < n:
+        eslesti = False
+        for parcalar, ing in ifadeler:
+            m = len(parcalar)
+            if i + m > n:
+                continue
+            if (all(kelimeler[i + j] == parcalar[j] for j in range(m - 1))
+                    and _tr_kok_eslesir(kelimeler[i + m - 1], parcalar[m - 1])):
+                ekle(ing)
+                i += m
+                eslesti = True
+                break
+        if eslesti:
+            continue
+        ing = _tr_en_esle(kelimeler[i])
+        if ing:
+            ekle(ing)
+        i += 1
     return out
 
 
@@ -237,8 +514,39 @@ def arama_terimleri(soru) -> list:
 # =========================================================================== #
 # Arama fonksiyonları (modül düzeyinde; testlerde monkeypatch edilebilir)
 # =========================================================================== #
+def zayif_esik(space=None) -> float:
+    """Anlamsal sonuçların 'zayıf' sayılacağı eşik.
+
+    <space>/outputs/logs/esik_kalibrasyon.json içindeki `onerilen_esik` (0 < x < 1) okunur;
+    dosya yok, JSON bozuk ya da değer geçersizse ZAYIF_ESIK_VARSAYILAN (0.33) döner.
+    """
+    try:
+        sp = Path(space) if space is not None else kp.space_root()
+        p = sp / "outputs" / "logs" / "esik_kalibrasyon.json"
+        if p.is_file():
+            d = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(d, dict) and "onerilen_esik" in d:
+                x = float(d["onerilen_esik"])
+                if math.isfinite(x) and 0.0 < x < 1.0:
+                    return x
+    except Exception:
+        pass
+    return float(ZAYIF_ESIK_VARSAYILAN)
+
+
+def _vc_runtime_hatasi(e) -> RuntimeError:
+    """PyTorch/model yüklenemediğinde kullanıcıya gösterilecek temiz RuntimeError."""
+    return RuntimeError(
+        "PyTorch yüklenemedi — Visual C++ 2015-2022 x64 Redistributable eksik olabilir "
+        f"({VC_REDIST_URL}). Ayrıntı: {e}")
+
+
 def anlamsal_ara(soru, k: int = 5) -> list:
-    """Vektör arama + reranker (kimlik filtresi YOK). Dönen: [(meta, rr_skor), ...] en iyi k."""
+    """Vektör arama + reranker (kimlik filtresi YOK). Dönen: [(meta, rr_skor), ...] en iyi k.
+
+    PyTorch/model yüklenemezse (ör. hedef PC'de Visual C++ çalışma zamanı DLL'leri eksikse
+    ImportError/OSError) kullanıcıya yönelik net mesajlı RuntimeError fırlatılır.
+    """
     import numpy as np
     import ask_kovan as ak
     k = max(1, int(k))
@@ -252,7 +560,10 @@ def anlamsal_ara(soru, k: int = 5) -> list:
     # (Testlerde/boru hattında stdout'a ek satır basmamak için yalnız gerçek terminalde.)
     if getattr(ak, "_MODEL_EMB_OBJ", None) is None and getattr(sys.stdout, "isatty", lambda: False)():
         print("  (ilk sorgu: modeller yükleniyor — CPU'da 1-2 dakika sürebilir…)", flush=True)
-    m = ak.emb_model()
+    try:
+        m = ak.emb_model()
+    except (ImportError, OSError) as e:
+        raise _vc_runtime_hatasi(e) from e
     qv = m.encode([soru], normalize_embeddings=True).astype(np.float32)[0]
     sims = np.asarray(E @ qv, dtype=np.float32).reshape(-1)
     if cpu_hizli_mi():
@@ -262,7 +573,10 @@ def anlamsal_ara(soru, k: int = 5) -> list:
     cand = min(n, max(k, cand))
     sira = np.argsort(-sims)[:cand]
     top = [int(i) for i in sira]
-    rr = ak.rerank_model()
+    try:
+        rr = ak.rerank_model()
+    except (ImportError, OSError) as e:
+        raise _vc_runtime_hatasi(e) from e
     metinler = [str(meta[i].get("text") or "") for i in top]
     puanlar = list(ak.rerank_puanla(rr, soru, metinler))
     j_sirali = sorted(range(len(top)), key=lambda j: -float(puanlar[j] if j < len(puanlar) else 0.0))
@@ -321,19 +635,42 @@ def sonuc_satiri(meta: dict, etiket: str, skor_metni: str) -> str:
     return f"[{etiket}] " + " · ".join(parcalar) + "\n   " + _tek_satir(meta.get("text"))
 
 
+def _zayif_uyari(en_iyi, esik: float) -> str:
+    """Anlamsal sonuç zayıf/boşken gösterilecek görünür uyarı satırı."""
+    if en_iyi is None:
+        return (f"UYARI: anlamsal sonuç yok (eşik {esik:.2f}) — {ZAYIF_UYARI_TAVSIYE}")
+    return (f"UYARI: anlamsal sonuçlar zayıf (en iyi skor {en_iyi:.2f} < eşik {esik:.2f}) — "
+            f"bu sonuçlar ilgisiz olabilir; {ZAYIF_UYARI_TAVSIYE}")
+
+
 def yerel_arama_metni(soru, k: int = 5) -> str:
     satirlar = [f"== {soru}", "", "Anlamsal arama:"]
     uyarilar = []
+    sem_hata = False
     try:
         sem = anlamsal_ara(soru, k=k)
     except Exception as e:
         sem = []
-        uyarilar.append(f"uyarı: anlamsal arama yapılamadı: {type(e).__name__}: {e}")
+        sem_hata = True
+        msg = str(e)
+        if isinstance(e, RuntimeError) and "PyTorch yüklenemedi" in msg:
+            # Visual C++ çalışma zamanı DLL'leri eksik olabilir: traceback yok, kelime araması sürer.
+            uyarilar.append(f"{msg} — anlamsal arama atlandı, yalnız kelime araması yapıldı.")
+        else:
+            uyarilar.append(f"uyarı: anlamsal arama yapılamadı: {type(e).__name__}: {e}")
+    esik = zayif_esik()
     if sem:
+        en_iyi = max(float(sc) for _mt, sc in sem[:k])
         for i, (mt, sc) in enumerate(sem[:k], 1):
-            satirlar.append(sonuc_satiri(mt, f"S{i}", f"skor {float(sc):.2f}"))
+            skor = float(sc)
+            satirlar.append(sonuc_satiri(mt, f"S{i}",
+                                         f"skor {skor:.2f}" + (" (zayıf)" if skor < esik else "")))
+        if en_iyi < esik:
+            satirlar.append(_zayif_uyari(en_iyi, esik))
     else:
         satirlar.append("  sonuç bulunamadı — farklı kelimeler veya daha kısa bir soru deneyin.")
+        if not sem_hata:
+            satirlar.append(_zayif_uyari(None, esik))
     satirlar += ["", "Kelime araması:"]
     try:
         lex = kelime_ara(soru, k=k)
