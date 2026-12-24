@@ -68,7 +68,7 @@ python scripts/kur_kovan.py --env       # runtime/.env yoksa .env.example'dan ko
 python scripts/kur_kovan.py --models    # eksik bge-m3 + bge-reranker-v2-m3'ü indirir
 python scripts/kur_kovan.py --check     # Python, paketler, GPU/CPU, modeller, .env, petek -> PASS/WARN/FAIL
 
-# 3) Testler (925 test; GPU'sız koşar; Windows'a özel COM/7z testleri diğer platformda skip; CI: .github/workflows/ci.yml)
+# 3) Testler (1002 test; GPU'sız koşar; Windows'a özel COM/7z testleri diğer platformda skip; CI: .github/workflows/ci.yml)
 python -m unittest discover -s tests -v
 ```
 
@@ -179,12 +179,25 @@ python scripts/kovan_panel.py --space spaces/aero-control --port 8090   # http:/
 #    H11: yalnız 127.0.0.1/localhost Host+Origin (yabancı → 403); /api/* oturum anahtarı ister (HTML'e
 #    gömülü; X-Kovan-Anahtar başlığı / ?anahtar= / çerez; yoksa 401); varsayılan 200 MB yükleme sınırı
 #    (--max-boyut MB / KOVAN_PANEL_MAX_BOYUT_MB → 413); yarım gelen yükleme 400 + dosya silinir (docs/panel.md)
+
+# 10) Taşınabilir paket — tek komutla başka PC'de (Python/kurulum/internet gerekmeden) çalışan klasör
+python scripts/tasinabilir_paket.py --kaynak spaces/aero-control --hedef D:\kovan\tasinabilir\aero-control \
+    --kapsam acik --runtime cpu --model-kaynak D:\kovan\models\hf --dogrula
+#    kapsam: acik (VARSAYILAN; yalnız "acik" lisanslı 26 eser — paylaşım için güvenli) | yerel (139 eser; kendi PC'niz)
+#    runtime: cpu (torch 2.7.1+cpu, ~6 GB) | cuda (torch cu126, ~10 GB; GPU varsa kullanılır, yoksa CPU hızlı mod)
+#    paket içeriği: yalnız arama verisi (~0,15-1,1 GB) + bge-m3/reranker (safetensors, 4,4 GB) + standalone Python + BASLAT.bat
+#    BASLAT.bat: internetsiz kelime (FTS5) + anlamsal arama (CPU hızlı mod: cand 12, tek pencere ~4-5 sn/soru);
+#    atıflı cevap için paket kökündeki ayarlar.env'e KOVAN_LLM_API_KEY / KOVAN_LLM_API_URL / KOVAN_LLM_MODEL yazın
+#    tazelik içerik tabanlıdır (mtime değil): kopyalanan pakette lexical.sqlite hızlı yol açık kalır (docs/tasinabilir_paket.md)
 ```
 
 **Devir teslim:** Space klasörünü (en az `cleaned/`, `index/` meta+jsonl+kartlar, `outputs/logs/graph_*_clean.jsonl`,
 kök dosyalar) verdiğinizde alıcı agent `SPACE_GUIDE.md` → `space_explore.py` akışıyla GPU'suz gezebilir;
 her komut varsayılan ~1200 token bütçesiyle sınırlıdır (`--max-tokens N` ile değiştirilir/kısılır). GPU'lu soru-cevap için runtime'daki
-`ask_kovan.py`/`hybrid_ask.py` gerekir (bkz. `docs/space_paketi.md`).
+`ask_kovan.py`/`hybrid_ask.py` gerekir (bkz. `docs/space_paketi.md`). **Başka bir PC'ye taşınabilir paket** için
+`scripts/tasinabilir_paket.py` tek komutla yalnız arama verisini + programı + modelleri (bge-m3, reranker; safetensors) + standalone
+Python'u tek klasöre koyar; alıcı `BASLAT.bat`'ı açar, kelime+anlamsal arama internetsiz çalışır (CPU hızlı mod; GPU varsa cuda
+runtime), atıflı cevap için `ayarlar.env`'e kendi OpenAI-uyumlu LLM anahtarını yazar (`docs/tasinabilir_paket.md`).
 
 > **Linux notu:** Bu makinedeki `runtime\spaces`, `runtime\models`, `runtime\venv`
 > junction'ları D: düzenine işaret eder; başka bir makinede `KOVAN_SPACES_DIR`,
@@ -231,7 +244,7 @@ knowledge_space/
 │   ├── sinav_eval.py     # H6 sınav seti ölçücüsü: doğru kaynak + sadakat + doğru ret (ham cevaplarla JSON/MD)
 │   └── hakem_puanla.py   # H6 hakem (ikinci model/istem) sadakat puanı 0-5
 ├── eval/           # ayar_seti.yaml (eşik ayarı) · sinav_seti.yaml (ölçüm; Dalga 3) · questions.yaml (eski 30, gerileme)
-├── tests/          # unittest — 925 test (GPU'sız koşar; Windows'a özel COM/7z testleri diğer platformda skip)
+├── tests/          # unittest — 1002 test (GPU'sız koşar; Windows'a özel COM/7z testleri diğer platformda skip)
 ├── .github/workflows/ci.yml  # CI: kurulum çözümlemesi (uv dry-run) + GPU'suz birim testleri
 ├── templates/      # yeni petek şablonları + SPACE_GUIDE.template.md
 ├── docs/           # kanıt raporları + operasyon rehberi
@@ -292,6 +305,9 @@ knowledge_space/
 | [`docs/gorsel_donustur.md`](docs/gorsel_donustur.md) | Görsel dönüştürücü: harness model API'si `files=[{"uri": "data:…"}]` ile ayrıntılı Türkçe tasvir (`kind:"image"`), hata sayfası, `--redo`; **8. tur:** HARFİYEN kural, `aciklama_uret_bytes` (gömülü görseller), `--tek`; **C3:** HEIC/HEIF/AVIF → JPEG/PNG'ye yeniden kodlama, GIF çok kare (`KOVAN_GIF_KARE_MAX=4`) |
 | [`docs/korpus_ogutme_3_2026-12-22.md`](docs/korpus_ogutme_3_2026-12-22.md) | 6. tur veri kapanışı: 18 PDF + naval OCR + tam metin + graf/kart + kalibrasyon + eval (72 → 90 eser) |
 | [`docs/sistem_denetimi_2026-12-21.md`](docs/sistem_denetimi_2026-12-21.md) | Vizyon uyum denetimi + boşluk listesi (P1-P4) + canlı test bulguları |
+| [`docs/tasinabilir_paket.md`](docs/tasinabilir_paket.md) | **Taşınabilir paket (`tasina_paket.py` + `tasinabilir_ara.py` + `BASLAT.bat`):** tek komutla veri+program+model+Python tek klasör (kapsam `acik` 26 eser ≈6 GB / `yerel` 139 eser ≈6,6 GB; `--runtime cpu|cuda`); internetsiz kelime+anlamsal arama; `ayarlar.env`'e LLM anahtarı → atıflı cevap; `--dogrula` sızıntı/tutarlılık denetimi |
+| [`docs/tasinabilirlik_tazelik.md`](docs/tasinabilirlik_tazelik.md) | **İçerik tabanlı tazelik + manifest:** `lexical_indeks.kaynak_imza` sha256 (mtime değil; kopyada taze kalır), `lexical_uyari` (cevap yolu atlamayı gizlemez), yavaş-yol `not:` satırı, `manifest.local_counts` |
+| [`docs/tasinabilirlik_cpu_llm.md`](docs/tasinabilirlik_cpu_llm.md) | **CPU hızlı mod + harici LLM:** `KOVAN_CPU_HIZLI` (cand 12, tek pencere, `CPU_HIZLI_IPLIK=20`; TR 13,4→3,8 sn / EN 19,6→4,9 sn), soğuk yükleme bulgusu; `KOVAN_LLM_API_KEY/API_URL/MODEL` OpenAI-uyumlu mod + hata sözleşmesi |
 
 ## Yol Haritası
 

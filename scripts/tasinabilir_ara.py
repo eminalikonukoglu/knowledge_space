@@ -248,6 +248,10 @@ def anlamsal_ara(soru, k: int = 5) -> list:
     n = int(E.shape[0])
     if n == 0 or not meta:
         return []
+    # Etkileşimli konsolda ilk model yüklemesi uzun sürebilir (import + ağırlık): kullanıcıya haber ver.
+    # (Testlerde/boru hattında stdout'a ek satır basmamak için yalnız gerçek terminalde.)
+    if getattr(ak, "_MODEL_EMB_OBJ", None) is None and getattr(sys.stdout, "isatty", lambda: False)():
+        print("  (ilk sorgu: modeller yükleniyor — CPU'da 1-2 dakika sürebilir…)", flush=True)
     m = ak.emb_model()
     qv = m.encode([soru], normalize_embeddings=True).astype(np.float32)[0]
     sims = np.asarray(E @ qv, dtype=np.float32).reshape(-1)
