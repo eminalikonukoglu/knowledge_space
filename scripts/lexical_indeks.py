@@ -10,9 +10,14 @@ ile `index/lexical.sqlite` dosyasını kurar:
   meta(anahtar TEXT PRIMARY KEY, deger TEXT)                          -- surum, chunk, toplam_dl,
                                                                           kaynak_imza, olusturma
 
-`space_pack.py` her paketlemede meta dosyalarının imzası (ad+boyut+mtime_ns) değiştiyse tazeler;
+`space_pack.py` her paketlemede meta dosyalarının **içerik** imzası (`kaynak_imza`: ad + boyut +
+sha256 ilk 16 hex; mtime_ns imzaya girmez) değiştiyse tazeler. Böylece kopyalama/taşıma meta
+dosyalarının mtime'ını değiştirse bile imza aynı kalır → db "eski" sayılmaz, hızlı FTS5 yolu
+çalışmaya devam eder. Eski sürüm (SURUM "1") mtime tabanlı imza yazmış db'ler içerik imzasıyla
+eşleşmez → ilk çağrıda tazelenir (`lexical_indeks.py <space> --zorla`).
 `space_explore.py search` db güncelken FTS5 hızlı yolundan, değilse eski yavaş BM25 yolundan
-(fallback) çalışır. Atomik yazım: `lexical.sqlite.tmp_<pid>` + `os.replace`; WAL kullanılmaz.
+(fallback; çıktıda görünür `not:` satırı) çalışır. Atomik yazım: `lexical.sqlite.tmp_<pid>` +
+`os.replace`; WAL kullanılmaz.
 
 Kullanım:
   python lexical_indeks.py <space> [--zorla] [--sessiz]
@@ -20,6 +25,7 @@ Kullanım:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -31,7 +37,12 @@ from functools import lru_cache
 from pathlib import Path
 
 DB_ADI = "lexical.sqlite"
-SURUM = "1"
+SURUM = "2"
+_HASH_PARCA = 1024 * 1024  # içerik hash'i 1 MB'lık parçalarla okunur
+# Süreç-içi özet önbelleği: {(str(p), st_size, st_mtime_ns): sha256_ilk16}.
+# mtime_ns yalnız ÖNBELLEK ANAHTARIDIR, imzaya/imza metnine girmez; dosya değişince
+# (boyut ya da mtime değişir) anahtar değişir → yeniden hash edilir.
+_OZET_ONBELLEK = {}
 
 # space_explore tokenizer'ı (camelCase/snake_case + fold) tek kaynak; scripts dizini sys.path'te olsun.
 try:
@@ -69,16 +80,50 @@ def _tokens(text) -> list:
     return re.findall(r"[^\W_]+", (text or "").casefold())
 
 
+def _icerik_ozeti(p: Path, st) -> str:
+    """Dosya içeriğinin sha256 özeti (ilk 16 hex); süreç-içi önbellekli.
+
+    Önbellek anahtarı (str(p), st_size, st_mtime_ns): dosya içeriği değişince boyut ya da mtime
+    değişir → yeniden hash edilir. mtime yalnız anahtardadır; imza metnine yazılmaz.
+    """
+    anahtar = (str(p), st.st_size, st.st_mtime_ns)
+    ozet = _OZET_ONBELLEK.get(anahtar)
+    if ozet is not None:
+        return ozet
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        while True:
+            parca = f.read(_HASH_PARCA)
+            if not parca:
+                break
+            h.update(parca)
+    ozet = h.hexdigest()[:16]
+    if len(_OZET_ONBELLEK) > 64:
+        # aynı dosyanın eski (boyut, mtime) anahtarlarını at; önbellek sınırsız büyümesin
+        for k in [k for k in _OZET_ONBELLEK if k[0] == str(p)]:
+            _OZET_ONBELLEK.pop(k, None)
+        if len(_OZET_ONBELLEK) > 256:
+            _OZET_ONBELLEK.clear()
+    _OZET_ONBELLEK[anahtar] = ozet
+    return ozet
+
+
 def kaynak_imza(space) -> str:
-    """Meta dosyalarının ad + boyut + mtime_ns birleşimi (db tazelik imzası)."""
+    """Meta dosyalarının içerik imzası (db tazelik imzası): 'icerik:' + '|'.join(ad:boyut:sha256_ilk16).
+
+    İçerikten türetilir; mtime_ns imzaya GİRMEZ: kopyalama/taşıma mtime'ı değiştirse bile aynı
+    içerik aynı imzayı verir. Hash hesabı süreç-içi önbellekte (yol, boyut, mtime_ns) anahtarıyla
+    tutulur; ikinci ve sonraki çağrılar yalnız stat + önbellek bakışıdır.
+    """
     parcalar = []
     for p in _meta_dosyalari(space):
         try:
             st = p.stat()
+            ozet = _icerik_ozeti(p, st)
         except OSError:
             continue
-        parcalar.append(f"{p.name}:{st.st_size}:{st.st_mtime_ns}")
-    return "|".join(parcalar)
+        parcalar.append(f"{p.name}:{st.st_size}:{ozet}")
+    return "icerik:" + "|".join(parcalar)
 
 
 @lru_cache(maxsize=1)

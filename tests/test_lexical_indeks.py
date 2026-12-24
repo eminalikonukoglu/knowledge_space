@@ -2,12 +2,17 @@
 """KOVAN — lexical (FTS5) arama indeksi testleri: `scripts/lexical_indeks.py`, space_explore hızlı yol,
 space_pack tazeleme. Sentetik temp space; GPU/LLM/ağ yok. SQLite FTS5 yoksa sınıf atlanır.
 
+Tazelik imzası içerik tabanlıdır (`icerik:` + ad:boyut:sha256 ilk 16 hex): mtime değişikliği
+(kopyalama) db'yi eski saymaz; içerik değişince (aynı boyut + farklı mtime dahil) tazelenir.
+Yavaş BM25 fallback yolu çıktıda görünür `not:` satırı basar.
+
 Koşu (runtime kökünden):
   python -m unittest discover -s tests -p "test_lexical_indeks.py" -v
 """
 import contextlib
 import io
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -15,6 +20,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 RUNTIME = Path(__file__).resolve().parent.parent
 SCRIPTS = RUNTIME / "scripts"
@@ -92,10 +98,16 @@ class LexicalIndeksTests(unittest.TestCase):
         con = sqlite3.connect(str(db))
         try:
             meta = dict(con.execute("SELECT anahtar, deger FROM meta").fetchall())
-            self.assertEqual(meta["surum"], "1")
+            self.assertEqual(meta["surum"], "2")
+            self.assertEqual(LI.SURUM, "2")
             self.assertEqual(meta["chunk"], "7")
             self.assertGreater(int(meta["toplam_dl"]), 0)
             self.assertEqual(meta["kaynak_imza"], LI.kaynak_imza(sp))
+            # imza içerik özeti biçiminde: "icerik:" + ad:boyut:sha256_ilk16 (mtime YOK)
+            self.assertTrue(meta["kaynak_imza"].startswith("icerik:"), meta["kaynak_imza"])
+            self.assertRegex(meta["kaynak_imza"],
+                             r"^icerik:_all\.meta\.jsonl:\d+:[0-9a-f]{16}$")
+            self.assertNotIn(str(self.meta.stat().st_mtime_ns), meta["kaynak_imza"])
             self.assertIn("olusturma", meta)
             self.assertEqual(con.execute("SELECT count(*) FROM chunks").fetchone()[0], 7)
             # id = satır sırası (0-tabanlı)
@@ -122,23 +134,97 @@ class LexicalIndeksTests(unittest.TestCase):
         sp = self.space
         LI.kur(sp, sessiz=True)
         self.assertFalse(LI.gerekli_mi(sp))
-        # satır ekle → imza değişir (boyut+satır)
+        # içerik aynı, yalnız mtime değişir (kopyalama/taşıma benzeri) → imza aynı, db taze kalır
+        imza_once = LI.kaynak_imza(sp)
+        eski = self.meta.stat().st_mtime_ns
+        os.utime(self.meta, ns=(eski, eski + 2_000_000))
+        self.assertNotEqual(self.meta.stat().st_mtime_ns, eski)
+        self.assertEqual(LI.kaynak_imza(sp), imza_once)
+        self.assertFalse(LI.gerekli_mi(sp))
+        self.assertTrue(LI.db_hazir_mi(sp))
+        r0 = LI.kur(sp, sessiz=True)
+        self.assertTrue(r0.get("guncel"))            # mtime değişti diye yeniden kurmaz
+        # içerik değişir (satır ekle) → imza değişir → gerekli → kur tazeler
         ROWS2 = ROWS + [{"book": "yeni-k", "p0": 1, "p1": 1, "text": "yeni terim burada var",
                          "kind": "book", "loc": "s.1"}]
         write_meta(sp, ROWS2)
+        imza_yeni = LI.kaynak_imza(sp)
+        self.assertNotEqual(imza_yeni, imza_once)
+        self.assertTrue(imza_yeni.startswith("icerik:"))
         self.assertTrue(LI.gerekli_mi(sp))
         self.assertFalse(LI.db_hazir_mi(sp))
         r = LI.kur(sp, sessiz=True)
         self.assertEqual(r["chunk"], 8)
         self.assertFalse(LI.gerekli_mi(sp))
-        # yalnız mtime değişse de imza değişir → gerekli
-        meta_p = sp / "index" / "vector" / "_all.meta.jsonl"
-        eski = meta_p.stat().st_mtime_ns
-        import os
-        os.utime(meta_p, ns=(eski, eski + 2_000_000))
+        self.assertEqual(LI._db_meta(LI.db_yolu(sp))["kaynak_imza"], imza_yeni)
+
+    def test_icerik_ayni_boyut_farkli_icerik_yeniden_hash(self):
+        """Boyut aynı kalsa bile içerik + mtime değişince önbellek yeniden hash eder, imza değişir."""
+        sp = self.space
+        LI.kur(sp, sessiz=True)
+        imza1 = LI.kaynak_imza(sp)
+        ham = self.meta.read_bytes()
+        yeni = ham.replace(b"Phugoid", b"Xhugoid")   # aynı bayt boyu, farklı içerik
+        self.assertEqual(len(yeni), len(ham))
+        self.assertNotEqual(yeni, ham)
+        self.meta.write_bytes(yeni)
+        st = self.meta.stat()
+        os.utime(self.meta, ns=(st.st_atime_ns, st.st_mtime_ns + 3_000_000))
+        self.assertEqual(self.meta.stat().st_size, len(ham))
+        imza2 = LI.kaynak_imza(sp)
+        self.assertNotEqual(imza2, imza1)
         self.assertTrue(LI.gerekli_mi(sp))
         LI.kur(sp, sessiz=True)
         self.assertFalse(LI.gerekli_mi(sp))
+        self.assertIn("xhugoid", LI.ara(sp, ["xhugoid"], k=5)["df"])
+
+    def test_kopya_farkli_mtime_ile_taze(self):
+        """Uzayı farklı mtime'lı temp kopyaya kopyala → içerik aynı → db hazır (hızlı yol)."""
+        sp = self.space
+        LI.kur(sp, sessiz=True)
+        kopya = self.tmp / "kopya"
+        shutil.copytree(sp, kopya)
+        kmeta = kopya / "index" / "vector" / "_all.meta.jsonl"
+        eski = kmeta.stat().st_mtime_ns
+        os.utime(kmeta, ns=(eski, eski + 5_000_000))
+        # kopyadaki db meta imzası da içerik özeti (kopyalamayla değişmez, içerik aynı)
+        self.assertEqual(LI.kaynak_imza(kopya), LI.kaynak_imza(sp))
+        self.assertFalse(LI.gerekli_mi(kopya))
+        self.assertTrue(LI.db_hazir_mi(kopya))
+        km = LI._db_meta(LI.db_yolu(kopya))
+        self.assertEqual(km["kaynak_imza"], LI.kaynak_imza(kopya))
+        self.assertTrue(km["kaynak_imza"].startswith("icerik:"))
+        # hızlı yol kopyada da çalışır (lexical db yeniden kurulmadan)
+        self.assertEqual(LI.ara(kopya, ["phugoid"], k=5)["eslesen"], 2)
+        rc, out, err = run_main(SE, [kopya, "search", "phugoid"])
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("lexical indeks taze değil", out)
+        self.assertIn("2 eşleşme", out)
+
+    def test_eski_mtime_imzali_db_gerekli_ve_tazelenir(self):
+        """Eski format (ad:boyut:mtime_ns) imzalı db içerik imzasıyla eşleşmez → gerekli → kur tazeler."""
+        sp = self.space
+        LI.kur(sp, sessiz=True)
+        db = LI.db_yolu(sp)
+        st = self.meta.stat()
+        eski_imza = f"{self.meta.name}:{st.st_size}:{st.st_mtime_ns}"
+        con = sqlite3.connect(str(db))
+        try:
+            con.execute("UPDATE meta SET deger=? WHERE anahtar='kaynak_imza'", (eski_imza,))
+            con.execute("UPDATE meta SET deger='1' WHERE anahtar='surum'")
+            con.commit()
+        finally:
+            con.close()
+        self.assertTrue(LI.gerekli_mi(sp))
+        self.assertFalse(LI.db_hazir_mi(sp))
+        r = LI.kur(sp, sessiz=True)
+        self.assertFalse(r.get("guncel"))
+        self.assertEqual(r["chunk"], 7)
+        self.assertFalse(LI.gerekli_mi(sp))
+        meta = LI._db_meta(db)
+        self.assertEqual(meta["surum"], "2")
+        self.assertEqual(meta["kaynak_imza"], LI.kaynak_imza(sp))
+        self.assertTrue(meta["kaynak_imza"].startswith("icerik:"))
 
     def test_bos_meta_noop_ve_cli(self):
         sp = self.tmp / "bos"
