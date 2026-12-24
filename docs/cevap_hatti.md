@@ -18,7 +18,10 @@ soru (hybrid_ask.py "soru" | --kisa | --motor lightrag | --eval ...)
   │        LLM cevabı:
   │          • error alanı dolu / metin boş/boşluk  → LLMHatasi → [MOTOR: HATA — LLM: <sebep>]  (motor: HATA-LLM)
   │          • ret imzası ("Kaynaklarda yok" ...)   → [MOTOR: KOVAN-ret — kaynak yetersiz]      (motor: KOVAN-ret)
+  │            (atıf + bağlam duyarlı: "Kaynaklarda yok demek doğru olmaz; ... [K1]" RET DEĞİL)
   │          • [K#]/[G#] aralık dışı                → UYARI: geçersiz atıf [K9] ... (gecersiz_atif, gecerli=false)
+  │          • hiç [K#]/[G#] atfı yok               → UYARI: cevapta kaynak atfı yok ([K#]/[G#] bulunamadı)
+  │                                                   (uyari + etiket UYARI; gecerli=false; gecersiz_atif boş)
   │          • normal                              → [MOTOR: KOVAN-native]
   │
   └── best_rr < eşik
@@ -45,9 +48,10 @@ soru (hybrid_ask.py "soru" | --kisa | --motor lightrag | --eval ...)
 
 | `motor` | `etiket` (cevabın başına basılır) | Anlam | `ret` | `fallback` | `sources` |
 |---|---|---|---|---|---|
-| `KOVAN-native` | `[MOTOR: KOVAN-native]` (1. tur) / `[MOTOR: KOVAN-native · 2. tur]` (2. tur) | KOVAN kaynaklarıyla üretilmiş geçerli cevap | hayır | 1. tur: hayır · 2. tur: evet | prompt'a giren K blokları: `kitap s.p0-p1 (rr=X.XX)` |
-| `KOVAN-native` (uyarılı) | `[MOTOR: KOVAN-native — UYARI: geçersiz atıf [K9]]` | Cevap var ama atıf verilen kaynak aralığı dışında; `gecersiz_atif` dolu, `gecerli=false` | hayır | aynı | aynı |
-| `KOVAN-ret` | `[MOTOR: KOVAN-ret — kaynak yetersiz]` | Ret: ya LLM "Kaynaklarda yok" dedi (1./2. tur) ya da 2. tur sonunda skor hâlâ eşiğin altında (canned ret) | evet | duruma göre | LLM ret cevabında incelenen kaynaklar; 2. tur canned ret'te `[]` + not |
+| `KOVAN-native` | `[MOTOR: KOVAN-native]` (1. tur) / `[MOTOR: KOVAN-native · 2. tur]` (2. tur) | KOVAN kaynaklarıyla üretilmiş, en az bir geçerli `[K#]`/`[G#]` atfı taşıyan geçerli cevap | hayır | 1. tur: hayır · 2. tur: evet | prompt'a giren K blokları: `kitap s.p0-p1 (rr=X.XX)` |
+| `KOVAN-native` (geçersiz atıf) | `[MOTOR: KOVAN-native — UYARI: geçersiz atıf [K9]]` | Cevap var ama atıf verilen kaynak aralığı dışında; `gecersiz_atif` dolu, `gecerli=false` | hayır | aynı | aynı |
+| `KOVAN-native` (atıfsız) | `[MOTOR: KOVAN-native — UYARI: kaynak atfı yok]` (2. tur: `[MOTOR: KOVAN-native · 2. tur — UYARI: kaynak atfı yok]`) | Cevap var ama hiç `[K#]`/`[G#]` atfı yok; `uyari="UYARI: cevapta kaynak atfı yok ([K#]/[G#] bulunamadı)"`, `gecerli=false`, `gecersiz_atif=[]` | hayır | aynı | aynı |
+| `KOVAN-ret` | `[MOTOR: KOVAN-ret — kaynak yetersiz]` | Ret: ya LLM ret imzası verdi (atıf + bağlam duyarlı: karşıtlık bağlamı ve atıflı açıklamanın içindeki ifade ret sayılmaz; 1./2. tur) ya da 2. tur sonunda skor hâlâ eşiğin altında (canned ret) | evet | duruma göre | LLM ret cevabında incelenen kaynaklar; 2. tur canned ret'te `[]` + not |
 | `HATA-LLM` | `[MOTOR: HATA — LLM: <sebep>]` | LLM `error` alanı döndürdü (örn. `timeout`), boş/boşluk metin verdi (`bos cevap`) veya çağrı istisna attı; `hata` alanı dolu | hayır | duruma göre | `[]` + not |
 | `LightRAG-fallback` | `[MOTOR: LightRAG-fallback (en iyi rr=X)]` | Yalnız `motor=lightrag` iken: LightRAG cevabı | hayır | evet | `[]` + "Bu motor sayfa kanıtı vermiyor (LightRAG) ..." |
 | `RED` | `[MOTOR: RED — kaynak yetersiz]` | Yalnız `motor=lightrag` iken: LightRAG ret imzası verdi | evet | evet | `[]` + aynı not |
@@ -57,19 +61,42 @@ soru (hybrid_ask.py "soru" | --kisa | --motor lightrag | --eval ...)
 
 `motor`, `etiket`, `best_rr` (kullanılan turun en iyi rerank skoru; 2. turda `ilk_rr` ayrıca),
 `ret_s`, `gen_s`, `wall_s`, `text`, `sources`, `sources_note`, `fallback` (ilk tur skoru eşiğin altında mı),
-`ret` (bool), `gecersiz_atif` (liste, örn. `["[K9]"]`), `gecerli` (ret/geçersiz atıf/hata değilse true),
-`uyari` (atıf uyarısı metni), `hata` (HATA-* için sebep), `tur` (1, 2 veya 0=LightRAG),
+`ret` (bool), `gecersiz_atif` (liste, örn. `["[K9]"]`), `gecerli` (ret/geçersiz atıf/atıfsız/hata değilse true),
+`uyari` (atıf/lexical uyarısı metni: `UYARI: geçersiz atıf: ...`, `UYARI: cevapta kaynak atfı yok ([K#]/[G#] bulunamadı)`
+veya lexical atlama uyarısı; ret ve HATA-LLM cevaplarında `None`), `hata` (HATA-* için sebep), `tur` (1, 2 veya 0=LightRAG),
 `yol` (`native` | `ikinci-tur` | `ret` | `lightrag` | `hata`), `kaynak_turu` (2. turda her hit için
 `vektor` / `lexical` / `vektor+lexical`), `ikinci_tur` (2. turda `ceviri`, `terimler`, `lexical_sayisi`,
 `kart_sayisi`, `rerank_ok`), `motor_uyari` (geçersiz motor değeri verilmişse).
 
 ## Ret ve atıf denetimi (H9)
 
-- **Ret imzaları** `hybrid_ask.LR_RED_KALIPLAR` / `ret_mi(txt)` (eski ad `lr_red_mi` korunur). Hem KOVAN-native
-  hem LightRAG cevabına uygulanır; yalnız cevabın ilk `LR_RED_PENCERE = 500` karakterinde aranır.
-  Sistem istemindeki "kaynaklarda yok" kalıbı artık imzalardadır:
-  `Kaynaklarda yok.`, `Kaynaklarda yoktur.`, `Bu bilgi kaynaklarda yok.`, `Kaynaklarda ... mevcut değil` vb.
-  Kaynaklı geçerli cevaplar (örn. "kaynaklarda bu yöntem önerilmiyor [K2]") ret sayılmaz.
+- **Ret imzaları** `hybrid_ask.LR_RED_KALIPLAR` / `ret_mi(txt, k_sayi=None, g_sayi=None)` (eski ad `lr_red_mi`
+  korunur; tek argümanlı çağrı geriye uyumludur). Hem KOVAN-native hem LightRAG cevabına uygulanır; imzalar
+  yalnız cevabın ilk `LR_RED_PENCERE = 500` karakterinde aranır.
+  Sistem istemindeki "kaynaklarda yok" kalıbı imzalardadır:
+  `Kaynaklarda yok.`, `Kaynaklarda yoktur.`, `Bu bilgi kaynaklarda yok.`, `Kaynaklarda ... mevcut değil`,
+  `Bu bilgi kaynaklarda bulunmamaktadır.` vb. Kaynaklı geçerli cevaplar (örn. "kaynaklarda bu yöntem
+  önerilmiyor [K2]") ret sayılmaz.
+- **Ret kararı atıf + bağlam duyarlıdır (denetim düzeltmesi 2026-12-24):**
+  - **(1) Karşıtlık/olumsuzlama bağlamı:** ret ifadesinin hemen ardından (aynı cümlede, en fazla
+    `LR_RET_KARSITLIK_PENCERE = 80` karakter sonra; `. ! ? : ;` veya satır sonunda kesilir) bir karşıtlık
+    geliyorsa o ifade ret **sayılmaz**: `demek doğru olmaz`, `ifadesi yanlış olur`, `denemez`,
+    `denilemez`, `söylenemez`, `değil`, `öyle değil`, `diyemeyiz`, `aksine`, "is not correct", "would be
+    wrong", "cannot be said" … (bağlayıcılar `demek/ifadesi/sözü/iddiası/olduğu/diye` vb. atlanır).
+    Örn. `"Kaynaklarda yok demek doğru olmaz; phugoid, … salınımıdır [K1]."` → **KOVAN-native** (ret değil).
+    `"Kaynaklarda yok denemez: [K1] …"`, `"Kaynaklarda yok ifadesi yanlış olur; …"` → **KOVAN-native**.
+  - **(2) Geçerli atıf + baş hüküm:** cevapta geçerli `[K#]`/`[G#]` atfı varsa (k_sayi/g_sayi verilmişse
+    `1 <= n <= sınır`; verilmemişse n>=1 olan her atıf) ret ifadesi yalnız cevabın **baş hükmü** ise
+    (ilk `LR_RET_BAS_KAR = 240` normalize karakter içinde) ret sayılır; açıklamanın içinde/ortasında
+    geçen "kaynaklarda yok" ifadesi ret sayılmaz. Baş hüküm ise ret **kalır**: dürüst ret cevapları da
+    kaynaklara atıf yaparak neyin bulunmadığını açıklayabilir — gerçek sınav retleri
+    (`"**Kaynaklarda yok.** … [K1] …"`, 1184/1619 kar) böyledir ve 2026-12-24'te 25/25 doğru ret korunmuştur.
+  - **(3) Atıfsız + baş hüküm değil:** atıfsız cevapta baş hüküm olmayan ret ifadesi, cevap uzunsa
+    (`LR_RET_UZUN_KAR = 600` normalize kar) uzun açıklamanın parçası sayılır, ret sayılmaz.
+  - **(4) Gerçek ret:** kısa/atıfsız ve ret ifadesi cevabın ana hükmü: `"Kaynaklarda yok."`,
+    `"Bu bilgi kaynaklarda bulunmamaktadır."`, `"Bu bilgi kaynaklarda mevcut değildir."` → **KOVAN-ret**.
+  - `ask_kovan.run_one` / `--eval` ve `hybrid_ask._native_uret`, `ret_mi(txt, k_sayi, g_sayi)` çağırır
+    (LightRAG dalı tek argümanlı `ret_mi(lr_txt)`; LightRAG `[1]` biçimi kullanır, K/G atfı yoktur).
 - **Atıf denetimi** `ask_kovan.atif_denetle(txt, k_sayi, g_sayi)`:
   - `k_sayi` = prompt'a gerçekten giren K bloğu sayısı (`_baglam_kur` bütçe nedeniyle bazı chunk'ları
     düşürebilir; `meta["hit_sayisi"]`), `g_sayi` = G bloğu sayısı (`meta["kart_sayisi"]`; `None` ise
@@ -78,7 +105,26 @@ soru (hybrid_ask.py "soru" | --kisa | --motor lightrag | --eval ...)
     `gecersiz_atif=["[K9]"]`, `uyari="UYARI: geçersiz atıf: [K9] (verilen kaynak: K1-K3, G1-G1)"`,
     `gecerli=false`, `etiket="[MOTOR: KOVAN-native — UYARI: geçersiz atıf [K9]]"`.
   - `[K1, K4]` gibi virgüllü yazım da denetlenir; `[2024]`, `[1]` gibi K/G dışı köşeli parantezler yok sayılır.
-- CLI (`run_one`) ve eval raporu `uyari` satırını açıkça basar; tabloda `Uyarı` sütununda görünür.
+- **Atıfsız cevap uyarısı (denetim düzeltmesi 2026-12-24):** native (ret OLMAYAN) cevapta hiç `[K#]`/`[G#]`
+  atfı yoksa (`ask_kovan.atif_listesi(txt)` boş) cevap uyarı alır:
+  `uyari="UYARI: cevapta kaynak atfı yok ([K#]/[G#] bulunamadı)"`,
+  `etiket="[MOTOR: KOVAN-native — UYARI: kaynak atfı yok]"` (2. tur:
+  `[MOTOR: KOVAN-native · 2. tur — UYARI: kaynak atfı yok]`), `gecerli=false`, `gecersiz_atif=[]`
+  (geçersiz atıf listesine **yazılmaz**).
+  - **Karar:** atıfsız native cevap "geçerli" sayılmaz (`gecerli=false`) — kaynak göstermeyen cevap
+    doğrulanmış sayılmaz; ancak yeni bir hata motoru açılmaz (`motor="KOVAN-native"`, `ret=false`,
+    `yol="native"|"ikinci-tur"`). `gecersiz_atif` yalnız aralık dışı atıflar içindir.
+  - `KOVAN-ret` (ret cevabı) ve `HATA-LLM` cevaplarında atıf uyarısı **çıkmaz** (`uyari=None`); ret ayrı
+    etiket, HATA-LLM ayrı motordur. Geçersiz atıf varsa yalnız `geçersiz atıf` uyarısı verilir (atıf yok
+    uyarısı eklenmez; `[K9]` bir atıf girişimidir).
+  - Ortak yardımcı: `ask_kovan.etiket_kur(txt, k_sayi, g_sayi, ret=False, tur=1)` →
+    `(etiket, gecersiz, atifsiz, uyari)`; `ask_kovan.run_one`, `ask_kovan --eval` ve
+    `hybrid_ask._native_uret` aynı mantığı kullanır.
+  - Gerçek sınav verisi (23 Aralık 2026, 75 soru): 50 `KOVAN-native` cevabın tamamı en az bir `[K#]/[G#]`
+    atfı taşır → yeni uyarı canlı değerlendirmede 0 cevabı etkiler; 2 LLM ret cevabı (uzun + atıflı)
+    baş hüküm kuralıyla `KOVAN-ret` kalır → doğru ret 25/25 korunur.
+- CLI (`run_one`) ve eval raporu `uyari` satırını açıkça basar; tabloda `Uyarı` sütununda görünür
+  (`gecersiz atıf`, `UYARI: cevapta kaynak atfı yok ...`, lexical uyarısı).
 
 ## İkinci arama turu (H3)
 
@@ -200,10 +246,17 @@ py scripts/hybrid_ask.py --eval [--questions <yaml>] [--out <md>] [--motor light
 ## Testler
 
 ```
-python -m unittest discover -s tests -p "test_cevap_hatti.py" -v   # yeni: 56 test
-python -m unittest tests.test_ret_kalite tests.test_esik_kalibrasyon tests.test_kovan_llm -v
+python -m unittest discover -s tests -p "test_cevap_hatti.py" -v   # 71 test (2026-12-24: +atıfsız uyarı, +bağlam duyarlı ret)
+python -m unittest tests.test_ret_kalite tests.test_esik_kalibrasyon tests.test_kovan_llm -v  # ret_kalite: +TestRetBaglamDuyarli
 python -m unittest tests.test_rerank_pencere tests.test_vektor_meta tests.test_fact_cards -v
 ```
+
+Denetim düzeltmesi (2026-12-24) testleri: `test_cevap_hatti.TestH9RetVeAtif`
+(`test_native_atifsiz_cevap_uyari_alir`, `test_native_K1_atifli_uyari_yok`, `test_native_G1_atifli_uyari_yok`,
+`test_ret_cevabinda_atif_uyarisi_yok`, `test_hata_llm_de_atif_uyarisi_yok`,
+`test_native_kaynaklarda_yok_demek_dogru_olmaz_native`, `test_native_bu_bilgi_kaynaklarda_bulunmamaktadir_ret`,
+`test_native_kaynaklarda_yok_denemez_native`), `test_cevap_hatti.TestAtifsizUyariCliEval` (run_one + eval tablosu) ve
+`test_ret_kalite.TestRetBaglamDuyarli` (karşıtlık bağlamı, atıflı açıklama, atıflı dürüst ret, geçersiz atıf).
 
 `test_ret_kalite.TestAskHibritRED` ve `test_esik_kalibrasyon.TestAskHibritEsik` eski LightRAG dalını
 `ask_hibrit(..., motor="lightrag")` ile sınar; varsayılan (graphrag) davranışı `test_cevap_hatti.py` sınar.
@@ -223,8 +276,15 @@ python -m unittest tests.test_rerank_pencere tests.test_vektor_meta tests.test_f
 - Reranker hatası ikinci turda güvenli ret ile sonuçlanır (lexical adaylar skorsuz kalır).
 - Cevap önbelleği anahtarı prompt hash'idir; model sürümü anahtarda yoktur.
 - `kimlikler.json` yoksa hiçbir eser dışlanmaz (geriye uyumluluk); filtre yalnız dosya varsa çalışır.
-- Atıf denetimi `[K#]` / `[G#]` biçimini tanır; başka biçimdeki (örn. `[1]`, `(K1)`) atıflar denetlenmez.
+- Atıf denetimi `[K#]` / `[G#]` biçimini tanır; başka biçimdeki (örn. `[1]`, `(K1)`) atıflar denetlenmez
+  (bu yüzden `(K1)` kullanan bir native cevap "kaynak atfı yok" uyarısı alır — `[K1]` biçimi zorunludur).
 - Ret denetimi cevabın ilk 500 karakterindedir; cevabın ortasında/sonunda geçen "yok" ifadeleri ret sayılmaz.
+  Karşıtlık bağlamı yalnız ret ifadesinden sonraki ilk cümlede (≤80+40 kar) aranır; çok sonra gelen
+  "yanlış" gibi sözcükler karşıtlık sayılmaz. Geçerli atıflı ama baş hükmü "Kaynaklarda yok" olan bir cevap
+  (dürüst ret) `KOVAN-ret` kalır — bu bilinçli karardır (gerçek ret cevapları atıflı olabilir).
+- Atıfsız native cevap `gecerli=false` ve uyarılıdır; `motor` yine `KOVAN-native`dir, `gecersiz_atif` boştur.
+  `sinav_eval.ret_mi` `ret` alanını otorite kullanır; bu değişiklik `ret` alanını değiştirmez (atıfsız native
+  cevap ret sayılmaz).
 - Değiştirilmeyen dosyalar: `lexical_indeks.py`, `space_pack.py`, `build_vector_index.py`, `graf_norm.py`,
   `kovan_panel.py`, `requirements.txt`, mevcut README/docs (Ajan 4/5 sahipliğinde).
   Şablonlar (`templates/config.template.yaml`, `.env.example`) yalnız etkisiz anahtarlar ve kullanıcı adı

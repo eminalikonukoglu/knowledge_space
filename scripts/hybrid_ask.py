@@ -4,8 +4,10 @@ Akis (varsayilan motor = graphrag; config.yaml engine / KOVAN_MOTOR / --motor):
   1) ask_kovan.retrieve() (bge-m3 vektor + bge-reranker) -> en iyi rerank (rr) skoru
   2) rr >= esik : KOVAN-native cevap                   [MOTOR: KOVAN-native]
        - LLM hata/bos metin -> LLMHatasi -> HATA-LLM   [MOTOR: HATA — LLM: ...]
-       - cevap ret imzasi tasiyorsa                    [MOTOR: KOVAN-ret — kaynak yetersiz]
+       - cevap ret imzasi tasiyorsa (atif + baglam duyarli: karsitlik baglami ve atifli
+         aciklamanin icindeki ifade ret sayilmaz)     [MOTOR: KOVAN-ret — kaynak yetersiz]
        - [K#]/[G#] aralik disi atif -> gecersiz_atif + UYARI (gecerli sayilmaz)
+       - hic [K#]/[G#] atfi yoksa -> atifsiz UYARI (uyari alani + etiket; gecerli sayilmaz)
   3) rr <  esik : IKINCI ARAMA TURU (LightRAG degil):
        (a) Turkce sorgu -> LLM ile Ingilizce arama terimleri (hata/zaman asiminda atla)
        (b) FTS5 kelime aramasi (lexical_indeks; index/lexical.sqlite) terimler + orijinal sorgu
@@ -251,10 +253,124 @@ LR_RED_KALIPLAR = (
 )
 LR_RED_RE = re.compile("|".join(f"(?:{p})" for p in LR_RED_KALIPLAR))
 
+# --- ret karari: atif + baglam duyarli (denetim duzeltmesi 2026-12-24) ---------------
+# Sorun: "Kaynaklarda yok demek dogru olmaz; phugoid ... [K1]" gibi DOGRU bir cevap,
+# basindaki "kaynaklarda yok" kaliplari yuzunden KOVAN-ret sayiliyordu. Cozum:
+#  - (1) Ret ifadesinin hemen ardindan gelen karsitlik/olumsuzlama ("demek dogru olmaz",
+#        "ifadesi yanlis olur", "denemez", "soylenemez", "degil", "oyle degil", ...) o ifadeyi
+#        ret SAYMAZ (ayni cumle icinde, en fazla LR_RET_KARSITLIK_PENCERE kar sonra).
+#  - (2) Cevapta gecerli [K#]/[G#] atfi varsa ret ifadesi yalnizca cevabin BAS HUKMU ise
+#        (ilk LR_RET_BAS_KAR normalize kar icinde) ret sayilir; aciklamanin icindeki ifade ret
+#        sayilmaz. Bas huküm ise ret KALIR: durust ret cevaplari da kaynaklara atif yaparak
+#        neyin bulunmadigini aciklayabilir (orn. "**Kaynaklarda yok.** ... [K1] ...").
+#  - (3) Atifsiz cevapta ret ifadesi bas huküm degilse ve cevap uzunsa (LR_RET_UZUN_KAR'dan
+#        uzun) uzun aciklamanin parcasi sayilir, ret SAYILMAZ.
+#  - (4) Gercek ret: kisa/atifsiz ve ret ifadesi cevabin ana hukmu ("Kaynaklarda yok." gibi).
+LR_RET_BAS_KAR = 240
+LR_RET_KARSITLIK_PENCERE = 80
+LR_RET_UZUN_KAR = 600
 
-def ret_mi(txt):
-    """Cevap kaynak yetersizligi retti mi? (EN + TR kaliplar, cevabin basi)."""
-    return bool(LR_RED_RE.search(_lr_norm(txt)[:LR_RED_PENCERE]))
+# Ret ifadesinden sonra (ayni cumlede) gelen karsitlik/olumsuzlama. _lr_norm ciktisi uzerinde
+# calisir (ASCII kucuk harf). Bastaki baglayicilar (demek/ifadesi/... en fazla 3) atlanir.
+_RET_KARSITLIK_RE = re.compile(
+    r"^(?:(?:demek|diyemek|soylemek|ifade|etmek|ifadesi|sozu|sozleri|cumlesi|tespiti|iddiasi|"
+    r"oldugu|diye|seklinde|olarak|bir|bu|boyle|oyle|soz|konusu|durum|tespit|cumle|iddia|gibi|"
+    r"dusuncesi|kanaati)\b[\s,]*){0,3}"
+    r"(?:"
+    r"(?:dogru|yerinde|isabetli|gecerli|gercek|mumkun|kabul)\s+"
+    r"(?:degil\w*|olmaz\w*|olmuyor\w*|olmayacak\w*)"
+    r"|(?:yanlis|hatali|gecersiz|eksik|yaniltici|kuskulu|supheli|tutarsiz|aksine|tersine)\b"
+    r"|(?:diyemeyiz|diyemem|diyemezsin\w*|denemez|denilemez|soylenemez|soylenemeyecegi|"
+    r"denilemeyecegi|dusunulemez|sanilamaz)\b"
+    r"|(?:gibi\s+)?(?:gorunse|gorunmekle)\s+(?:de|birlikte)\b"
+    r"|(?:gibi\s+)?sanilsa\s+da\b"
+    r"|degil\w*\b"
+    r"|(?:not|never)\s+(?:be\s+)?(?:correct|true|accurate|right|valid|the\s+case)\b"
+    r"|(?:is|would\s+be)\s+(?:wrong|incorrect|inaccurate|false|misleading)\b"
+    r"|(?:cannot|can't|can\s+not)\s+be\s+(?:said|stated|claimed)\b"
+    r")"
+)
+
+
+def _ret_karsitlik_mi(norm_metin, eslesme_sonu):
+    """Eslesmenin hemen ardindan (ayni cumlede, <= LR_RET_KARSITLIK_PENCERE+40 kar) karsitlik var mi?"""
+    kuyruk = norm_metin[eslesme_sonu:eslesme_sonu + LR_RET_KARSITLIK_PENCERE + 40]
+    kes = re.search(r"[.:!?\n]", kuyruk)
+    if kes:
+        kuyruk = kuyruk[:kes.start()]
+    kuyruk = kuyruk.strip(" \t,;:\"'()[]*_`#-–—")
+    if not kuyruk:
+        return False
+    return bool(_RET_KARSITLIK_RE.match(kuyruk))
+
+
+def _ret_atiflar(txt):
+    """Metindeki [K#]/[G#] atiflari (sirali, tekrarsiz; gecerlilik denetimi yapmaz)."""
+    try:
+        import ask_kovan as ak
+        return ak.atif_listesi(txt)
+    except Exception:
+        out, seen = [], set()
+        for ic in re.findall(r"\[([^\[\]\n]{1,80})\]", str(txt or "")):
+            for harf, num in re.findall(r"([KG])\s*(\d+)", ic.upper()):
+                et = f"[{harf}{int(num)}]"
+                if et not in seen:
+                    seen.add(et)
+                    out.append(et)
+        return out
+
+
+def _ret_gecerli_atif_var_mi(txt, k_sayi=None, g_sayi=None):
+    """Metinde verilen K/G sinirlari icinde en az bir gecerli [K#]/[G#] atfi var mi?
+
+    None -> o harf icin sinir yok (n>=1 olan her atif gecerli).
+    """
+    def _sinir(x):
+        if x is None:
+            return None
+        try:
+            return max(0, int(x))
+        except Exception:
+            return 0
+    ks, gs = _sinir(k_sayi), _sinir(g_sayi)
+    for et in _ret_atiflar(txt):
+        harf, n = et[1], int(et[2:-1])
+        if n < 1:
+            continue
+        if harf == "K" and (ks is None or n <= ks):
+            return True
+        if harf == "G" and (gs is None or n <= gs):
+            return True
+    return False
+
+
+def ret_mi(txt, k_sayi=None, g_sayi=None):
+    """Cevap kaynak yetersizligi retti mi? (EN + TR kaliplar, cevabin basi; atif + baglam duyarli)
+
+    - Imzalar cevabin ilk LR_RED_PENCERE karakterinde aranir.
+    - Karsitlik/olumsuzlama baglami ("Kaynaklarda yok demek dogru olmaz; ... [K1]",
+      "Kaynaklarda yok denemez: [K1] ...", "Kaynaklarda yok ifadesi yanlis olur; ...") ret SAYILMAZ.
+    - Gecerli [K#]/[G#] atfi olan cevapta ret ifadesi bas huküm degilse (ilk LR_RET_BAS_KAR kar
+      disinda) ret SAYILMAZ; bas huküm ise ret kalir (durust ret de kaynaklara atif yapabilir).
+    - Atifsiz cevapta bas huküm olmayan ret ifadesi, cevap uzunsa (LR_RET_UZUN_KAR) ret SAYILMAZ.
+    - k_sayi / g_sayi: prompt'a giren K/G blogu sayilari (None -> o harf icin sinir yok; ikisi de
+      verilmezse n>=1 olan her [K#]/[G#] gecerli atif sayilir). Geriye uyumlu: ret_mi(txt).
+    """
+    ham = txt if isinstance(txt, str) else str(txt or "")
+    if not ham.strip():
+        return False
+    norm = _lr_norm(ham)
+    bas = norm[:LR_RED_PENCERE]
+    gercek = [m for m in LR_RED_RE.finditer(bas) if not _ret_karsitlik_mi(bas, m.end())]
+    if not gercek:
+        return False
+    if any(m.start() < LR_RET_BAS_KAR for m in gercek):
+        return True                      # ret ifadesi cevabin bas hukmu
+    if _ret_gecerli_atif_var_mi(ham, k_sayi, g_sayi):
+        return False                     # atifli aciklamanin parcasi
+    if len(norm) > LR_RET_UZUN_KAR:
+        return False                     # uzun aciklamanin parcasi
+    return True
 
 
 # Geriye uyumluluk: eski ad (LightRAG ret denetimi) ayni fonksiyon.
@@ -704,25 +820,19 @@ def _native_uret(q, hits, best_rr, ret_s, t0, fallback, tur=1, ek_kartlar=None, 
     kaynak_listesi = [f"{_src(mt)} (rr={sc:.2f})" for mt, sc in kullanilan]
     k_sayi = meta.get("hit_sayisi", len(kullanilan))
     g_sayi = meta.get("kart_sayisi")  # None ise (mock) G denetimi yapilmaz
-    ret = ret_mi(txt)
+    # ret karari atif + baglam duyarli: gecerli atif sinirlari k_sayi/g_sayi ile verilir
+    ret = ret_mi(txt, k_sayi, g_sayi)
+    atifsiz = False
+    uyari = None
     try:
         import ask_kovan as ak
-        gecersiz = ak.atif_denetle(txt, k_sayi, g_sayi)
+        etiket, gecersiz, atifsiz, uyari = ak.etiket_kur(txt, k_sayi, g_sayi, ret=ret, tur=tur)
     except Exception:
+        # ask_kovan yok/bozuk (yalniz beklenmedik ortam): eski davranis, atif denetimi yok
         gecersiz = []
-    uyari = None
-    if gecersiz:
-        aralik = f"K1-K{k_sayi}" + (f", G1-G{g_sayi}" if g_sayi else "")
-        uyari = f"UYARI: geçersiz atıf: {', '.join(gecersiz)} (verilen kaynak: {aralik})"
-    if ret:
-        motor = "KOVAN-ret"
-        etiket = "[MOTOR: KOVAN-ret — kaynak yetersiz]"
-    elif gecersiz:
-        motor = "KOVAN-native"
-        etiket = f"[MOTOR: KOVAN-native — UYARI: geçersiz atıf {', '.join(gecersiz)}]"
-    else:
-        motor = "KOVAN-native"
-        etiket = "[MOTOR: KOVAN-native]" if tur == 1 else "[MOTOR: KOVAN-native · 2. tur]"
+        etiket = ("[MOTOR: KOVAN-ret — kaynak yetersiz]" if ret else
+                  ("[MOTOR: KOVAN-native]" if tur == 1 else "[MOTOR: KOVAN-native · 2. tur]"))
+    motor = "KOVAN-ret" if ret else "KOVAN-native"
     sources_note = None
     if not kaynak_listesi:
         sources_note = "Kaynak yok (aday bulunamadi)."
@@ -730,7 +840,8 @@ def _native_uret(q, hits, best_rr, ret_s, t0, fallback, tur=1, ek_kartlar=None, 
             "ret_s": round(ret_s, 1), "gen_s": gen_s, "wall_s": round(time.time() - t0, 1),
             "text": txt, "sources": kaynak_listesi, "sources_note": sources_note,
             "fallback": bool(fallback), "ret": bool(ret), "gecersiz_atif": list(gecersiz),
-            "gecerli": bool(not ret and not gecersiz), "uyari": uyari, "lexical_uyari": None, "hata": None,
+            "gecerli": bool(not ret and not gecersiz and not atifsiz), "uyari": uyari,
+            "lexical_uyari": None, "hata": None,
             "tur": tur, "yol": ("ret" if ret else ("ikinci-tur" if tur == 2 else "native")),
             "kaynak_turu": list(kaynak_turu or [])}
 
@@ -799,7 +910,9 @@ def ask_hibrit(q, motor=None, root=None):
     - lexical_uyari: ikinci turda lexical arama atlandiysa "lexical arama atlandı: <neden>", yoksa None.
     - Birlestirme kurali: ikinci turda lexical_uyari varsa `uyari` alanina (gecersiz atif uyarisinin
       ardina, '; ' ile) birlesir; boylece eval raporundaki Uyari sutununda gorunur. Temiz akista
-      ikisi de None kalir; `uyari` yalniz gecersiz atif / lexical uyarisini tasir.
+      ikisi de None kalir; `uyari` gecersiz atif, atifsiz cevap ("UYARI: cevapta kaynak atfı yok
+      ([K#]/[G#] bulunamadı)") veya lexical uyarisini tasir; ret (KOVAN-ret) ve HATA-LLM cevaplarinda
+      atif uyarisi cikmaz.
     """
     t0 = time.time()
     kok = Path(root) if root is not None else ROOT

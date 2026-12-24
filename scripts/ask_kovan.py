@@ -345,6 +345,78 @@ def atif_denetle(txt, k_sayi, g_sayi=None):
     return gecersiz
 
 
+def atif_listesi(txt):
+    """Metindeki [K#]/[G#] atif etiketleri (sirali, tekrarsiz; gecerlilik denetimi yapmaz)."""
+    out, seen = [], set()
+    for ic in ATIF_RE.findall(str(txt or "")):
+        for harf, num in re.findall(r"([KG])\s*(\d+)", ic.upper()):
+            et = f"[{harf}{int(num)}]"
+            if et not in seen:
+                seen.add(et)
+                out.append(et)
+    return out
+
+
+def atif_var_mi(txt):
+    """Metinde herhangi bir [K#]/[G#] atfi var mi? (gecerlilik denetimi yapmaz)"""
+    return bool(atif_listesi(txt))
+
+
+def gecerli_atif_var_mi(txt, k_sayi=None, g_sayi=None):
+    """Metinde verilen kaynak araliginda en az bir gecerli [K#]/[G#] atfi var mi?
+
+    k_sayi None -> K siniri yok (n>=1 olan her [K#] gecerli); g_sayi None -> G siniri yok.
+    Verilen sinirlar icinde (1 <= n <= sinir) en az bir atif varsa True.
+    """
+    def _sinir(x):
+        if x is None:
+            return None
+        try:
+            return max(0, int(x))
+        except Exception:
+            return 0
+    ks, gs = _sinir(k_sayi), _sinir(g_sayi)
+    for et in atif_listesi(txt):
+        harf, n = et[1], int(et[2:-1])
+        if n < 1:
+            continue
+        if harf == "K" and (ks is None or n <= ks):
+            return True
+        if harf == "G" and (gs is None or n <= gs):
+            return True
+    return False
+
+
+UYARI_ATIF_YOK = "UYARI: cevapta kaynak atfı yok ([K#]/[G#] bulunamadı)"
+
+
+def etiket_kur(txt, k_sayi, g_sayi, ret=False, tur=1):
+    """(etiket, gecersiz, atifsiz, uyari) — native/ret etiketi + atif denetimi (ortak mantik).
+
+    - ret: [MOTOR: KOVAN-ret — kaynak yetersiz]; ret cevabinda atif uyarisi CIKMAZ.
+    - gecersiz atif: [MOTOR: KOVAN-native — UYARI: geçersiz atıf [K9]] + uyari metni.
+    - ret degil, gecersiz atif yok ve hic [K#]/[G#] atfi yok: atifsiz=True,
+      [MOTOR: KOVAN-native — UYARI: kaynak atfı yok] + uyari=UYARI_ATIF_YOK (gecerli sayilmaz;
+      gecersiz_atif listesine yazilmaz).
+    """
+    gecersiz = atif_denetle(txt, k_sayi, g_sayi)
+    atifsiz = bool(not ret and not gecersiz and not atif_var_mi(txt))
+    uyari = None
+    if ret:
+        etiket = "[MOTOR: KOVAN-ret — kaynak yetersiz]"
+    elif gecersiz:
+        etiket = f"[MOTOR: KOVAN-native — UYARI: geçersiz atıf {', '.join(gecersiz)}]"
+        aralik = f"K1-K{k_sayi}" + (f", G1-G{g_sayi}" if g_sayi else "")
+        uyari = f"UYARI: geçersiz atıf: {', '.join(gecersiz)} (verilen kaynak: {aralik})"
+    elif atifsiz:
+        etiket = ("[MOTOR: KOVAN-native — UYARI: kaynak atfı yok]" if tur == 1
+                  else "[MOTOR: KOVAN-native · 2. tur — UYARI: kaynak atfı yok]")
+        uyari = UYARI_ATIF_YOK
+    else:
+        etiket = "[MOTOR: KOVAN-native]" if tur == 1 else "[MOTOR: KOVAN-native · 2. tur]"
+    return etiket, gecersiz, atifsiz, uyari
+
+
 def kisa_metin(txt, sinir=KISA_KAR):
     """--kisa: ilk `sinir` karakter + kesildigi notu (H5). Kisa metin aynen doner."""
     txt = txt or ""
@@ -831,24 +903,18 @@ def run_one(q, kisa=False):
     dis = kullanilamaz_eserler()
     hits = hit_filtrele(hits, dis)
     cards = kart_filtrele(cards, dis)
-    try:
-        import hybrid_ask as ha
-        ret = ha.ret_mi(txt)
-    except Exception:
-        ret = False
     k_sayi = meta.get("hit_sayisi", len(hits))
     g_sayi = meta.get("kart_sayisi", len(cards))
-    gecersiz = atif_denetle(txt, k_sayi, g_sayi)
-    if ret:
-        etiket = "[MOTOR: KOVAN-ret — kaynak yetersiz]"
-    elif gecersiz:
-        etiket = f"[MOTOR: KOVAN-native — UYARI: geçersiz atıf {', '.join(gecersiz)}]"
-    else:
-        etiket = "[MOTOR: KOVAN-native]"
+    try:
+        import hybrid_ask as ha
+        ret = ha.ret_mi(txt, k_sayi, g_sayi)
+    except Exception:
+        ret = False
+    etiket, gecersiz, atifsiz, uyari = etiket_kur(txt, k_sayi, g_sayi, ret=ret, tur=1)
     govde = kisa_metin(txt) if kisa else txt
     print(f"\n{etiket}\n== {q}\n{govde}")
-    if gecersiz:
-        print(f"UYARI: geçersiz atıf: {', '.join(gecersiz)} (verilen kaynak: K1-K{k_sayi}, G1-G{g_sayi})")
+    if uyari:
+        print(uyari)
     print("[Kaynaklar]")
     hit_idx = meta.get("hit_idx")
     kullanilan = [hits[i] for i in hit_idx if 0 <= i < len(hits)] if isinstance(hit_idx, list) else hits
@@ -900,16 +966,15 @@ def main(argv=None):
         cards = kart_filtrele(cards, dis)
         k_sayi = meta.get("hit_sayisi", len(hits))
         g_sayi = meta.get("kart_sayisi", len(cards))
-        gecersiz = atif_denetle(txt, k_sayi, g_sayi)
         try:
             import hybrid_ask as ha
-            ret = ha.ret_mi(txt)
+            ret = ha.ret_mi(txt, k_sayi, g_sayi)
         except Exception:
             ret = False
-        etiket = ("[MOTOR: KOVAN-ret — kaynak yetersiz]" if ret else
-                  (f"[MOTOR: KOVAN-native — UYARI: geçersiz atıf {', '.join(gecersiz)}]" if gecersiz
-                   else "[MOTOR: KOVAN-native]"))
+        etiket, gecersiz, atifsiz, uyari = etiket_kur(txt, k_sayi, g_sayi, ret=ret, tur=1)
         lines += [f"## [{q['id']}] {q['soru']}", "", etiket, "", txt, "", "Kaynaklar:"]
+        if uyari:
+            lines += [f"Uyari: {uyari}", ""]
         hit_idx = meta.get("hit_idx")
         kullanilan = [hits[i] for i in hit_idx if 0 <= i < len(hits)] if isinstance(hit_idx, list) else hits
         for i, (mt, sc) in enumerate(kullanilan, 1):

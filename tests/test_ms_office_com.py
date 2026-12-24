@@ -122,9 +122,11 @@ class BirimTestleri(unittest.TestCase):
         with self.assertRaises(ms_office_com.MsOfficeHata) as cm:
             ms_office_com.donustur(src, self.tmp / "cikti.xyz")
         self.assertIn("desteklenmeyen tür", str(cm.exception))
-        with self.assertRaises(ms_office_com.MsOfficeHata) as cm:
-            ms_office_com.donustur(self.tmp / "yok.bin", self.tmp / "cikti.docx", tur="word")
-        self.assertIn("kaynak dosya yok", str(cm.exception))
+        if ms_office_com.komut_acik():
+            # "kaynak dosya yok" denetimi komut_acik() kapisindan sonra gelir (Windows + COM acik)
+            with self.assertRaises(ms_office_com.MsOfficeHata) as cm:
+                ms_office_com.donustur(self.tmp / "yok.bin", self.tmp / "cikti.docx", tur="word")
+            self.assertIn("kaynak dosya yok", str(cm.exception))
         with self.assertRaises(ms_office_com.MsOfficeHata) as cm:
             ms_office_com.donustur(src, self.tmp / "cikti.docx", tur="bilinmeyen")
         self.assertIn("desteklenmeyen tür", str(cm.exception))
@@ -147,9 +149,11 @@ class BirimTestleri(unittest.TestCase):
 
     def test_sahte_ole_akis_yoksa_hizli_hata_office_baslamaz(self):
         # OLE basligi var ama beklenen CFB akisi yok: Word/PowerPoint/Excel baslatilmadan MsOfficeHata
+        # (komut_acik yamalanir: OLE on kontrolu Windows disinda / COM kapaliyken de sinanir; alt surec cagrilmaz)
         cagrilar = []
-        with mock.patch.object(ms_office_com.subprocess, "run",
-                               side_effect=lambda *a, **k: cagrilar.append(a) or None):
+        with mock.patch.object(ms_office_com, "komut_acik", return_value=True), \
+                mock.patch.object(ms_office_com.subprocess, "run",
+                                  side_effect=lambda *a, **k: cagrilar.append(a) or None):
             for ad, hedef in (("sahte.doc", "sahte.docx"), ("sahte.xls", "sahte.xlsx"),
                               ("sahte.ppt", "sahte.pptx")):
                 src = self.tmp / ad

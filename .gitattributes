@@ -1,0 +1,4 @@
+# Windows toplu is dosyalari: depoda LF saklanir, checkout'ta CRLF yazilir (Linux CI dahil).
+# templates/tasinabilir/BASLAT.bat CRLF olmalidir (test_tasinabilir_paket.TestSablonlar.test_baslat_bat_icerik_ve_crlf);
+# .gitattributes olmadan Linux'ta LF checkout ediliyordu ve GitHub CI testi kiriliyordu (denetim duzeltmesi 2026-12-24).
+*.bat text eol=crlf

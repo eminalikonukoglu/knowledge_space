@@ -298,7 +298,7 @@ class TestAskHibritEsik(EsikTestTemel):
         elif dosya_esik is not None:
             self.yaz_kalibrasyon({"onerilen_esik": dosya_esik})
         hits = [(self.META, rr)]
-        kovan_mock = mock.Mock(return_value=("native cevap", 2.0))
+        kovan_mock = mock.Mock(return_value=("native cevap [K1].", 2.0))
         lr_mock = mock.Mock(return_value=(self.LR_ANLAMLI, 1.0))
         with mock.patch.dict(os.environ, {"KOVAN_RR_ESIK": env_esik}), \
                 mock.patch.object(ha, "ROOT", self.tmp), \
@@ -324,7 +324,7 @@ class TestAskHibritEsik(EsikTestTemel):
         self.assertEqual(r["motor"], "KOVAN-native")
         self.assertFalse(r["fallback"])
         self.assertEqual(r["etiket"], "[MOTOR: KOVAN-native]")
-        self.assertEqual(r["text"], "native cevap")
+        self.assertEqual(r["text"], "native cevap [K1].")
         kovan_mock.assert_called_once()
         lr_mock.assert_not_called()
 
