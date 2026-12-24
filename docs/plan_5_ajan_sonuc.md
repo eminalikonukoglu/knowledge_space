@@ -65,36 +65,41 @@
    `--book <slug>` veya toplu) → `graf_norm.py` → `kanit_sayfa.py` → `build_fact_cards.py` →
    `kart_sayfa.py` → `space_pack.py` (→ gerekirse `tasinabilir_paket.py` paketleri yenile).
    `kisisel`/`belirsiz` 29 eser (4.518 pencere) H18 gereği otomatik atlanır.
-2. **Uzman kontrolü ≥20 cevap** (insan) — `outputs\testler\uzman_kontrolu_20.md` Dalga 4 cevaplarıyla
+2. **Uzman kontrolü ≥20 cevap** (insan) — `outputs\testler\uzman_kontrolu_20.md` Dalga 5 cevaplarıyla
    tazelendi (15 cevaplanabilir + 5 cevapsız; 15 farklı eser); doldurulmadı.
-3. **3 bozuk-OCR kitabı** kullanım dışı (kişisel/belirsiz) native metinle kaldı:
-   `barfoot-state-estimation-for-robotics`, `luukkonen-modelling-and-control-of-quadcopter`,
-   `diebel-representing-attitude`. (7 bozuk-OCR'dan 4'ü — duke, heffley, nguyen, maine — 2026-12-24'te
-   yeniden OCR edildi; `docs/ocr4_acik_2026-12-24.md`.)
+3. **Bozuk-OCR kalmadı** — 2026-12-24'te 8 kitap yeniden OCR edildi (OCR4: duke, heffley, nguyen, maine;
+   OCR5: `maine-iliff-identification-of-dynamic-systems` [açık; graf/kart dahil] + `barfoot-state-estimation-for-robotics`,
+   `diebel-representing-attitude`, `luukkonen-modelling-and-control-of-quadcopter` [kişisel/belirsiz; yalnız yerel
+   OCR+embed+lexical, graf/kart dışı]; toplam 1.398 sayfa). `docs/ocr4_acik_2026-12-24.md` · `docs/ocr5_kalan_4_2026-12-24.md`.
 4. **Görsel tasvirleri kapalı** — 55 yeni eserde `KOVAN_GOMULU_GORSEL_TASVIR=0` (8.169 görsel dosyası;
    OCR'lanan 4 kitapta `marker_dilimli` görsel çıkarmaz). Açık 26 eser için ayrı bir koşuda açılabilir.
-5. **Cevap hattı ret imzası yanlış-pozitifi** — metnin ilk 500 karakterindeki açıklayıcı "kaynaklarda
-   yok" ifadesi geçerli cevabı `KOVAN-ret` yapıyor: Dalga 4'te sınavda **s046**, gerilemede **ac002**
-   (ikisi de tam cevap üretti). Öneri: ret yalnız baştaki/tek başına ret cümlesi veya boş-kısa cevapta
-   sayılsın (`hybrid_ask.ret_mi` / `LR_RED_PENCERE` — Ajan 3 dosyası; `docs/olcum.md` §11.6).
-6. **Eşik kalibrasyonu:** ayar seti iki kez (2026-12-23, 2026-12-24) örtüştü → 0,33 korundu. Ayar
+5. ~~Cevap hattı ret imzası yanlış-pozitifi~~ → **Q2 ile kapandı (2026-12-24):** `ret_mi` atıf+bağlam
+   duyarlı; Dalga 5'te s046 (sınav) ve ac002 (gerileme) yeniden `KOVAN-native` oldu; atıfsız native cevaba
+   `UYARI: cevapta kaynak atfı yok ([K#]/[G#] bulunamadı)` eklendi (`docs/duzeltme_denetim_2026-12-24.md`,
+   `docs/olcum.md` §12).
+6. **Eşik kalibrasyonu:** ayar seti üç kez (2026-12-23, 2026-12-24 ×2) örtüştü → 0,33 korundu. Ayar
    setinin zayıf in-domain (a018, a022, a011, a020) ve yüksek OOD'ları (Rafale 0,7475; dizel BMEP
    0,5717; Leishman alıştırması 0,3594) gözden geçirilirse **sınav seti kullanılmadan** yinelenebilir.
 7. **Hakem bağımsızlığı:** aynı modelin ayrı oturumu + hakem istemi; `KOVAN_HAKEM_URL` ile farklı bir
    model verilip yalnız hakem puanı yeniden koşulabilir (~10-15 dk; cevaplar JSON'da).
-8. **GitHub CI ilk uzak koşusu** hâlâ yapılmadı (YAML statik + yerel çözümleme doğrulandı; temiz venv
-   tam kurulumu 2026-12-24'te yerelde yapıldı — 202 paket).
+8. **GitHub CI ilk gerçek uzak koşusu** hâlâ yapılmadı; Linux CI konteynerinde (`python:3.11-slim`) taklit
+   koşu **1021 test OK / 21 skip** (Q2 dalı), `kurulum-cozumleme` dry-run rc=0; **Windows tam suite main
+   `7a07d84`'te 1035 test OK / 1 skip** (koordinatör, `k14_tests.log`); temiz venv tam kurulumu 2026-12-24'te
+   yerelde yapıldı (202 paket). Gerçek GitHub Actions koşusu bekliyor.
 9. **Eski 30 soru (`eval/questions.yaml`)**: `kaynak_yer` insan onayı hâlâ boş; xtra18 ayrılan
    `optimal-state-estimation`'a işaret ediyor (dosya değiştirilmedi; "kaynak ayrıldı" notuyla ayrı
    sayıldı); xtra1/xtra4/xtra9/xtra10 beklenen kitap dışından cevaplandı. Bu dosya artık yalnız
-   gerileme testidir. (Dalga 4 gerileme: 29 native + 1 `KOVAN-ret` [ac002, yanlış ret]; 0 hata.)
+   gerileme testidir. (Dalga 5 gerileme: 30/30 `KOVAN-native` [ac002 2. tur]; 0 ret/hata. Dalga 4: 29 native
+   + 1 `KOVAN-ret` [ac002].)
 10. **Doküman borcu (Ajan 4 notu):** `docs/grinder.md`, `docs/space_paketi.md`,
     `templates/SPACE_GUIDE.template.md` güncellemeleri yapılmadı.
 11. **LightRAG:** verisi `index/lightrag` altında duruyor (silinmedi); yalnız `--motor lightrag` ile
     çalışır, bakımı yapılmıyor. GraphRAG yarışı / Kaldıraç 2-4 ertelendi.
-12. **Paketler:** `D:\kovan\tasinabilir\*` (acik, acik-cuda, yerel) yeni sayılarla koordinatörce
-    yeniden üretiliyor; `acik` kapsam 26 eser. Önceki paket sürümleri (86.835/114.179) yerine yeni
-    sayılar (87.241/116.293) geçerlidir.
+12. **Paylaşım filtresi / paketler (Q1–Q2, 2026-12-24):** `space_pack` artık yalnız `acik`
+    eserleri paylaşıma koyar → **26 eser / 19.752 chunk** (113 eser dışarıda: 84 mevcut + 12 kişisel +
+    17 belirsiz; `manifest.paylasim` bloğu). `acik`, `acik-cuda`, `yerel` paketleri yeni sayılarla
+    koordinatörce yeniden üretildi (Q1: sızıntı taraması, 9 MSVC DLL, zayıf uyarı, TR sözlük; Q3 OCR5).
+    **Git geçmişindeki eski sabit parola + yerel `.env` parola değişimi kullanıcı kararı olarak açık.**
 
 ## 5. Dalga 3 sayıları (özet; ayrıntı `docs/olcum.md`)
 
@@ -129,4 +134,36 @@
   0 geçersiz atıf · rr min 0,43 · ort 0,794 · max 1,00 · beklenen kaynak **25/30** (4 fark + xtra18 ayrılan).
 - **Test:** 1002 test (2026-12-24, main; Dalga 4'te test eklenmedi). **Paketler:** `acik`, `acik-cuda`,
   `yerel` koordinatörce yeni sayılarla yeniden üretiliyor (`--runtime cuda` paketi mevcut).
+
+**Dalga 5 kapanış notu (2026-12-24 akşam):**
+- **Q1–Q3 denetim düzeltmeleri kapandı** (`docs/duzeltme_paket_2026-12-24.md`, `docs/duzeltme_denetim_2026-12-24.md`,
+  `docs/ocr5_kalan_4_2026-12-24.md`): şifre/sızıntı taraması, MSVC DLL, zayıf uyarı, TR sözlük; atıfsız uyarı +
+  `ret_mi` bağlam + paylaşım filtresi (yalnız `acik`); Linux CI 1021 test (Q2 dalı) + Windows tam suite 1035 test
+  OK / 1 skip (güncel ağaç); kalan 4 bozuk-OCR kitabı yeniden OCR
+  (`_all` 87.953; graf 119.739/90.184; kart 117.096).
+- **Q2 ret düzeltmesi canlıda doğrulandı:** Dalga 4'te yanlış ret olan s046 (sınav) ve ac002 (gerileme) Dalga 5'te
+  `KOVAN-native`; cevaplanabilir ret 0, gerileme 30/30 native.
+- **Bitiş ölçütleri:** 1 (kimlik) ✅ 139/139; 2 (hata/atıf görünür) ✅; 3 (kurulum+testler) ✅ temiz venv 202 paket
+  + Linux CI 1021 OK + Windows tam suite 1035 OK / 1 skip; 4 (bağımsız eval README'de) ⚠️ kısmi — sınav seti 3 kez ölçüldü (Dalga 5: 44/50 · 0,858 ·
+  25/25 · HATA 0/75), hakem aynı modelin ayrı oturumu, **uzman kontrolü ≥20 cevap insan işi olarak açık**.
+
+## 7. Dalga 5 sayıları (2026-12-24 akşam; ayrıntı `docs/olcum.md` §12)
+
+- **Veri (Q3 OCR5):** kalan 4 bozuk-OCR kitabı yeniden OCR (maine-ident + barfoot + diebel + luukkonen; 778 sayfa)
+  → `_all` 87.241 → **87.953**; lexical 87.953 / 139,1 MB; temiz graf **119.739 / 90.184** (çok kaynaklı 3.876/65);
+  kanıt→sayfa **%91,3** (82.352); **117.096 kart** (kart→sayfa %78,3); `kimlikler.json` 139/139 `dogrulandi`.
+  Paylaşım (Q2): **26 açık eser / 19.752 chunk** (4.637 varlık / 3.516 ilişki / 4.835 kart); 113 eser paylaşım dışı;
+  `local_counts` 139 / 87.953 / 119.739 / 90.184 / 117.096 / 87.953.
+- **Kalibrasyon (ayar seti 28+22; 3 dk 42 sn):** min 0,0715 · medyan 0,9063 · max 0,9932; OOD max 0,7475 →
+  üçüncü kez örtüşme; **0,33 korundu** (`esik_kalibrasyon_dalga5_ortusuk.json|md`).
+- **Sınav seti (75 = 50 + 25; 38 dk 59 sn; eşik 0,33):** **doğru kaynak 44/50 (0,88)** · **sadakat 0,858**
+  (0-5: 4,29; 50/50 değerlendirildi) · **doğru ret 25/25 (1,00)** · **`HATA-LLM` 0/75** · uydurma 0 · geçersiz atıf 0 ·
+  uyarı 0 · cevaplanabilir ret **0** (s046 düzeldi: `KOVAN-native`, sadakat 4/5) · ✗: s003, s009, s014, s031, s035,
+  s047 (Dalga 4 ile aynı). Motor: cevaplanabilir `KOVAN-native` 50 (43 1. tur + 7 2. tur); cevapsız `KOVAN-ret` 25.
+  Dalga 4: 44/50 · 0,831 · 25/25 (s046 ret); Dalga 3: 45/50 · 0,856 · 25/25.
+- **Eski 30 gerileme (14 dk 22 sn):** **30/30 `KOVAN-native`** (ac002 2. tur — Q2 düzeltmesiyle yeniden native) ·
+  0 ret · 0 HATA · 0 geçersiz atıf · rr min 0,43 · ort 0,794 · max 1,00 · beklenen kaynak **25/30** (4 fark + xtra18).
+- **Test:** güncel ağaçta **1035 test** — Windows tam suite (main `7a07d84`, koordinatör, `k14_tests.log`):
+  `Ran 1035 tests in 703.1s` → OK (skipped=1); Linux CI konteynerinde (Q2 dalı) 1021 OK / 21 skip.
+  **Paketler:** `acik` / `acik-cuda` / `yerel` koordinatörce yeni sayılarla (v3) yeniden üretilip doğrulandı.
 

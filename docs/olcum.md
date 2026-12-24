@@ -11,6 +11,8 @@
 > `tests/test_sinav.py` · `tests/test_kurulum.py` · `tests/test_panel.py`
 >
 > **Dalga 4 notu (2026-12-24):** veri değişti (D1 OCR4: 4 açık bozuk-OCR kitabı yeniden OCR) ve ölçüm aynı yöntemle yinelendi → **§11**. §4-§6 Dalga 3 (2026-12-23) sonuçlarıdır, tarihsel olarak korunur.
+>
+> **Dalga 5 notu (2026-12-24 akşam):** OCR5 (kalan 4 bozuk-OCR kitabı) + Q2 denetim düzeltmeleri (ret bağlamı, paylaşım filtresi) sonrası ölçüm → **§12**. §11 (Dalga 4) ve §4-§6 (Dalga 3) tarihseldir.
 
 ## 1. Neden iki ayrı set?
 
@@ -547,3 +549,147 @@ Plan gereği en az 20 cevap bir alan uzmanınca kontrol edilir. Dosya hazır:
   yinelenebilir.
 - Uzman kontrolü ≥20 cevap (insan) — dosya taze; 20 açık eserin grafı (4.717 pencere); 3 bozuk-OCR
   kitabı (kişisel/belirsiz) native metinle; görsel tasvir kapalı; GitHub CI ilk uzak koşusu.
+
+## 12. Dalga 5 (2026-12-24 akşam) — OCR5 + Q2 ret düzeltmesi sonrası ölçüm
+
+> **Veri değişikliği (Q3, `docs/ocr5_kalan_4_2026-12-24.md`):** kalan 4 bozuk-OCR kitabı yeniden OCR edildi —
+> `maine-iliff-identification-of-dynamic-systems` (açık, 137 s., 458→598 chunk; graf/kart dahil: +816 varlık /
+> +645 ilişki), `barfoot-state-estimation-for-robotics` (kişisel, 580 s., 1159→1653), `diebel-representing-attitude`
+> (belirsiz, 35 s., 95→163), `luukkonen-modelling-and-control-of-quadcopter` (belirsiz, 26 s., 45→52); toplam
+> 778 sayfa. barfoot/diebel/luukkonen yalnız yerel OCR+embed+lexical (graf/kart dışı — kimlik filtresi). `_all`
+> **87.241 → 87.953** (343,6 MB); lexical **87.953** / 139,1 MB; temiz graf **118.923/89.539 → 119.739/90.184**
+> (çok kaynaklı 3.876/65, eş anlam 56); kanıt→sayfa **82.352/90.184 = %91,3**; kart **116.293 → 117.096**
+> (228,7 MB; kart→sayfa 91.702 = %78,3); `kimlikler.json` değişmedi (139/139 `dogrulandi`).
+> **Q2 düzeltmeleri (main `7a07d84`):** `ret_mi` atıf+bağlam duyarlı (atıfsız native cevaba `UYARI: cevapta kaynak atfı yok
+> ([K#]/[G#] bulunamadı)`); `space_pack` paylaşım filtresi yalnız `acik` → `manifest.counts` **26 kitap / 19.752 chunk**
+> (4.637 varlık / 3.516 ilişki / 4.835 kart), `paylasim` bloğu (`disarida` 113 = 84 mevcut + 12 kişisel +
+> 17 belirsiz), `local_counts` 139 / 87.953 / 119.739 / 90.184 / 117.096 / 87.953 (manifest.json koordinatörce
+> güncellendi, 17:36). Ölçümler aynı yöntemle yinelendi; §11 (Dalga 4) ve §4-§6 (Dalga 3) tarihseldir.
+
+### 12.1 Kalibrasyon (yalnız ayar seti 28+22; 17:36:35–17:40:17 = 3 dk 42 sn; ölçüm 218,8 sn)
+
+- in-domain (n=28): min **0,0715** · p5 0,1681 · medyan 0,9063 · max 0,9932
+- OOD (n=22): min 0,0001 · medyan 0,0613 · p95 0,5611 · max **0,7475** — **Dalga 3 ve 4 ile birebir aynı**
+- Güvenli aralık **yok**; önerilen eşik `null` → **0,33 korundu** (üçüncü örtüşme). Arşiv
+  `outputs/logs/esik_kalibrasyon_dalga5_ortusuk.json|md`; `esik_kalibrasyon.json|md` yedekten geri yüklendi;
+  `hybrid_ask.etkin_esik()` → `(0.33, 'kalibrasyon')`. 0,33 ile: in-domain **24/28** native yönlendirme
+  (4'ü eşik altı), OOD **19/22** fallback (3'ü eşik üstü).
+
+### 12.2 Sınav seti (75 = 50 + 25; 17:40:54–18:19:53 = **38 dk 59 sn**; eşik 0,33; önbellek soğuk; paralel paket/test yükü)
+
+| Puan | Dalga 5 (OCR5 + ret düzeltmesi) | Dalga 4 (OCR4) | Dalga 3 |
+|---|---|---|---|
+| Doğru kaynak (50) | **44/50 = 0,88** (ilk sırada 36; sayfa ±1 37) | 44/50 = 0,88 | 45/50 = 0,90 |
+| Sadakat 0-1 ort. (0-5 ort.) | **0,858** (**4,29**; 50/50 değerlendirildi) | 0,8306 (4,153; 49/50) | 0,856 (4,28; 50/50) |
+| Doğru ret (25) | **25/25 = 1,00** | 25/25 | 25/25 |
+| `HATA-LLM` | **0/75** | 0/75 | 0/75 |
+| Uydurma / geçersiz atıf / uyarı / sadakatsiz | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 |
+| Cevaplanabilirde ret (yanlış ret) | **0** ✓ | 1 (s046) | 0 |
+| Motor (cevaplanabilir 50) | `KOVAN-native` 50 (43 1. tur + 7 2. tur) | native 49 + `KOVAN-ret` 1 (s046) | native 50 |
+| Motor (cevapsız 25) | `KOVAN-ret` 25 (2 1. tur + 23 2. tur) | aynı | aynı |
+
+- Sadakat dağılımı: 3,5/5 ×3 · 4/5 ×31 · 5/5 ×16 (sadakat eşiği 0,6 → sadakatsiz 0; hakem hata 0).
+- Zorluk: kolay 11/12 (sadakat 0,850) · orta 23/28 (0,857) · zor 10/10 (0,870); cevapsız kolay 14/14 ·
+  orta 10/10 · zor 1/1. OOD kategori: korpusta-olmayan-kitap 8/8 · güncel-olay 6/6 · spesifik-sayı 5/5 ·
+  komşu-mühendislik 5/5 · genel kültür 1/1.
+- Süre ort. (75 satır): arama 3,75 sn · üretim 15,99 sn · toplam 19,84 sn/soru; yalnız native 50: arama 4,72 ·
+  üretim 17,64 · toplam 25,16 sn; ret 25: 1,81 / 7,69 / 9,18 sn; ilk soru s001 soğuk model yüklemesiyle 157,3 sn
+  (arama 128,8 sn). Paralel disk/CPU yükü — süreler bilgi amaçlıdır, puanları etkilemez.
+- **s046 düzeldi:** Dalga 4'te `KOVAN-ret` (yanlış ret) olan SLAM outlier sorusu, Q2 `ret_mi` bağlam
+  düzeltmesiyle bu koşuda `KOVAN-native` (1. tur, ret=False, kaynak ✓, sadakat 4/5). **Cevaplanabilir
+  sorularda `KOVAN-ret` 0.**
+- **✗ doğru kaynak (6):** s003, s009, s014, s031, s035, s047 — Dalga 4 ile **aynı liste** (kaynaklar: s003
+  marchman s.217 + aircraft-performance-and-design s.342 · s009 fundamentals-of-aerodynamics s.748/751 ·
+  s014 maine-ident s.15 [bu kez yeni OCR'lı kitap ilk sırada, rr 0,88] + labbe s.194 · s031 venkatesan s.49 +
+  stepniewski s.136 · s035 aerodynamics-for-naval-aviators s.346 · s047 optimal-estimation-frank-lewis s.226).
+  s005 ✓ (2. turda `aircraft-performance-and-design s.296` listede).
+- **Değişen satırlar (Dalga 4 → Dalga 5):** 24 satır — s046 (ret→native, sadakat null→4,0) + 23 satırda
+  yalnız hakem sadakat puanı oynaması (s001 3→4; s002 3,5→5; s003 4→5; s004 5→4; s006 5→3,5; s007 5→4;
+  s008 4→5; s015 4→5; s018 5→4; s021 4→5; s023 4→5; s026 4→3,5; s031 4→5; s035 4→5; s036 3→4; s038 5→3,5;
+  s040 5→4; s042 4→5; s044 4→5; s045 4→5; s047 3→4; s048 4→5; s049 5→4). **Doğru kaynak sonucu değişen
+  soru yok.**
+- **Ret düzeltmesi teyidi:** sınav s046 (`KOVAN-ret` → `KOVAN-native`) ✓; gerileme ac002 (`KOVAN-ret` →
+  `KOVAN-native · 2. tur`) ✓ (§12.5).
+
+### 12.3 Kitap kırılımı (Dalga 5; cevaplanabilir 50 soru, 32 eser)
+
+| Eser | Soru | Doğru kaynak | Sadakat ort. (0-1) |
+|---|---|---|---|
+| `aerodynamics-for-naval-aviators` | 1 | 1/1 | 0.8 |
+| `aeroelasticity` | 2 | 1/2 | 0.9 |
+| `aircraft-performance-and-design` | 2 | 2/2 | 0.75 |
+| `applied-nonlinear-control` | 2 | 2/2 | 0.8 |
+| `arxiv-1606-05830-slam-survey-robust-perception` | 1 | 1/1 | 0.8 |
+| `arxiv-1910-03558-kalman-filter-derivation-tutorial` | 1 | 0/1 | 0.8 |
+| `arxiv-2206-05596-neural-network-flight-control-systems` | 1 | 1/1 | 1.0 |
+| `convex-optimization` | 2 | 2/2 | 0.9 |
+| `countering-unmanned-aircraft-systems` | 1 | 1/1 | 1.0 |
+| `feedback-systems-an-introduction-for-scientists-and-engineer` | 2 | 2/2 | 0.9 |
+| `fiber-reinforced-composites-mallick` | 1 | 1/1 | 1.0 |
+| `flight-dynamics-principles` | 2 | 2/2 | 0.8 |
+| `flight-vehicle-aerodynamics` | 2 | 1/2 | 0.9 |
+| `fundamentals-of-aerodynamics` | 2 | 2/2 | 0.9 |
+| `helicopter-flight-dynamics` | 2 | 1/2 | 0.9 |
+| `introduction-to-flight` | 2 | 1/2 | 0.9 |
+| `introduction-to-uav-systems` | 2 | 2/2 | 0.8 |
+| `keys-stepniewski-rotary-wing-aerodynamics-vol2-1979` | 1 | 1/1 | 0.8 |
+| `linear-system-theory-rugh` | 2 | 2/2 | 0.8 |
+| `modern-control-engineering` | 2 | 1/2 | 0.8 |
+| `nasa-ingenuity-inflight-system-identification-2025` | 1 | 1/1 | 1.0 |
+| `nasa-l1-adaptive-rohrs-counterexample-flight-2010` | 1 | 1/1 | 1.0 |
+| `nasa-proportional-navigation-guidance-systems-1952` | 1 | 1/1 | 0.8 |
+| `nasa-tp-navigation-filter-best-practices-2025` | 1 | 1/1 | 1.0 |
+| `optimal-control-linear-quadratic-methods` | 2 | 2/2 | 0.8 |
+| `optimal-estimation-frank-lewis` | 2 | 2/2 | 0.9 |
+| `planning-algorithms` | 2 | 2/2 | 0.8 |
+| `principles-of-robot-motion` | 1 | 1/1 | 1.0 |
+| `robust-adaptive-control` | 2 | 2/2 | 0.75 |
+| `stepniewski-rotary-wing-aerodynamics-vol1-1979` | 1 | 1/1 | 0.8 |
+| `synthesis-of-subsonic-airplane-design` | 2 | 2/2 | 0.9 |
+| `understanding-flight` | 1 | 1/1 | 0.7 |
+
+### 12.4 Ham dosyalar (Dalga 5)
+
+- `outputs/testler/sinav_eval_2026-12-24_ocr5.json` (903.607 B; ham cevaplar + kaynaklar + kaynak metinleri +
+  puanlar) · `outputs/testler/sinav_eval_2026-12-24_ocr5.md` (336.700 B)
+- `outputs/testler/uzman_kontrolu_20.md` — tazelendi (aynı 20 soru: s001, s003, s005, s007, s009, s011, s013,
+  s015, s017, s019, s021, s023, s025, s027, s029 + o001, o009, o014, o018, o025; yeni cevap/kaynak/puanlar;
+  insan doldurması açık iş)
+- `outputs/testler/hibrit_eval.md` (yeni gerileme koşusu) · `outputs/testler/esik_kalibrasyon.md` (korunan 0,33)
+- `outputs/logs/_esik_bak_dalga5_20261224_173626/` (Dalga 4 sonu: `esik_kalibrasyon.json|md`, `hibrit_eval.md`,
+  `sinav_eval_2026-12-24.json|md`, `uzman_kontrolu_20.md`, `cevap_onbellek_dalga5.json` 90 kayıt) ·
+  `outputs/logs/esik_kalibrasyon_dalga5_ortusuk.json|md`; `outputs/cache/` boş
+- Önceki koşu dosyaları korunuyor (`sinav_eval_2026-12-23.*`, `sinav_eval_2026-12-24.*`). Loglar:
+  `C:\Users\108097\AppData\Local\Temp\ivmex\k14_a5\` (`kalibrasyon.log`, `sinav_eval.log`, `gerileme.log`,
+  `stats.json`, `kitap_tablo.md`).
+
+### 12.5 Eski 30 soru gerileme (18:20:23–18:34:45 = **14 dk 22 sn**; `hybrid_ask.py --eval`)
+
+| Öğe | Dalga 5 | Dalga 4 | Dalga 3 |
+|---|---|---|---|
+| Motor | **30/30 `KOVAN-native`** (29 1. tur + **ac002 2. tur**) | 29 native + 1 `KOVAN-ret` (ac002) | 30 native (ac002 2. tur) |
+| Ret / HATA / geçersiz atıf / uyarı | 0 / 0 / 0 / 0 | 1 / 0 / 0 / 0 | 0 / 0 / 0 / 0 |
+| Fallback (ilk tur < 0,33) | 1/30 (ac002) | 1/30 (ac002) | 1/30 (ac002) |
+| rr | min 0,43 · ort 0,794 · max 1,00 | aynı | min 0,43 · ort 0,79 · max 1,00 |
+| Beklenen kaynak | **25/30** (xtra1, xtra4, xtra9, xtra10 farklı kitap + xtra18 ayrılan) | 25/30 | 25/30 |
+
+- **ac002 teyidi:** Q2 `ret_mi` bağlam düzeltmesiyle Dalga 4'teki yanlış ret kalktı: ac002
+  `KOVAN-native · 2. tur` (arama 1,5 sn · üretim 36,7 sn · toplam 48,1 sn; ret=False; uyarı yok). Gerilemedeki
+  tek anlamlı değişiklik budur: motor, rr (hibrit_eval tablosundaki 30 değer birebir aynı), ret, uyarı ve
+  kaynaklar diğer 29 soruda Dalga 4 ile aynı (yalnız süreler değişiyor; ac001 ilk soru soğuk yüklemeyle 219,9 sn).
+- xtra18 notu sürüyor: beklenen `optimal-state-estimation` ayrılan eser; dönen kaynaklarda aynı eserin kopyası
+  `optimal-estimation-frank-lewis`; `eval/questions.yaml` değiştirilmedi.
+
+### 12.6 Notlar (Dalga 5)
+
+- **Denetim düzeltmeleri (Q1–Q3) kapandı:** Q1 şifre/sızıntı taraması + 9 MSVC DLL + zayıf uyarı + TR sözlük;
+  Q2 atıfsız cevap uyarısı + `ret_mi` bağlam + paylaşım filtresi (yalnız `acik`) + Linux CI 1021 test
+  (21 skip; Q2 dalı — Q1'in +14 testi sonrası güncel main `7a07d84`'te Windows tam suite **1035 test OK /
+  1 skip**, koordinatör `k14_tests.log`); Q3 kalan 4 OCR kitabı. Bu ölçümde Q2 ret düzeltmesinin iki canlı vakası (s046, ac002) da
+  doğrulandı; cevaplanabilir ret 0, gerileme ret 0. Yeni atıfsız-cevap uyarısı bu koşuda 0 cevabı etkiledi
+  (50/50 native cevapta `[K#]`/`[G#]` var, `uyarili_sayisi` 0).
+- Hakem aynı modelin ayrı oturumu + hakem istemi (bağımsız ikinci sağlayıcı değil) — sınır sürüyor.
+- Uzman kontrolü ≥20 cevap (insan) — dosya taze; 20 açık eserin grafı 4.717 pencere; görsel tasvir kapalı;
+  GitHub CI ilk gerçek uzak koşusu bekliyor (Linux konteynerinde 1021 test OK / 21 skip; Windows tam suite
+  güncel ağaçta 1035 test OK / 1 skip).
+

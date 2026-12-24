@@ -53,23 +53,24 @@ scripts\sistem_durumu.py           ÔåÆ outputs\raporlar\sistem_durumu.md
 scripts\migrate_faz_b.py --apply
 ```
 
-## Faz Durumu (guncel - 2026-12-24: D1 OCR4 + Dalga 4 olcum tazeleme)
+## Faz Durumu (guncel - 2026-12-24 aksam: denetim duzeltmeleri Q1-Q3 + Dalga 5 olcum)
 
 - [x] Faz 0: iskelet, venv, sablonlar, kalibrasyon scripti
 - [x] Petek #1: `spaces\aero-control` (ucus kontrol & dinamigi) - config+ontoloji+persona+eval hazir
-- [x] torch 2.7.1+cu126 + bge-m3 + reranker: GPU saglik testleri OK; `requirements.txt` 202 tam pin, **temiz venv'de tam kurulum** (uv pip install, 300 sn, `uv pip check` uyumlu)
-- [x] Korpus: **139 eser** (84 mevcut + 55 yeni; 16 ad duzeltme + 6 ayrilan `sources/ayrilan/`; paylasilan paket **110 kitap**: 84 mevcut + 26 acik; 29 eser kisisel/belirsiz kullanim disi)
-- [x] `kimlikler.json`: 139 eser - **139/139 dogrulandi** (11 insan-baksin 2026-12-24 elle incelemeyle dogrulandi; kalan 0)
-- [x] OCR4 (D1, 2026-12-24): 4 acik bozuk-OCR kitabi yeniden OCR (duke, heffley, nguyen, maine; 620 sayfa, 47,6 dk) -> `_all` 86.835 -> **87.241**; lexical **87.241 chunk / 138,5 MB**
-- [x] Bilgi grafigi: **118.923 varlik / 89.539 iliski** (cok kaynakli 3.816 varlik / 59 iliski; 892 bozuk satir karantinada; 20 acik eserin 4.717 penceresi graf disi) + **116.293 kart** (float16; kart->sayfa %78,3; kanit->sayfa 81.746/89.539 = %91,3)
-- [x] Paylasilan paket (`manifest.counts`): 110 kitap / **68.859 chunk**; `local_counts`: 139 eser / 87.241 / 118.923 / 89.539 / 116.293
+- [x] torch 2.7.1+cu126 + bge-m3 + reranker: GPU saglik testleri OK; `requirements.txt` 202 tam pin, temiz venv'de tam kurulum (uv pip install, `uv pip check` uyumlu)
+- [x] Korpus: **139 eser** (84 mevcut + 55 yeni; 16 ad duzeltme + 6 ayrilan `sources/ayrilan/`; **139/139 dogrulandi**); **paylasilabilir 26 acik eser / 19.752 chunk**; 113 eser paylasim disi (84 mevcut + 12 kisisel + 17 belirsiz; `space_pack` filtresi yalniz `acik`; `manifest.paylasim` blogu)
+- [x] OCR4 + OCR5 (2026-12-24): 8 bozuk-OCR kitabi yeniden OCR edildi -> **bozuk-OCR kalmadi**; barfoot/diebel/luukkonen (kisisel/belirsiz) yalniz yerel OCR'li, graf/kart disi
+- [x] Vektor indeks: **87.953 chunk x 1024** (`_all` 343,6 MB; chunk v2); lexical FTS5 `index/lexical.sqlite` **87.953 chunk / 139,1 MB**
+- [x] Bilgi grafigi: **119.739 varlik / 90.184 iliski** (cok kaynakli 3.876/65; es anlam 56; 892 bozuk satir karantinada; 20 acik eserin 4.717 penceresi graf disi) + **117.096 kart** (float16; kart->sayfa %78,3; kanit->sayfa 82.352/90.184 = %91,3)
+- [x] Paylasilan paket (`manifest.counts`, yalniz acik): **26 kitap / 19.752 chunk** (4.637 varlik / 3.516 iliski / 4.835 kart); `local_counts`: 139 eser / 87.953 / 119.739 / 90.184 / 117.096 / 87.953
 - [x] LLM kanali: ivmeX harness uzerinden (cost 0; KovanLLM otomatik gateway kesfi) veya `KOVAN_LLM_API_URL` ile harici OpenAI-uyumlu uc - `docs\api_kesif.md`, `docs\tasinabilirlik_cpu_llm.md`
-- [x] Cevap hatti: `ask_kovan.py` / `hybrid_ask.py` - KOVAN native + ikinci arama turu (ceviri + FTS5 + graf kartlari + rerank); LightRAG varsayilan degil; KOVAN-ret / HATA-LLM / gecersiz atif gorunur (`docs\cevap_hatti.md`)
+- [x] Cevap hatti: `ask_kovan.py` / `hybrid_ask.py` - KOVAN native + ikinci arama turu (ceviri + FTS5 + graf kartlari + rerank); LightRAG varsayilan degil; KOVAN-ret / HATA-LLM / gecersiz atif / atifsiz uyari gorunur; Q2 ret baglam duzeltmesi (`docs\cevap_hatti.md`)
 - [x] Hafif panel (`scripts\kovan_panel.py`): H11 guvenligi (Host/Origin 403, oturum anahtari 401, 200 MB 413, yarim yukleme 400+sil) - 29 test (`docs\panel.md`)
-- [x] Tasinabilir paket turu (2026-12-24): `acik` (26 eser, 6,0 GB CPU), `yerel` (139 eser, 6,9 GB), `acik-cuda` (9,5 GB) paketleri; P1 tazelik, P2 CPU hizli mod + harici LLM (`docs\tasinabilir_paket.md`, `docs\tasinabilirlik_cpu_llm.md`, `docs\tasinabilirlik_tazelik.md`) - **1002 test**
-- [x] 5 ajanli plan - Dalga 3 (2026-12-23): ayar seti kalibrasyonu (ortusme -> esik 0,33 korundu); sinav seti 75: dogru kaynak 45/50, sadakat 0,856, dogru ret 25/25, HATA-LLM 0/75; eski 30 gerileme: 30/30 native, 0 ret/hata, beklenen kitap 25/30 (`docs\olcum.md`)
-- [x] 5 ajanli plan - Dalga 4 (2026-12-24, yeni veriyle olcum tazeleme): kalibrasyon yine ortustu -> 0,33 korundu; sinav seti 75: dogru kaynak 44/50 (0,88), sadakat 0,831 (0-5: 4,15; 49/50), dogru ret 25/25, HATA-LLM 0/75 (onceki: 45/50, 0,856, 25/25); eski 30 gerileme: 29 native + 1 ret (ac002, yanlis ret), 0 hata, beklenen kitap 25/30; `uzman_kontrolu_20.md` tazelendi (`docs\olcum.md` §11)
-- [ ] Kalan aciklar: 20 acik eserin grafi (4.717 pencere) - 3 bozuk-OCR kitabi (kisisel/belirsiz; native metinle) - gorsel tasvir kapali - uzman kontrolu >=20 cevap (insan; `uzman_kontrolu_20.md`) - GitHub CI ilk uzak kosusu
+- [x] Tasinabilir paket turu + Q1/Q2 duzeltmeleri (2026-12-24): `acik` / `acik-cuda` / `yerel` paketleri (yeni sayilarla yeniden uretildi; sizinti taramasi temiz, 9 MSVC runtime DLL gomulu); P1 tazelik, P2 CPU hizli mod + harici LLM, Q1 sifre/hijyen + zayif uyari + TR sozluk 253 terim, Q2 atifsiz uyari + ret baglami + paylasim filtresi (`docs\tasinabilir_paket.md`, `docs\duzeltme_paket_2026-12-24.md`, `docs\duzeltme_denetim_2026-12-24.md`)
+- [x] Test: güncel ağaçta **1035 test** — Windows tam suite (main `7a07d84`, koordinatör, `k14_tests.log`) 1035 OK / 1 skip; Linux CI konteynerinde (Q2 dalı) 1021 OK / 21 skip
+- [x] 5 ajanli plan - Dalga 3/4 (2026-12-23/24): esik 0,33 korundu (kalibrasyonlar ortustu); sinav seti 75: Dalga 3 45/50 - 0,856 - 25/25; Dalga 4 44/50 - 0,831 - 25/25 (s046 yanlis ret); gerileme: 30/30 native -> 29 native + 1 ret (ac002)
+- [x] 5 ajanli plan - Dalga 5 (2026-12-24 aksam, OCR5 + Q2 ret duzeltmesi): kalibrasyon yine ortustu -> 0,33; sinav seti 75: **dogru kaynak 44/50 (0,88), sadakat 0,858 (0-5: 4,29; 50/50), dogru ret 25/25, HATA-LLM 0/75, cevaplanabilir ret 0** (s046 `KOVAN-native`); gerileme: **30/30 native (ac002 2. tur), 0 ret/hata, beklenen kaynak 25/30**; `uzman_kontrolu_20.md` tazelendi (`docs\olcum.md` §12)
+- [ ] Kalan aciklar: 20 acik eserin grafi (4.717 pencere) - gorsel tasvir kapali - uzman kontrolu >=20 cevap (insan; `uzman_kontrolu_20.md`) - GitHub CI ilk gercek uzak kosusu - git gecmisindeki eski sabit parola + yerel `.env` parola degisimi (kullanici karari)
 
 ## Script Envanteri
 

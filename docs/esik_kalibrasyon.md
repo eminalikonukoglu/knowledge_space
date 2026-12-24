@@ -312,3 +312,14 @@ yedekten geri yüklendi (`onerilen_esik 0.33`, aralık [0.2584, 0.4289], 23 Aral
 koşu); `hybrid_ask.etkin_esik()` → 0,33 (`kalibrasyon`). Sınav seti bu eşikle 24 Aralık'ta koşuldu
 (`docs/olcum.md` §11).
 
+## Dalga 5 ayar seti denemesi (2026-12-24 akşam, Ajan 5 — OCR5 verisiyle)
+
+Yeni veriyle (`_all` 87.953 chunk; kalan 4 bozuk-OCR kitabı yeniden OCR) ayar seti (28+22) tekrar
+koşuldu (3 dk 42 sn; ölçüm 218,8 sn): in-domain min **0,0715** · p5 0,1681 · medyan 0,9063 · max
+0,9932; OOD min 0,0001 · medyan 0,0613 · p95 0,5611 · max **0,7475** — Dalga 3 ve 4 ile **birebir
+aynı**. Güvenli aralık yok, öneri `null` → **0,33 korundu** (üçüncü örtüşme). Örtüşen deneme
+`outputs/logs/esik_kalibrasyon_dalga5_ortusuk.json|md`; `esik_kalibrasyon.json` +
+`outputs/testler/esik_kalibrasyon.md` yedekten geri yüklendi (`onerilen_esik 0.33`, aralık
+[0.2584, 0.4289]); `hybrid_ask.etkin_esik()` → 0,33 (`kalibrasyon`). Sınav seti bu eşikle koşuldu
+(`docs/olcum.md` §12).
+
