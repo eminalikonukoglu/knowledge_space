@@ -428,3 +428,73 @@ Kullanıcı bulguları: (a) hızlı lexical indeks kopyalanınca **mtime** deği
 - **Paketler:** koordinatör `D:\kovan\tasinabilir\*` paketlerini yeni sayılarla yeniden üretiyor (`acik` 26 eser, `acik-cuda`, `yerel` 139 eser; kapsam `acik` yeni sayılarla). **Test:** tam suite **1002 test** (2026-12-24, main; Dalga 4'te test eklenmedi).
 - **Açık not:** cevap hattı ret imzası yanlış-pozitifi (s046/ac002 → `hybrid_ask.ret_mi` ilk 500 kar penceresi) Ajan 3 dosyası; 20 açık eserin grafı (4.717 pencere); 3 bozuk-OCR kitabı (kullanım dışı, native); görsel tasvir kapalı; uzman kontrolü ≥20 cevap; GitHub CI ilk uzak koşusu.
 
+# 26. 2026-12-24 (denetim düzeltmeleri Q1–Q3 + Dalga 5)
+
+Bağımsız denetçinin taşınabilir paketler/açık repo bulguları (Q1: 4 bulgu `docs/duzeltme_paket_2026-12-24.md`),
+cevap denetimi + paylaşım filtresi + Linux CI bulguları (Q2: 3 bulgu + CI `docs/duzeltme_denetim_2026-12-24.md`)
+ve kalan 4 bozuk-OCR kitabı (Q3 `docs/ocr5_kalan_4_2026-12-24.md`) düzeltildi; ardından **Dalga 5 ölçüm
+tazeleme** yapıldı (main `7a07d84`). Bu turda ayrıca koordinatör paketleri v3 üretti ve tam Windows test
+suite'ini koştu (`k14_tests.log`).
+
+- **Q1 — paket hijyeni / VC++ / zayıf uyarı / TR sözlük (`docs/duzeltme_paket_2026-12-24.md`):**
+  `kovan_llm.py` docstring'inden sabit parola kaldırıldı (Q1 dalında `git grep -i test123` → 0); paketleyici
+  `__pycache__`/`*.pyc`/`paket_kurulum.log` pakete sokmaz (log `<hedef>.kurulum.log`, `PYTHONDONTWRITEBYTECODE=1`),
+  şifre/yerel iz taraması (`_sifre_iz_tara`: `test123`, dolu anahtarlar, `C:\Users\…`, `D:\kovan`, kullanıcı adı,
+  dinamik `service.json`/`.env` sırları; bulunursa `PaketHatasi`), metaveri kopyalarında yerel yol nötrleme
+  (`esik_kalibrasyon.json` `space` alanı), **9 MSVC 2015-2022 x64 runtime DLL** `python/` içine kopyalanıyor
+  (`manifest.msvc_runtime`; BENIOKU notu), **zayıf sonuç uyarısı** (`zayif_esik()`; tüm anlamsal skorlar düşükse
+  kullanıcıya uyarı), **TR→EN sözlük 253 terim** (227 tek + 26 ifade) + Türkçe morfoloji (ör. "otorotasyon").
+  Testler: `test_tasinabilir_paket` 45 test vb. Kalan: git geçmişindeki eski `test123` + yerel `.env` parola
+  değişimi **kullanıcı kararı**; DLL'ler temiz bir hedef PC'de canlı denenmedi.
+- **Q2 — cevap denetimi + paylaşım filtresi + Linux CI (`docs/duzeltme_denetim_2026-12-24.md`):**
+  (A1) atıfsız native cevap artık `UYARI: cevapta kaynak atfı yok ([K#]/[G#] bulunamadı)` + `gecerli=false` alır (motor yine `KOVAN-native`;
+  ret/HATA'da uyarı yok); (A2) `ret_mi` atıf + bağlam duyarlı: "Kaynaklarda yok demek doğru olmaz; … [K1]" → native,
+  gerçek ret (`Kaynaklarda yok.`) → `KOVAN-ret`; (B) `space_pack` paylaşım filtresi **yalnız `acik`**: `mevcut` 84 +
+  kişisel 12 + belirsiz 17 = **113 eser paylaşım dışı**; paylaşılabilir **26 kitap / 19.752 chunk** (main
+  `manifest.counts` 26 kitap / 19.752 chunk / 4.637 varlık / 3.516 ilişki / 4.835 kart; `paylasim` bloğu;
+  `local_counts` 139 / 87.953 / 119.739 / 90.184 / 117.096 / 87.953; ham petek uyarısı); (C) Linux CI: Docker
+  `python:3.11-slim` konteynerinde CI taklidi — 6 kırık vaka düzeltildi (3 dosya: `test_ms_office_com`,
+  `test_ram_limit`, `test_vektor_meta`), `.gitattributes` (`*.bat text eol=crlf`; BASLAT.bat Linux checkout'ta
+  CRLF) → **`Ran 1021 tests` OK (skipped=21)** (Q2 dalı; test 1002 → 1021: +19 test. Q1'in +14 testi ayrı
+  merge edildi → güncel ağaçta 1035 test); `kurulum-cozumleme` dry-run rc=0.
+- **Q3 — kalan 4 bozuk-OCR kitabı (`docs/ocr5_kalan_4_2026-12-24.md`):** `maine-iliff-identification-of-dynamic-systems`
+  (açık, 137 s.; D1'in yanlış Maine kitabı yerine asıl bozuk olan; 458→598 chunk; graf/kart dahil +816 varlık/+645
+  ilişki), `barfoot-state-estimation-for-robotics` (kişisel, 580 s.; 1159→1653), `diebel-representing-attitude`
+  (belirsiz, 35 s.; 95→163), `luukkonen-modelling-and-control-of-quadcopter` (belirsiz, 26 s.; 45→52) — toplam
+  **778 sayfa**; barfoot/diebel/luukkonen yalnız yerel OCR+embed+lexical (graf/kart dışı, kimlik filtresi).
+  `_all` **87.241 → 87.953** (343,6 MB); lexical **87.953** / 139,1 MB; temiz graf **118.923/89.539 → 119.739/90.184**;
+  kanıt→sayfa **82.352 (%91,3)**; kart **116.293 → 117.096** (kart→sayfa 91.702 = %78,3); 4 `_meta.json` kaynak=ocr;
+  `kimlikler.json` değişmedi (139/139 `dogrulandi`). **`dilimli_env` düzeltmesi (`90dcd0c`):** `marker_runner` sabit
+  `DILIMLI_ENV` değerleri kullanıcı ortam değişkenini eziyordu → ortam değişkeni kazanır. **WSL donması:** kök neden
+  `~/.wslconfig` `memory=6GB` + vLLM multimodal işlemci önbelleği 4 GB (`mm_processor_cache_gb`) + `gpu_memory_utilization
+  0.60` → ~100 sayfada VM boğuluyordu; çözüm `VLLM_GPU_MEMORY_UTILIZATION=0.45` + `VLLM_EXTRA_ARGS="--mm-processor-cache-gb 0"`
+  (+ `SURYA_INFERENCE_KEEP_ALIVE=1`, `TIMEOUT=240`) → maine-ident 10,3 dk + barfoot 20,3 dk sorunsuz (OCR toplamı
+  ~1 sa 52 dk duvar; 45,5 dk başarılı koşu).
+- **Dalga 5 — ölçüm tazeleme (Ajan 5; `docs/olcum.md` §12):**
+  - **Kalibrasyon (ayar seti 28+22; 3 dk 42 sn):** in-domain min 0,0715 · medyan 0,9063 · max 0,9932; OOD min
+    0,0001 · medyan 0,0613 · max 0,7475 — üçüncü kez **birebir aynı / örtüşme** → **0,33 korundu**
+    (`esik_kalibrasyon_dalga5_ortusuk.json|md`; yedekten geri yükleme; `etkin_esik()` = 0,33).
+  - **Sınav seti (75 = 50 + 25; 38 dk 59 sn; eşik 0,33; önbellek soğuk):** **doğru kaynak 44/50 (0,88)** ·
+    **sadakat 0,858** (0-5: 4,29; 50/50 değerlendirildi; 3,5×3, 4×31, 5×16) · **doğru ret 25/25 (1,00)** ·
+    **`HATA-LLM` 0/75** · uydurma 0 · geçersiz atıf 0 · uyarı 0 · motor: cevaplanabilir `KOVAN-native` 50
+    (43 1. tur + 7 2. tur), `KOVAN-ret` **0**; cevapsız `KOVAN-ret` 25 (2 1. tur + 23 2. tur). **s046 düzeldi:**
+    `KOVAN-ret` → `KOVAN-native` (sadakat 4/5). ✗ listesi Dalga 4 ile aynı 6 soru (s003, s009, s014, s031, s035,
+    s047). Değişen 24 satır: s046 + 23 satırda hakem puanı oynaması. Dalga 4: 44/50 · 0,831 · 25/25 (s046 ret).
+  - **Eski 30 gerileme (14 dk 22 sn):** **30/30 `KOVAN-native`** (29 1. tur + **ac002 2. tur** — Q2 ret düzeltmesiyle
+    yeniden native; Dalga 4'te `KOVAN-ret` idi) · 0 ret · 0 HATA · 0 geçersiz atıf · 0 uyarı · rr min 0,43 · ort
+    0,794 · max 1,00 · beklenen kaynak **25/30** (xtra1, xtra4, xtra9, xtra10 farklı kitap + xtra18 ayrılan).
+  - **Uzman kontrolü dosyası tazelendi:** `outputs/testler/uzman_kontrolu_20.md` (aynı 20 soru; yeni
+    cevap/kaynak/puanlar; insan doldurması açık iş). Ham: `outputs/testler/sinav_eval_2026-12-24_ocr5.json`
+    (903.607 B) + `.md` (336.700 B), `hibrit_eval.md`; arşiv `outputs/logs/_esik_bak_dalga5_20261224_173626/`
+    (önbellek 90 kayıt dahil; `outputs/cache/` boş).
+- **Paketler:** koordinatör 3 paketi (`acik`, `acik-cuda`, `yerel`) yeni sayılarla v3 olarak yeniden üretti ve
+  doğruladı; sızıntı taraması temiz, 9 MSVC DLL gömülü; `acik` kapsam **26 eser / 19.752 chunk**.
+- **Test:** güncel ağaçta (main `7a07d84`) **1035 test** — Windows tam suite (koordinatör, 17:47): `Ran 1035 tests
+  in 703.1s` → **OK (skipped=1)** (`k14_tests.log`); Linux CI konteynerinde (Q2 dalı, Q1'in 14 testi birleşmeden)
+  1021 OK / 21 skip. Ayrıca bu turda koordinatör `acik` / `acik-cuda` / `yerel` paketlerini v3 olarak yeniden
+  üretti ve doğruladı (Q1 taraması: `test123` / yerel iz 0; 9 MSVC DLL).
+- **Kalanlar:** 20 açık eserin grafı (4.717 pencere) · görsel tasvir kapalı (8.169 görsel) · uzman kontrolü ≥20
+  cevap (insan) · GitHub CI ilk gerçek uzak koşusu · git geçmişindeki eski `test123` + yerel `.env` parola
+  değişimi (kullanıcı kararı) · hakem bağımsız ikinci modelle yinelenebilir · barfoot/diebel/luukkonen (kişisel/belirsiz)
+  yerel OCR'lı, graf/kart dışı.
+

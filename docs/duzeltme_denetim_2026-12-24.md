@@ -295,3 +295,21 @@ kapalı 6, Job Object Windows-only 1, git yok 1).
   `tests/test_ms_office_com.py`, `tests/test_ram_limit.py`, `tests/test_vektor_meta.py`.
 - `docs/cevap_hatti.md`, `docs/space_paketi.md` (§8), `docs/duzeltme_denetim_2026-12-24.md` (bu dosya).
 - `.github/workflows/ci.yml` — değişmedi.
+
+## Dalga 5 teyidi (2026-12-24 akşam, Ajan 5)
+
+Q2 `ret_mi` bağlam düzeltmesi canlı ölçümde doğrulandı (`docs/olcum.md` §12):
+
+- **Sınav s046** (SLAM outlier; Dalga 4'te `KOVAN-ret` yanlış ret): Dalga 5'te `KOVAN-native` (1. tur;
+  `ret=False`, kaynak ✓, sadakat 4/5). Cevaplanabilir 50 soruda `KOVAN-ret` **0** (Dalga 4: 1).
+- **Gerileme ac002** (Dalga 4'te `KOVAN-ret` yanlış ret): Dalga 5'te `KOVAN-native · 2. tur` (ret=False;
+  arama 1,5 sn · üretim 36,7 sn · toplam 48,1 sn). Gerileme 30/30 `KOVAN-native`, 0 ret/HATA/geçersiz atıf.
+- Yeni atıfsız-cevap uyarısı (`UYARI: cevapta kaynak atfı yok ([K#]/[G#] bulunamadı)`) sınavda 0 cevabı etkiledi
+  (50/50 native cevapta `[K#]`/`[G#]` var; `uyarili_sayisi` 0); gerilemede uyarı 0.
+- Ölçüm: sınav seti 75 → doğru kaynak 44/50 (0,88) · sadakat 0,858 (0-5: 4,29; 50/50) · doğru ret 25/25 ·
+  `HATA-LLM` 0/75 · uydurma 0 · geçersiz atıf 0. Kalibrasyon yine örtüştü → 0,33 korundu. Veri: OCR5
+  (`_all` 87.953; paylaşım 26 kitap / 19.752 chunk).
+- **Test (koordinatör, main `7a07d84`):** Windows tam suite `Ran 1035 tests in 703.1s` → **OK (skipped=1)**
+  (`k14_tests.log`) — Q2 dalındaki 1021 (Linux konteyneri) + Q1'in +14 testi; Linux CI konteyneri 1021 OK /
+  21 skip olarak duruyor (Q1 birleşmeden önceki anlık görüntü).
+

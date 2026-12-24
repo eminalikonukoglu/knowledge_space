@@ -182,3 +182,25 @@ yöntemle yenilendi (`sinav_eval.py --questions eval/sinav_seti.yaml --out outpu
 - **Değişen:** s009 ✓→✗ (2. turda `fundamentals-of-aerodynamics s.748, s.801` + `aircraft-performance-and-design s.82`; içerik doğru, beklenen kitap yok); s046 cevaplanabilir soruda **yanlış ret** — tam cevap üretildi ama metnin 454. karakterindeki "kaynaklarda yok" ifadesi `hybrid_ask.ret_mi`'nin 500-kar penceresine takıldı (`KOVAN-ret`); kaynak doğru listelendi, sadakat değerlendirilmedi. 15 satırda hakem puanı ±1 oynadı.
 - **Ham dosyalar:** `outputs/testler/sinav_eval_2026-12-24.json` (910.869 B) · `.md` (338.261 B) · uzman dosyası tazelendi (`uzman_kontrolu_20.md`). Dalga 3 dosyaları (`sinav_eval_2026-12-23.*`) korunuyor. Ayrıntı: `docs/olcum.md` §11.
 
+## 9. Dalga 5 koşu sonucu (2026-12-24 akşam, OCR5 + Q2 ret düzeltmesi)
+
+Q3 (kalan 4 bozuk-OCR kitabı: maine-ident, barfoot, diebel, luukkonen → `_all` 87.953) ve Q2 denetim
+düzeltmelerinden (`ret_mi` atıf+bağlam duyarlı) sonra sınav seti yenilendi
+(`sinav_eval.py --questions eval/sinav_seti.yaml --out outputs/testler/sinav_eval_2026-12-24_ocr5.json --md ...md`;
+17:40:54–18:19:53 = **38 dk 59 sn**; eşik 0,33; önbellek soğuk; `--model harness-varsayilan-model`):
+
+| Puan | Dalga 5 (2026-12-24 akşam) | Dalga 4 | Dalga 3 |
+|---|---|---|---|
+| Doğru kaynak (50) | **44/50 = 0,88** (ilk sırada 36; sayfa ±1 37; ✗: s003, s009, s014, s031, s035, s047) | 44/50 | 45/50 |
+| Sadakat (0-1 ort.; 0-5 ort.) | **0,858** (4,29; 50/50; 3,5×3, 4×31, 5×16) | 0,8306 (49/50) | 0,856 |
+| Doğru ret (25) | **25/25 = 1,00** | 25/25 | 25/25 |
+| `HATA-LLM` / uydurma / geçersiz atıf / uyarı | **0/75** / 0 / 0 / 0 | 0/75 / 0 / 0 / 0 | 0/75 / 0 / 0 / 0 |
+| Motor (cevaplanabilir) | `KOVAN-native` 50 (43 1. tur + 7 2. tur) — ret 0 | native 49 + `KOVAN-ret` 1 (s046) | native 50 |
+| Motor (cevapsız) | `KOVAN-ret` 25 (2 1. tur + 23 2. tur) | aynı | aynı |
+
+- **Ret düzeltmesi çalıştı:** s046 `KOVAN-ret` → `KOVAN-native` (1. tur, ret=False, kaynak ✓, sadakat 4/5);
+  cevaplanabilirde `KOVAN-ret` 0. **✗ listesi Dalga 4 ile aynı 6 soru.** Değişen 24 satır: s046 + 23
+  satırda yalnız hakem puanı oynaması (doğru kaynak sonucu değişen soru yok).
+- **Ham dosyalar:** `outputs/testler/sinav_eval_2026-12-24_ocr5.json` (903.607 B) · `.md` (336.700 B) ·
+  `uzman_kontrolu_20.md` tazelendi. Ayrıntı: `docs/olcum.md` §12.
+

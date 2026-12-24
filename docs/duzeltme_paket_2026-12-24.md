@@ -261,3 +261,16 @@ paketlerin yeniden üretimi koordinatörde yapılacak.)
   olarak durmaya devam ediyor (veriye yazılmadı); pakete kopyalanırken `<kovan-kok>` ile nötrleştiriliyor.
 - `yerel` kapsamın tam paket üretimi bu turda çalıştırılmadı (aynı sanallaştırma kodu ve
   `esik_kalibrasyon.json` temizliği geçerli; gerçek `acik` paketi + sentetik `yerel` testleri doğrulandı).
+
+## Dalga 5 teyidi (2026-12-24 akşam, Ajan 5)
+
+- Q1 sonrası `kovan_llm.py` docstring'inde ve README'de sabit parola geçmiyor (23 Aralık'ta README'den, Q1'de
+  docstring'den kaldırıldı; kalan adlar yalnız paketleyicinin tarama deseni ve testleri); git geçmişindeki eski
+  kayıt + yerel `.env` parola değişimi kullanıcı kararı olarak açık.
+- Paketler yeni sayılarla koordinatörce yeniden üretildi (`acik` kapsam: **26 eser / 19.752 chunk**; 9 MSVC
+  runtime DLL gömülü; sızıntı taraması temiz). `manifest.json`: `counts` 26 kitap / 19.752 chunk / 4.637 varlık /
+  3.516 ilişki / 4.835 kart; `paylasim` bloğu (`disarida` 113 = 84 mevcut + 12 kişisel + 17 belirsiz);
+  `local_counts` 139 / 87.953 / 119.739 / 90.184 / 117.096 / 87.953.
+- Dalga 5 ölçümü (`docs/olcum.md` §12): sınav seti 44/50 · sadakat 0,858 · doğru ret 25/25 · `HATA-LLM` 0/75;
+  gerileme 30/30 `KOVAN-native` (ac002 2. tur), 0 ret/hata; kalibrasyon üçüncü kez örtüştü → 0,33 korundu.
+
