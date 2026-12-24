@@ -22,7 +22,9 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import space_pack as SP  # noqa: E402
+import lexical_indeks as LEX  # noqa: E402
 
+HAS_FTS5 = LEX.fts5_destekli()
 PLACEHOLDER_RE = re.compile(r"\{\{(\w+)\}\}")
 
 
@@ -195,6 +197,15 @@ class PackV2Tam(unittest.TestCase):
         self.assertEqual(c["code_files"], 4)    # py 1 + repo 3
         self.assertEqual(c["code_lines"], 160)  # py 40 + repo 120
         self.assertEqual(m["kinds"], {"book": 2, "pptx": 1, "py": 1, "repo": 1, "xlsx": 1})
+        # local_counts: paylaşım filtresi dahil yerel petek sayımları (burada filtre yok → counts ile aynı)
+        lc = m["local_counts"]
+        self.assertEqual(set(lc), {"books", "chunks", "entities", "relations", "cards", "lexical_chunks"})
+        self.assertEqual(lc["books"], 6)
+        self.assertEqual(lc["chunks"], 7)
+        self.assertEqual(lc["entities"], 3)
+        self.assertEqual(lc["relations"], 2)
+        self.assertEqual(lc["cards"], 2)
+        self.assertEqual(lc["lexical_chunks"], 7 if HAS_FTS5 else None)
 
     def test_books_yeni_alanlar(self):
         b = self.books
@@ -279,6 +290,10 @@ class PackV2Tam(unittest.TestCase):
         self.assertIn("sources/raw: 1 PDF", text)
         self.assertIn("tür dağılımı: book 2", text)
         self.assertTrue(any("yeni katmanlar: sembol 4" in n for n in notes))
+        # yerel indeks notu (paylaşım filtresi dahil sayımlar + paylaşılan kapsam)
+        self.assertTrue(any(
+            "yerel indeks (paylaşım filtresi dahil): 6 eser, 7 chunk, 3 varlık, 2 ilişki, 2 kart — "
+            "manifest 'counts' paylaşılan paket kapsamıdır (6 eser/7 chunk)." in n for n in notes), notes)
 
     def test_space_map_v2(self):
         sm = self.smap
@@ -412,6 +427,13 @@ class PackV1Uyumluluk(unittest.TestCase):
         for k in ("symbols", "tables", "slides", "repos", "code_files", "code_lines"):
             self.assertEqual(c[k], 0, k)
         self.assertEqual(m["kinds"], {"book": 1})
+        lc = m["local_counts"]
+        self.assertEqual(lc["books"], 1)
+        self.assertEqual(lc["chunks"], 1)
+        self.assertEqual(lc["entities"], 1)
+        self.assertEqual(lc["relations"], 0)    # dosya var, boş
+        self.assertEqual(lc["cards"], 0)
+        self.assertEqual(lc["lexical_chunks"], 1 if HAS_FTS5 else None)
         b = m["books"][0]
         self.assertEqual(b["slug"], "eski-kitap")
         self.assertEqual(b["kind"], "book")
@@ -449,6 +471,11 @@ class PackV1Uyumluluk(unittest.TestCase):
         for k in ("books", "chunks", "entities", "relations", "cards", "symbols", "tables",
                   "slides", "repos", "code_files", "code_lines"):
             self.assertEqual(m["counts"][k], 0, k)
+        # boş space: yerel sayımlar 0 ya da dosya yoksa null
+        self.assertEqual(m["local_counts"], {"books": 0, "chunks": 0, "entities": None,
+                                             "relations": None, "cards": None, "lexical_chunks": None})
+        self.assertTrue(any("yerel indeks (paylaşım filtresi dahil): 0 eser, 0 chunk" in n
+                            for n in m["notes"]), m["notes"])
         g = (root / "SPACE_GUIDE.md").read_text(encoding="utf-8")
         self.assertNotIn("{{", g)
 
@@ -479,6 +506,31 @@ class PackV1Uyumluluk(unittest.TestCase):
         self.assertEqual(m["counts"]["symbols"], 3)   # index yok → meta/jsonl toplamı
         self.assertIn("uyarı:", out)
         self.assertTrue(any("bozuk/okunamayan _meta.json" in n and "dizi-d" in n for n in m["notes"]))
+
+    def test_local_counts_per_kitap_meta_ve_eksik_dosyalar(self):
+        """_all.meta.jsonl yoksa chunk sayısı per-book *.meta.jsonl toplamı; graf/kart yoksa null."""
+        root = self.tmp / "perkitap"
+        write(root / "cleaned" / "kitap-a" / "kitap-a.md", "<!-- s.1 -->\n# A\nmetin\n")
+        write(root / "cleaned" / "kitap-b" / "kitap-b.md", "<!-- s.1 -->\n# B\nmetin\n")
+        write(root / "index" / "vector" / "kitap-a.meta.jsonl",
+              jl([{"book": "kitap-a", "p0": 1, "p1": 1, "text": "a"}]))
+        write(root / "index" / "vector" / "kitap-b.meta.jsonl",
+              jl([{"book": "kitap-b", "p0": 1, "p1": 1, "text": "b1"},
+                  {"book": "kitap-b", "p0": 2, "p1": 2, "text": "b2"}]))
+        rc, out = run_pack(root)
+        self.assertEqual(rc, 0, out)
+        m = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+        lc = m["local_counts"]
+        self.assertEqual(lc["books"], 2)
+        self.assertEqual(lc["chunks"], 3)         # per-book meta toplamı (1 + 2)
+        self.assertIsNone(lc["entities"])
+        self.assertIsNone(lc["relations"])
+        self.assertIsNone(lc["cards"])
+        self.assertEqual(lc["lexical_chunks"], 3 if HAS_FTS5 else None)
+        self.assertTrue(any(
+            "yerel indeks (paylaşım filtresi dahil): 2 eser, 3 chunk, yok varlık, yok ilişki, yok kart — "
+            "manifest 'counts' paylaşılan paket kapsamıdır (2 eser/3 chunk)." in n for n in m["notes"]),
+            m["notes"])
 
 
 class PackHasRaw(unittest.TestCase):
@@ -570,6 +622,18 @@ class PackPaylasimDisi(unittest.TestCase):
         self.assertEqual(c["code_files"], 3)   # kod-y (py, 1) çıktı; repo-z 3 kaldı
         self.assertEqual(c["code_lines"], 120)
         self.assertEqual(m["kinds"], {"book": 1, "pptx": 1, "repo": 1, "xlsx": 1})
+        # local_counts paylaşım filtresi DAHİL yerel sayımları gösterir; counts (paylaşılan) değişmez
+        lc = m["local_counts"]
+        self.assertEqual(lc["books"], 6)       # cleaned'daki tüm eserler (kod-y, bozuk-b dahil)
+        self.assertEqual(lc["chunks"], 7)
+        self.assertEqual(lc["entities"], 3)
+        self.assertEqual(lc["relations"], 2)
+        self.assertEqual(lc["cards"], 2)
+        self.assertEqual(lc["lexical_chunks"], 7 if HAS_FTS5 else None)
+        self.assertTrue(any(
+            "yerel indeks (paylaşım filtresi dahil): 6 eser, 7 chunk, 3 varlık, 2 ilişki, 2 kart — "
+            "manifest 'counts' paylaşılan paket kapsamıdır (4 eser/5 chunk)." in n for n in m["notes"]),
+            m["notes"])
         self.assertEqual(sorted(b["slug"] for b in m["books"]),
                          ["kitap-a", "repo-z", "sunum-s", "tablo-x"])
         self.assertEqual(sorted(b["slug"] for b in sm["books"]),
