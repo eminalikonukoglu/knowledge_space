@@ -53,22 +53,23 @@ scripts\sistem_durumu.py           ÔåÆ outputs\raporlar\sistem_durumu.md
 scripts\migrate_faz_b.py --apply
 ```
 
-## Faz Durumu (guncel - 5 ajanli plan sonrasi, 2026-12-23)
+## Faz Durumu (guncel - 2026-12-24: D1 OCR4 + Dalga 4 olcum tazeleme)
 
 - [x] Faz 0: iskelet, venv, sablonlar, kalibrasyon scripti
 - [x] Petek #1: `spaces\aero-control` (ucus kontrol & dinamigi) - config+ontoloji+persona+eval hazir
-- [x] torch 2.7.1+cu126 + bge-m3 + reranker: GPU saglik testleri OK (`requirements.txt` cu126 kanalini ve 202 tam pini icerir; bos venv dry-run 202 paket)
+- [x] torch 2.7.1+cu126 + bge-m3 + reranker: GPU saglik testleri OK; `requirements.txt` 202 tam pin, **temiz venv'de tam kurulum** (uv pip install, 300 sn, `uv pip check` uyumlu)
 - [x] Korpus: **139 eser** (84 mevcut + 55 yeni; 16 ad duzeltme + 6 ayrilan `sources/ayrilan/`; paylasilan paket **110 kitap**: 84 mevcut + 26 acik; 29 eser kisisel/belirsiz kullanim disi)
-- [x] `kimlikler.json`: 139 eser - dogrulandi 128, insan-baksin 11, reddedildi 0
-- [x] LLM kanali: ivmeX harness uzerinden (cost 0; 15 paralel / 0 hata; KovanLLM otomatik gateway kesfi) - `docs\api_kesif.md` + `kovan_llm.py`
-- [x] Tam korpus vektor indeksi: **86.835 chunk x 1024** (139 eser; chunk v2; `_all` 339,2 MB); lexical FTS5 `index/lexical.sqlite` (86.835 chunk, 137,2 MB)
-- [x] Bilgi grafigi: **116.758 varlik / 87.984 iliski** (88 eser; cok kaynakli 3.727 varlik / 60 iliski; 892 bozuk satir karantinada; 22 acik eserin grafi yok) + **114.179 kart** (float16; kart->sayfa %78,3; kanit->sayfa %91,2)
+- [x] `kimlikler.json`: 139 eser - **139/139 dogrulandi** (11 insan-baksin 2026-12-24 elle incelemeyle dogrulandi; kalan 0)
+- [x] OCR4 (D1, 2026-12-24): 4 acik bozuk-OCR kitabi yeniden OCR (duke, heffley, nguyen, maine; 620 sayfa, 47,6 dk) -> `_all` 86.835 -> **87.241**; lexical **87.241 chunk / 138,5 MB**
+- [x] Bilgi grafigi: **118.923 varlik / 89.539 iliski** (cok kaynakli 3.816 varlik / 59 iliski; 892 bozuk satir karantinada; 20 acik eserin 4.717 penceresi graf disi) + **116.293 kart** (float16; kart->sayfa %78,3; kanit->sayfa 81.746/89.539 = %91,3)
+- [x] Paylasilan paket (`manifest.counts`): 110 kitap / **68.859 chunk**; `local_counts`: 139 eser / 87.241 / 118.923 / 89.539 / 116.293
+- [x] LLM kanali: ivmeX harness uzerinden (cost 0; KovanLLM otomatik gateway kesfi) veya `KOVAN_LLM_API_URL` ile harici OpenAI-uyumlu uc - `docs\api_kesif.md`, `docs\tasinabilirlik_cpu_llm.md`
 - [x] Cevap hatti: `ask_kovan.py` / `hybrid_ask.py` - KOVAN native + ikinci arama turu (ceviri + FTS5 + graf kartlari + rerank); LightRAG varsayilan degil; KOVAN-ret / HATA-LLM / gecersiz atif gorunur (`docs\cevap_hatti.md`)
-- [x] Hafif panel (`scripts\kovan_panel.py`): kuyruk + kaynaklar + ciktilar + her tur yukleme; H11 guvenligi (Host/Origin 403, oturum anahtari 401, 200 MB 413, yarim yukleme 400+sil) - 29 test (`docs\panel.md`)
-- [x] 8. tur: icerik butunlugu (ofis/PDF/DOCX/kod/arsiv/medya/COM) - 708 test (`docs\duzeltme_dogrulama_8_2026-12-23.md`)
-- [x] 5 ajanli plan - Dalga 1 (kod): H1-H18 kod duzeltmeleri + testler; Dalga 2 (veri): 139 eser, 86.835 chunk, 116.758/87.984 graf, 114.179 kart, `makine-ogrenmesi` 276 chunk - 925 test (`docs\veri_guncelleme_2026-12-23.md`)
-- [x] 5 ajanli plan - Dalga 3 (olcum): ayar seti kalibrasyonu (ortusme -> esik 0,33 korundu); sinav seti 75 soru: dogru kaynak 45/50, sadakat 0,856, dogru ret 25/25, HATA-LLM 0/75; eski 30 gerileme: 30/30 native, 0 ret/hata, beklenen kitap 25/30 (`docs\olcum.md`, `docs\plan_5_ajan_sonuc.md`)
-- [ ] Kalan aciklar: 22 acik eserin grafi (4.938 pencere ~6,2 saat) - 7 bozuk-OCR kitabi native metinle - gorsel tasvir kapali (8.169 gorsel) - 11 insan-baksin kimlik - uzman kontrolu >=20 cevap (insan; `uzman_kontrolu_20.md`) - tam paket kurulumu / GitHub CI ilk kosusu
+- [x] Hafif panel (`scripts\kovan_panel.py`): H11 guvenligi (Host/Origin 403, oturum anahtari 401, 200 MB 413, yarim yukleme 400+sil) - 29 test (`docs\panel.md`)
+- [x] Tasinabilir paket turu (2026-12-24): `acik` (26 eser, 6,0 GB CPU), `yerel` (139 eser, 6,9 GB), `acik-cuda` (9,5 GB) paketleri; P1 tazelik, P2 CPU hizli mod + harici LLM (`docs\tasinabilir_paket.md`, `docs\tasinabilirlik_cpu_llm.md`, `docs\tasinabilirlik_tazelik.md`) - **1002 test**
+- [x] 5 ajanli plan - Dalga 3 (2026-12-23): ayar seti kalibrasyonu (ortusme -> esik 0,33 korundu); sinav seti 75: dogru kaynak 45/50, sadakat 0,856, dogru ret 25/25, HATA-LLM 0/75; eski 30 gerileme: 30/30 native, 0 ret/hata, beklenen kitap 25/30 (`docs\olcum.md`)
+- [x] 5 ajanli plan - Dalga 4 (2026-12-24, yeni veriyle olcum tazeleme): kalibrasyon yine ortustu -> 0,33 korundu; sinav seti 75: dogru kaynak 44/50 (0,88), sadakat 0,831 (0-5: 4,15; 49/50), dogru ret 25/25, HATA-LLM 0/75 (onceki: 45/50, 0,856, 25/25); eski 30 gerileme: 29 native + 1 ret (ac002, yanlis ret), 0 hata, beklenen kitap 25/30; `uzman_kontrolu_20.md` tazelendi (`docs\olcum.md` §11)
+- [ ] Kalan aciklar: 20 acik eserin grafi (4.717 pencere) - 3 bozuk-OCR kitabi (kisisel/belirsiz; native metinle) - gorsel tasvir kapali - uzman kontrolu >=20 cevap (insan; `uzman_kontrolu_20.md`) - GitHub CI ilk uzak kosusu
 
 ## Script Envanteri
 

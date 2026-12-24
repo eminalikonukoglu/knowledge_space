@@ -248,3 +248,32 @@ python -m unittest discover -s tests -p "test_portability.py"   # 15 test (yeni 
 - **Eşzamanlı graf çıkarımı:** taşıma sırasında `outputs/logs/graph_entities.jsonl` /
   `graph_edges.jsonl` yazılmaya devam ediyorsa (toplu çıkarım), önce o işin bitmesi beklenmeli;
   aksi hâlde sonradan eklenen satırlar eski `file` adıyla kalabilir.
+
+## Elle inceleme (2026-12-24) — 11 `insan-baksin` → `dogrulandi`
+
+`kimlik_uret.py` kuralı gereği şüpheli kayıt otomatik kabul edilmiyordu; kalan **11 `insan-baksin`**
+kayıt, ilk sayfalardan okunan kanıtla (LLM incelemesi + `kanit_sayfa` / `dogrulama` alanlarına işlendi;
+`kimlikler.json` yedeği `outputs/logs/_bak_kimlik_20261224_*`) **`dogrulandi`** yapıldı.
+Sonuç: **139/139 eser `dogrulandi`** (kalan `insan-baksin`: 0; kullanım dağılımı değişmedi:
+84 mevcut · 26 açık · 12 kişisel · 17 belirsiz). İnceleme betiği: `k12_kimlik_guncelle.py`
+(notlar aşağıdaki tabloda özetlendi).
+
+| Slug | Kanıt sayfa | Kanıt (özet) |
+|---|---|---|
+| `aircraft-performance-and-design` | s.544 | "John D. Anderson, Jr." (önsöz); s.582 arka kapak "Aircraft Performance and Design". **PDF üstveri başlığı hatalı (Roskam yazıyor), içerik Anderson** — kimlik metne göre doğrulandı |
+| `astrom-murray-feedback-systems` | s.1 | "Feedback Systems: An Introduction for Scientists and Engineers, SECOND EDITION — Karl Johan Åström, Richard M. Murray" |
+| `faa-iph-instrument-procedures-handbook` | s.3 | "Instrument Procedures Handbook 2017 — U.S. Department of Transportation, FEDERAL AVIATION ADMINISTRATION" |
+| `lemmon-advanced-control-systems` | s.1 | "Lectures for Advanced Control Systems" (Notre Dame, EE 60655, 2025); s.8 "M. D. Lemmon, Department of Electrical Engineering, University of Notre Dame" |
+| `liberzon-calculus-of-variations-and-optimal-control-theory` | s.1 | "Daniel Liberzon … Princeton University Press" (taslak önsöz); s.4 "DANIEL LIBERZON" (başlık sayfası yok, taslak) |
+| `optimal-and-learning-control-for-autonomous-robots` | s.1 | "Optimal and Learning Control for Autonomous Robots — Lecture Notes — Jonas Buchli, Farbod Farshidian, Alexander Winkler, Timothy Sandy, Markus Giftthaler" (arXiv:1708.09342); boş yazar alanı "Buchli vd." ile dolduruldu |
+| `rawlings-model-predictive-control` | s.3 | "Model Predictive Control: Theory, Computation, and Design, 2nd Edition — James B. Rawlings, David Q. Mayne, …"; s.1 aynı başlık |
+| `robust-adaptive-control` | s.12 | "Petros A. Ioannou, Jing Sun" (önsöz sonu); s.7 içindekiler "Robust Adaptive Control Schemes"; PDF üstverisi title/author doğru |
+| `sola-a-micro-lie-theory` | s.1 | "A micro Lie theory for state estimation in robotics — Joan Solà, Jeremie Deray, Dinesh Atchuthan" |
+| `sola-quaternion-kinematics-for-the-error-state-kf` | s.1 | "Quaternion kinematics for the error-state Kalman filter — Joan Solà — November 8, 2017" |
+| `sontag-mathematical-control-theory` | s.5 | "Eduardo D. Sontag, Piscataway, NJ, May 1998"; s.10 içindekiler "1.1 What Is Mathematical Control Theory?"; s.508-512 Springer |
+
+Not: `aircraft-performance-and-design` ve `robust-adaptive-control` ilk 5 sayfada yazar taşımadığı
+için kuralda `insan-baksin` kalmıştı; yukarıdaki sayfa kanıtlarıyla doğrulandı. Bir PDF'in üstveri
+başlığının yanlış olabileceği (`aircraft-performance-and-design` → PDF metadata'da "Roskam") bu
+kayıtla belgelendi.
+

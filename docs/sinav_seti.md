@@ -164,3 +164,21 @@ Motor dağılımı: cevaplanabilir `KOVAN-native` 43 (1. tur) + 7 (2. tur); ceva
 Uzman kontrolü dosyası: `outputs/testler/uzman_kontrolu_20.md` (15 cevaplanabilir + 5 cevapsız,
 farklı eserlerden; **insan tarafından doldurulacak açık iş**). Ayar seti kalibrasyonu denemesi
 örtüştüğü için eşik **0,33** korundu (`docs/olcum.md` §4).
+
+## 8. Dalga 4 koşu sonucu (2026-12-24, OCR4 verisiyle)
+
+D1 4 açık bozuk-OCR kitabını yeniden OCR ettikten sonra (`_all` 86.835 → **87.241**) sınav seti aynı
+yöntemle yenilendi (`sinav_eval.py --questions eval/sinav_seti.yaml --out outputs/testler/sinav_eval_2026-12-24.json --md ...md`;
+13:57:45–14:26:50 = **29 dk 05 sn**; eşik 0,33; önbellek soğuk; `--model harness-varsayilan-model`):
+
+| Puan | Dalga 4 (2026-12-24) | Dalga 3 (2026-12-23) |
+|---|---|---|
+| Doğru kaynak (50) | **44/50 = 0,88** (ilk sırada 36; sayfa ±1 37; ✗: s003, s009, s014, s031, s035, s047) | 45/50 = 0,90 |
+| Sadakat (0-1 ort.; 0-5 ort.) | **0,8306** (4,153; 49/50 değerlendirildi; 3×3, 3,5×1, 4×34, 5×11) | 0,856 (4,28; 50/50) |
+| Doğru ret (25) | **25/25 = 1,00** | 25/25 |
+| `HATA-LLM` / uydurma / geçersiz atıf | **0/75** / 0 / 0 | 0/75 / 0 / 0 |
+| Motor | `KOVAN-native` 49 (42 1. tur + 7 2. tur) + `KOVAN-ret` 26 (1 cevaplanabilir: s046; 25 cevapsız) | native 50 + ret 25 |
+
+- **Değişen:** s009 ✓→✗ (2. turda `fundamentals-of-aerodynamics s.748, s.801` + `aircraft-performance-and-design s.82`; içerik doğru, beklenen kitap yok); s046 cevaplanabilir soruda **yanlış ret** — tam cevap üretildi ama metnin 454. karakterindeki "kaynaklarda yok" ifadesi `hybrid_ask.ret_mi`'nin 500-kar penceresine takıldı (`KOVAN-ret`); kaynak doğru listelendi, sadakat değerlendirilmedi. 15 satırda hakem puanı ±1 oynadı.
+- **Ham dosyalar:** `outputs/testler/sinav_eval_2026-12-24.json` (910.869 B) · `.md` (338.261 B) · uzman dosyası tazelendi (`uzman_kontrolu_20.md`). Dalga 3 dosyaları (`sinav_eval_2026-12-23.*`) korunuyor. Ayrıntı: `docs/olcum.md` §11.
+
