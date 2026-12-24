@@ -211,3 +211,17 @@ Harici modda `ask` **istisna fırlatmaz**; hata durumunda `text=""` ve `error` e
 - `KovanLLM.ask_many` harici modda da çalışır (her çağrı bağımsız HTTP isteği; oturum yok).
 - Gerçek anahtarla canlı uç testi yapılmadı; sözleşme yerel sahte HTTP sunucularıyla
   (`tests/test_kovan_llm.py`, `tests/test_paket_modu.py`) doğrulanır.
+
+### 2.5 Paket / parola temizliği notu (Q1, 2026-12-24)
+
+- `scripts/kovan_llm.py` başlık docstring'inden sabit parola örneği (`OPENCODE_PASSWORD=test123`)
+  kaldırıldı; artık "OPENCODE_PASSWORD ile verilen parola ile ayaga kalkar — parolayi .env'den /
+  ortamdan verin; varsayilan parola YOK" yazar. Parola yalnız ortam değişkeni / `.env` üzerinden
+  verilir (`OPENCODE_PASSWORD` veya `KOVAN_GATEWAY_PASSWORD`); kodda varsayılan parola yoktur.
+- Taşınabilir paketleyici `runtime/scripts/kovan_llm.py` kopyasını `__pycache__`/`*.pyc` olmadan
+  taşır; üretim sonu ve `--dogrula` sızıntı taraması bu dosyada (ve paketteki tüm metin/ikili
+  dosyalarda) `test123`, `OPENCODE_PASSWORD=`, `KOVAN_GATEWAY_PASSWORD=`, dolu `KOVAN_LLM_API_KEY=`,
+  yerel yollar ve bu PC'nin `service.json` / `.env` sır değerlerini arar (bkz.
+  `docs/tasinabilir_paket.md` §`--dogrula`). Şablonlardaki `KOVAN_LLM_API_KEY=` boş ya da
+  `<kendi API anahtarınız>` yer tutucusudur; gerçek anahtar yalnız kullanıcının `ayarlar.env`'ine yazılır.
+- Ayrıntı ve kalan sınırlar (git geçmişindeki eski şifre): `docs/duzeltme_paket_2026-12-24.md`.
