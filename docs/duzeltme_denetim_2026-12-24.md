@@ -197,9 +197,10 @@ Kalan 21 skip ortam-dışı (Windows'a özel: Office COM, Job Object, PowerShell
 | `tests/test_ms_office_com.py` | `test_bilinmeyen_tur_ve_kapali_donustur_hata`: `kaynak dosya yok` alt denetimi `if ms_office_com.komut_acik():` koşuluna alındı ("desteklenmeyen tür" ve "kapalı" denetimleri her ortamda koşar). `test_sahte_ole_akis_yoksa_hizli_hata_office_baslamaz`: `komut_acik` `mock.patch.object(..., return_value=True)` ile yamalandı → OLE ön kontrolü Windows dışında/COM kapalıyken de sınanır, `subprocess.run` yine mock'lu, alt süreç çağrılmaz. Windows'ta COM açıkken davranış aynı. |
 | `tests/test_ram_limit.py` | `test_bekci_thread`: `KOVAN_RAM_LIMIT_BEKCI="1"` `mock.patch.dict` ile açıkça verilir; `_RAM_BEKCI["thread"]` test öncesi sıfırlanır, `addCleanup` ile eski değere döner (test sırası/import sırası bağımsız). |
 | `tests/test_vektor_meta.py` | `test_chunk_book_gercek_cleaned_salt_okunur` sentetik dalı: normalizasyon farkı varsa yalnız uzun boşluksuz dizi (> MAX_CHARS) varken boşluksuz karşılaştırma (`\s+` silinmiş) kabul edilir — gerçek cleaned dalındaki kuralın aynısı. Gerçek dal değişmedi. |
+| `.gitattributes` (yeni, kök) | `*.bat text eol=crlf` — `templates/tasinabilir/BASLAT.bat` depoda LF saklanıyordu; Windows'ta `core.autocrlf=true` ile CRLF checkout edildiği için yerelde test geçiyor, **GitHub Linux checkout'unda** `test_tasinabilir_paket.TestSablonlar.test_baslat_bat_icerik_ve_crlf` kırılıyordu (bkz. C.3b). Q1'in dosyalarına dokunulmadı. |
 
 Windows'ta etkilenen hedefli koşular: `tests.test_ms_office_com`, `tests.test_ram_limit`, `tests.test_vektor_meta`
-(bkz. C.4). `scripts/` altında Linux uyumu için kod değişikliği gerekmedi (dört bulgu da test kaynaklıydı).
+(bkz. C.4). `scripts/` altında Linux uyumu için kod değişikliği gerekmedi (bulguların hepsi test/checkout kaynaklıydı).
 
 ### C.3 İkinci (düzeltme sonrası) Linux koşusu
 
@@ -219,8 +220,43 @@ başarısız` (`test_repo`, 1 — konteynerde git kurulu değil).
 **Not (CRLF):** `snapshot2` Windows çalışma ağacından kopyalandığı için dosyalar CRLF taşıyordu; bu yüzden
 `kurulum-cozumleme` işinin `grep -qx` satır denetimi konteynerde "YOK" dedi. Git deposunda (`git show HEAD:requirements.txt`)
 satırlar LF'dir; GitHub checkout'unda LF gelir ve `grep -qx -- '--extra-index-url https://download.pytorch.org/whl/cu126'`
-ile `grep -qx 'torch==2.7.1+cu126'` geçer. `uv pip install --dry-run --python /tmp/venv/bin/python --index-strategy
-unsafe-best-match -r requirements.txt` (cu126, indirme yok) **rc=0** (202+ paket çözümlendi).
+ile `grep -qx 'torch==2.7.1+cu126'` geçer (C.3b'de LF checkout taklidinde doğrulandı: `satir1 OK`, `satir2 OK`).
+`uv pip install --dry-run --python /tmp/venv/bin/python --index-strategy unsafe-best-match -r requirements.txt`
+(cu126, indirme yok) **rc=0**.
+
+### C.3b GitHub checkout taklidi (LF) — yeni bulgu: BASLAT.bat CRLF ve `.gitattributes`
+
+CRLF kopya (snapshot2) bir hatayı **maskeliyordu**: GitHub'daki gibi LF checkout edilen depo kopyasıyla (git arşivi
+LF'ye çevrilip `.gitattributes` etkisi uygulanarak hazırlanan `snapshot_lf`) aynı konteyner koşusunda
+**1 yeni kırılma** çıktı:
+
+```
+FAIL: test_baslat_bat_icerik_ve_crlf (test_tasinabilir_paket.TestSablonlar)
+AssertionError: b'\r\n' not found in b'@echo off\nchcp 65001 >nul\n...' : BASLAT.bat CRLF satır sonu içermeli
+```
+
+**Neden:** `git ls-files --eol templates/tasinabilir/BASLAT.bat` → `i/lf w/crlf`: dosya depoda LF saklanıyor. Windows
+çalışma ağacında `core.autocrlf=true` olduğu için CRLF checkout ediliyor ve test Windows'ta geçiyor; GitHub Linux
+checkout'unda LF geliyor ve `test_baslat_bat_icerik_ve_crlf` (dosyanın yalnız CRLF olmasını bekliyor) kırılıyor.
+Q1'in dosyalarına (`templates/tasinabilir/*`, `tests/test_tasinabilir_paket.py`) **dokunulmadı**; bunun yerine kök
+`.gitattributes` eklendi:
+
+```
+*.bat text eol=crlf
+```
+
+Depoda LF saklanır, **her platformda checkout'ta CRLF yazılır** (Git `eol=crlf` kuralı). Doğrulama:
+`git -c core.autocrlf=false clone --branch duzeltme-denetim ...` → `BASLAT.bat` 40 CR / 40 LF, yalnız CRLF (`\n`
+kalmamış); `git status` temiz.
+
+**Son LF checkout koşusu (`snapshot_lf2`, `.gitattributes` sonrası, GitHub'daki gibi LF + BASLAT.bat CRLF):**
+
+- `kurulum-cozumleme`: `satir1 OK`, `satir2 OK`, `uv pip install --dry-run` (cu126) **rc=0**
+- requirements-cpu `uv pip install` **rc=0**
+- `python -m unittest discover -s tests -v` → **`Ran 1021 tests in 70.477s` → `OK (skipped=21)`**, kırılan test yok.
+
+Atlanan 21 test C.3'teki ortam-dışı listeyle aynı (7z.exe yok 3, PyMuPDF yok 9, tiny model/HF offline 1, ms-office-com
+kapalı 6, Job Object Windows-only 1, git yok 1).
 
 ### C.4 Windows'ta hedefli koşular (D:/kovan/.venv, Python 3.11)
 
@@ -246,12 +282,15 @@ unsafe-best-match -r requirements.txt` (cu126, indirme yok) **rc=0** (202+ paket
   (3) `tests/test_marker_dilimli.py`'nin import sırasında `KOVAN_RAM_LIMIT_BEKCI=0` koyması süreç genelinde etkili
   olmaya devam ediyor (bu ajan yalnız `test_ram_limit` tarafını dayanıklı yaptı; marker_dilimli dosyasına
   dokunulmadı). (4) Windows'ta tam `discover -s tests` bu ajan tarafından koşulmadı; hedefli koşular yeşil.
+  (5) `.gitattributes` yalnız `*.bat` içindir; Q1 kendi dalında BASLAT.bat'ı farklı bir yolla (ör. üretimde CRLF
+  yazdırma) düzeltirse bu kural zararsız kalır (checkout yine CRLF olur).
 
 ## Dosya listesi (Q2)
 
 - `scripts/ask_kovan.py` — atıf listesi/geçerlilik yardımcıları, `UYARI_ATIF_YOK`, `etiket_kur`, `run_one`/`--eval` uyumu.
 - `scripts/hybrid_ask.py` — atıf + bağlam duyarlı `ret_mi`, `_native_uret` (atıfsız uyarı, `gecerli`, ret çağrısı).
 - `scripts/space_pack.py` — yalnız `acik` paylaşım filtresi, `paylasim_plani`, manifest `paylasim` bloğu, notes.
+- `.gitattributes` (yeni) — `*.bat text eol=crlf` (BASLAT.bat Linux checkout'ta CRLF; Q1 dosyalarına dokunulmadı).
 - `tests/test_cevap_hatti.py`, `tests/test_ret_kalite.py`, `tests/test_esik_kalibrasyon.py` (2 satır), `tests/test_pack_v2.py`,
   `tests/test_ms_office_com.py`, `tests/test_ram_limit.py`, `tests/test_vektor_meta.py`.
 - `docs/cevap_hatti.md`, `docs/space_paketi.md` (§8), `docs/duzeltme_denetim_2026-12-24.md` (bu dosya).
