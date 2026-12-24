@@ -2,7 +2,8 @@
 
 Kesif ozeti (kanit: docs/api_kesif.md):
   - Gateway: http://127.0.0.1:4096 (ivmeX harness servisi; "server_start.bat" ile
-    OPENCODE_PASSWORD=test123 olarak ayaga kalkar)
+    OPENCODE_PASSWORD ile verilen parola ile ayaga kalkar — parolayi .env'den /
+    ortamdan verin; varsayilan parola YOK)
   - Auth: HTTP Basic, kullanici "opencode", sifre KOVAN_GATEWAY_PASSWORD env'i
     (.env'den otomatik yuklenir)
   - Ucantilar: POST /api/session {} -> yeni oturum
