@@ -21,12 +21,27 @@ GATEWAY KESFI (otomatik kurtarma):
   (~/.local/state/ivmex/service.json: {"url", "password"}) okur ve calisan adresi
   + sifreyi kendisi bulur. Boylece port/sifre degisince KOVAN kirilmaz.
 
+HARICI OpenAI-UYUMLU MOD (tasinabilir paket / kullanici kendi anahtari):
+  KOVAN_LLM_API_KEY doluysa gateway (ve kesif) KULLANILMAZ; istek dogrudan
+  {KOVAN_LLM_API_URL}/chat/completions adresine gider (Authorization: Bearer <key>).
+  Env'ler calisma aninda (KovanLLM.__init__) okunur; modul import anindaki
+  BASE/USER/PW/AUTH sabitleri yalniz ivmeX gateway yolu icindir:
+    KOVAN_LLM_API_KEY      anahtar (bos/yalniz bosluk -> gateway yolu, eski davranis)
+    KOVAN_LLM_API_URL      taban adres (varsayilan https://api.openai.com/v1)
+    KOVAN_LLM_MODEL        model adi (varsayilan gpt-4o-mini)
+    KOVAN_LLM_TIMEOUT      saniye (varsayilan 120)
+    KOVAN_LLM_TEMPERATURE  sicaklik (varsayilan 0.2)
+  Donus: {"text": metin, "seconds": yuvarlak_sn, "error": None} veya hata durumunda
+  istisna firlatmadan {"text": "", "seconds": ..., "error": "<etiket>"}:
+    "http-<kod>: <kisa govde>" | "zaman asimi" | "baglanti hatasi: ..." |
+    "gecersiz yanit: ..."
+
 Kullanim:
     from kovan_llm import KovanLLM
     llm = KovanLLM()
     print(llm.ask("Tek kelime: OK"))
 """
-import base64, json, os, sys, threading, time, urllib.error, urllib.request
+import base64, json, os, socket, sys, threading, time, urllib.error, urllib.request
 from pathlib import Path
 
 try:
@@ -52,6 +67,45 @@ AUTH = {"Authorization": "Basic " + base64.b64encode(f"{USER}:{PW}".encode()).de
 
 def _basic(user, pw):
     return {"Authorization": "Basic " + base64.b64encode(f"{user}:{pw}".encode()).decode()}
+
+
+# --- harici OpenAI-uyumlu mod varsayilanlari (env'ler calisma aninda okunur) ----------
+HARICI_API_URL_VARSAYILAN = "https://api.openai.com/v1"
+HARICI_MODEL_VARSAYILAN = "gpt-4o-mini"
+HARICI_TIMEOUT_VARSAYILAN = 120.0
+HARICI_TEMPERATURE_VARSAYILAN = 0.2
+HARICI_HATA_GOVDE_KAR = 300
+
+
+def _harici_float(ad, varsayilan, en_az=None):
+    """Env'den sonlu float oku; bos/gecersiz/aralik disi -> varsayilan."""
+    ham = (os.environ.get(ad, "") or "").strip()
+    if not ham:
+        return varsayilan
+    try:
+        x = float(ham.replace(",", "."))
+    except (TypeError, ValueError):
+        return varsayilan
+    if x != x or x in (float("inf"), float("-inf")):
+        return varsayilan
+    if en_az is not None and x < en_az:
+        return varsayilan
+    return x
+
+
+def _icerik_metni(content):
+    """choices[0].message.content -> metin: str ya da [{"type":"text","text":...}] listesi."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parcalar = []
+        for p in content:
+            if isinstance(p, str):
+                parcalar.append(p)
+            elif isinstance(p, dict) and isinstance(p.get("text"), str):
+                parcalar.append(p["text"])
+        return "\n".join(parcalar)
+    return None
 
 
 def default_service_files():
@@ -104,6 +158,89 @@ class KovanLLM:
         self.service_files = service_files  # None -> default_service_files()
         self._discover_done = False
         self._lock = threading.Lock()
+        # Harici OpenAI-uyumlu mod: env CALISMA ANINDA okunur (modul sabitleri gateway icin).
+        self.api_key = (os.environ.get("KOVAN_LLM_API_KEY", "") or "").strip()
+        self.harici = bool(self.api_key)
+        self.api_url = ((os.environ.get("KOVAN_LLM_API_URL", "") or "").strip().rstrip("/")
+                        or HARICI_API_URL_VARSAYILAN)
+        self.model = ((os.environ.get("KOVAN_LLM_MODEL", "") or "").strip()
+                      or HARICI_MODEL_VARSAYILAN)
+        self.timeout = _harici_float("KOVAN_LLM_TIMEOUT", HARICI_TIMEOUT_VARSAYILAN)
+        if self.timeout <= 0:
+            self.timeout = HARICI_TIMEOUT_VARSAYILAN
+        self.temperature = _harici_float("KOVAN_LLM_TEMPERATURE", HARICI_TEMPERATURE_VARSAYILAN)
+
+    # ------------------------------------------------- harici OpenAI-uyumlu mod
+    def _harici_url(self):
+        u = self.api_url
+        return u if u.endswith("/chat/completions") else u + "/chat/completions"
+
+    @staticmethod
+    def _harici_icerik(text, files=None):
+        """files yoksa duz metin; varsa [metin, image_url...] (OpenAI chat content bicimi)."""
+        if not files:
+            return text
+        icerik = [{"type": "text", "text": text}]
+        for f in files:
+            if isinstance(f, dict):
+                url = f.get("uri") or f.get("url") or ""
+                if not url and isinstance(f.get("image_url"), dict):
+                    url = f["image_url"].get("url") or ""
+            else:
+                url = str(f)
+            icerik.append({"type": "image_url", "image_url": {"url": url}})
+        return icerik
+
+    def _ask_harici(self, text, files=None):
+        """POST {api_url}/chat/completions; istisna firlatmaz, hata alaninda doner."""
+        t0 = time.time()
+        govde = {"model": self.model,
+                 "messages": [{"role": "user", "content": self._harici_icerik(text, files)}],
+                 "temperature": self.temperature}
+        hata, metin = None, ""
+        try:
+            req = urllib.request.Request(
+                self._harici_url(),
+                data=json.dumps(govde).encode("utf-8"),
+                headers={"Authorization": "Bearer " + self.api_key,
+                         "Content-Type": "application/json"},
+                method="POST")
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                ham = r.read().decode("utf-8", "ignore")
+        except urllib.error.HTTPError as e:
+            kisa = ""
+            try:
+                kisa = " ".join(e.read().decode("utf-8", "ignore").split())[:HARICI_HATA_GOVDE_KAR]
+            except Exception:
+                kisa = ""
+            hata = f"http-{e.code}: {kisa}".rstrip()
+        except (TimeoutError, socket.timeout):
+            hata = "zaman asimi"
+        except urllib.error.URLError as e:
+            if isinstance(e.reason, (TimeoutError, socket.timeout)):
+                hata = "zaman asimi"
+            else:
+                hata = f"baglanti hatasi: {e.reason}"
+        except OSError as e:
+            hata = f"baglanti hatasi: {e}"
+        if hata is None:
+            try:
+                veri = json.loads(ham)
+            except Exception as e:
+                hata = f"gecersiz yanit: json ({type(e).__name__}: {e})"
+            else:
+                try:
+                    icerik = veri["choices"][0]["message"]["content"]
+                except Exception:
+                    icerik = None
+                    hata = "gecersiz yanit: choices[0].message.content yok"
+                if hata is None:
+                    ham_metin = _icerik_metni(icerik)
+                    if ham_metin is None:
+                        hata = "gecersiz yanit: icerik bicimi taninmadi"
+                    else:
+                        metin = ham_metin.strip()
+        return {"text": metin, "seconds": round(time.time() - t0, 2), "error": hata}
 
     # ---------------------------------------------------------------- istekler
     def _raw(self, path, body=None, timeout=60):
@@ -171,7 +308,11 @@ class KovanLLM:
         files: istege bagli ek listesi (orn. gorsel: [{"uri": "data:image/png;base64,..."}]).
         Harness API'si `POST /api/session/:id/prompt` govdesinde `files` alanini kabul eder
         (dogrulama: PromptInput.FileAttachment -> "uri" zorunlu; data: URL calisir).
+        Harici mod (self.harici): gateway/oturum yerine OpenAI-uyumlu uca tek istek atilir;
+        files ogeleri image_url olarak gonderilir (data: URL metni ya da {"uri": ...}).
         """
+        if self.harici:
+            return self._ask_harici(text, files=files)
         sid = session_id or self.new_session(directory)
         t0 = time.time()
         govde = {"text": text, "delivery": "queue"}
@@ -226,5 +367,5 @@ if __name__ == "__main__":
     llm = KovanLLM()
     q = sys.argv[1] if len(sys.argv) > 1 else "Tek kelime cevap ver: OK"
     r = llm.ask(q)
-    r["base"] = llm.base
+    r["base"] = llm.api_url if llm.harici else llm.base
     print(json.dumps(r, ensure_ascii=False)[:800])

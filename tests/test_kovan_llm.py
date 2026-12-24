@@ -9,6 +9,7 @@ Kosu: python -m unittest tests.test_kovan_llm -v
 """
 import base64
 import json
+import os
 import re
 import socket
 import sys
@@ -19,6 +20,7 @@ import unittest
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 RUNTIME = Path(__file__).resolve().parent.parent
 SCRIPTS = RUNTIME / "scripts"
@@ -112,6 +114,10 @@ class GatewayDiscoveryTests(unittest.TestCase):
         self._servers = []
         self._tmp = tempfile.TemporaryDirectory(prefix="kovan_llm_test_")
         self.tmp = Path(self._tmp.name)
+        # Gateway testleri harici moddan bagimsiz kosmali (gercek .env'de anahtar olsa bile).
+        p = mock.patch.dict(os.environ, {"KOVAN_LLM_API_KEY": ""})
+        p.start()
+        self.addCleanup(p.stop)
 
     def tearDown(self):
         for s in self._servers:
@@ -195,6 +201,216 @@ class GatewayDiscoveryTests(unittest.TestCase):
         out = llm.ask_many(["a", "b"], workers=2)
         self.assertEqual([o["text"] for o in out], ["CEVAP", "CEVAP"])
         self.assertEqual(llm.base, good_url)
+
+
+def make_openai_stub(mode="ok", answer="Merhaba KOVAN", delay=0.0):
+    """Sahte OpenAI-uyumlu uc: POST /v1/chat/completions (mode: ok|401|slow|badjson|nocontent|list)."""
+    state = {"mode": mode, "answer": answer, "delay": delay, "istekler": []}
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, obj):
+            data = obj.encode("utf-8") if isinstance(obj, str) else json.dumps(obj).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            ham = self.rfile.read(n) if n else b"{}"
+            try:
+                govde = json.loads(ham.decode("utf-8"))
+            except Exception:
+                govde = None
+            state["istekler"].append({
+                "path": self.path,
+                "auth": self.headers.get("Authorization"),
+                "ctype": self.headers.get("Content-Type"),
+                "govde": govde,
+            })
+            m = state["mode"]
+            if m == "slow":
+                time.sleep(float(state["delay"] or 1.0))
+                m = "ok"
+            if m == "401":
+                self._send(401, {"error": {"message": "Invalid API key"}})
+                return
+            if m == "badjson":
+                self._send(200, "{bozuk json")
+                return
+            if m == "nocontent":
+                self._send(200, {"choices": []})
+                return
+            if m == "list":
+                icerik = [{"type": "text", "text": "parca1"}, {"type": "text", "text": "parca2"}]
+            else:
+                icerik = state["answer"]
+            self._send(200, {"choices": [{"message": {"role": "assistant", "content": icerik}}]})
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    return srv, f"http://127.0.0.1:{srv.server_address[1]}", state
+
+
+def openai_env(url, key="test-anahtar", **extra):
+    """KOVAN_LLM_* disindaki ortami koruyup harici mod env'ini kurar (KOVAN_LLM_* sifirlanir)."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("KOVAN_LLM_")}
+    if key is not None:
+        env["KOVAN_LLM_API_KEY"] = key
+    if url is not None:
+        env["KOVAN_LLM_API_URL"] = url
+    env.update({k: str(v) for k, v in extra.items()})
+    return env
+
+
+class HariciOpenAITests(unittest.TestCase):
+    """Harici OpenAI-uyumlu mod (KOVAN_LLM_API_KEY dolu): KovanLLM.ask sozlesmesi."""
+
+    def setUp(self):
+        self._servers = []
+
+    def tearDown(self):
+        for s in self._servers:
+            try:
+                s.shutdown()
+                s.server_close()
+            except Exception:
+                pass
+
+    def stub(self, **kw):
+        srv, url, state = make_openai_stub(**kw)
+        self._servers.append(srv)
+        return url, state
+
+    def test_basarili_istek_govdesi_basliklar_ve_yanit(self):
+        url, state = self.stub(mode="ok", answer="Merhaba KOVAN")
+        env = openai_env(url + "/v1/", key="test-anahtar", KOVAN_LLM_MODEL="gpt-4o-mini-test",
+                         KOVAN_LLM_TEMPERATURE="0.2")
+        with mock.patch.dict(os.environ, env, clear=True):
+            # base/service_files gateway'e ait; harici modda kullanilmamali (kapali port)
+            llm = kl.KovanLLM(base="http://127.0.0.1:1", service_files=[],
+                              poll_interval=0.01, poll_timeout=5)
+            self.assertTrue(llm.harici)
+            r = llm.ask("selam")
+        self.assertEqual(set(r.keys()), {"text", "seconds", "error"})
+        self.assertEqual(r["text"], "Merhaba KOVAN")
+        self.assertIsNone(r["error"])
+        self.assertIsInstance(r["seconds"], (int, float))
+        self.assertEqual(len(state["istekler"]), 1)
+        istek = state["istekler"][0]
+        self.assertEqual(istek["path"], "/v1/chat/completions")
+        self.assertEqual(istek["auth"], "Bearer test-anahtar")
+        self.assertEqual(istek["ctype"], "application/json")
+        govde = istek["govde"]
+        self.assertEqual(govde["model"], "gpt-4o-mini-test")
+        self.assertEqual(govde["messages"], [{"role": "user", "content": "selam"}])
+        self.assertAlmostEqual(float(govde["temperature"]), 0.2, places=6)
+
+    def test_varsayilanlar_ve_sondaki_slash(self):
+        with mock.patch.dict(os.environ, openai_env(None, KOVAN_LLM_API_KEY="k"), clear=True):
+            llm = kl.KovanLLM()
+        self.assertTrue(llm.harici)
+        self.assertEqual(llm.api_url, "https://api.openai.com/v1")
+        self.assertEqual(llm.model, "gpt-4o-mini")
+        self.assertEqual(float(llm.timeout), 120.0)
+        self.assertAlmostEqual(float(llm.temperature), 0.2, places=6)
+        with mock.patch.dict(os.environ, openai_env(" http://127.0.0.1:9/v1/ ", KOVAN_LLM_API_KEY="k"),
+                             clear=True):
+            llm2 = kl.KovanLLM()
+        self.assertEqual(llm2.api_url, "http://127.0.0.1:9/v1")
+        # modul import sabitleri (gateway yolu) bozulmadi
+        self.assertTrue(kl.BASE.startswith("http"))
+        self.assertEqual(kl.USER, "opencode")
+
+    def test_401_http_hatasi_istisna_firlatmaz(self):
+        url, _ = self.stub(mode="401")
+        with mock.patch.dict(os.environ, openai_env(url + "/v1"), clear=True):
+            llm = kl.KovanLLM()
+            r = llm.ask("selam")
+        self.assertEqual(r["text"], "")
+        self.assertTrue(r["error"].startswith("http-401"))
+        self.assertIn("Invalid API key", r["error"])
+
+    def test_zaman_asimi(self):
+        url, _ = self.stub(mode="slow", delay=1.0)
+        env = openai_env(url + "/v1", KOVAN_LLM_TIMEOUT="0.3")
+        with mock.patch.dict(os.environ, env, clear=True):
+            llm = kl.KovanLLM()
+            t0 = time.time()
+            r = llm.ask("selam")
+            gecen = time.time() - t0
+        self.assertEqual(r["text"], "")
+        self.assertEqual(r["error"], "zaman asimi")
+        self.assertLess(gecen, 0.9)
+
+    def test_baglanti_hatasi(self):
+        dead = f"http://127.0.0.1:{free_port()}/v1"
+        with mock.patch.dict(os.environ, openai_env(dead), clear=True):
+            llm = kl.KovanLLM()
+            r = llm.ask("selam")
+        self.assertEqual(r["text"], "")
+        self.assertTrue(r["error"].startswith("baglanti hatasi"))
+
+    def test_gecersiz_yanit_bicimleri(self):
+        for mod in ("badjson", "nocontent"):
+            with self.subTest(mode=mod):
+                url, _ = self.stub(mode=mod)
+                with mock.patch.dict(os.environ, openai_env(url + "/v1"), clear=True):
+                    llm = kl.KovanLLM()
+                    r = llm.ask("selam")
+                self.assertEqual(r["text"], "")
+                self.assertTrue(r["error"].startswith("gecersiz yanit"))
+
+    def test_files_image_url_govdesi(self):
+        url, state = self.stub(mode="ok", answer="gorsel yorumu")
+        with mock.patch.dict(os.environ, openai_env(url + "/v1"), clear=True):
+            llm = kl.KovanLLM()
+            r = llm.ask("resmi yorumla", files=["data:image/png;base64,AAAA"])
+            self.assertEqual(r["text"], "gorsel yorumu")
+            # gateway formatindaki dict de kabul edilir (uri -> url)
+            llm.ask("ikinci", files=[{"uri": "data:image/png;base64,BBBB"}])
+        icerik = state["istekler"][0]["govde"]["messages"][0]["content"]
+        self.assertEqual(icerik, [
+            {"type": "text", "text": "resmi yorumla"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+        ])
+        icerik2 = state["istekler"][1]["govde"]["messages"][0]["content"]
+        self.assertEqual(icerik2[1], {"type": "image_url", "image_url": {"url": "data:image/png;base64,BBBB"}})
+
+    def test_icerik_listesi_birlestirilir(self):
+        url, _ = self.stub(mode="list")
+        with mock.patch.dict(os.environ, openai_env(url + "/v1"), clear=True):
+            llm = kl.KovanLLM()
+            r = llm.ask("selam")
+        self.assertIsNone(r["error"])
+        self.assertEqual(r["text"], "parca1\nparca2")
+
+    def test_anahtar_yokken_harici_uc_cagrilmaz_gateway_kullanilir(self):
+        openai_url, openai_state = self.stub(mode="ok", answer="harici-olmamali")
+        gw_srv, gw_url, gw_state = make_stub(mode="ok", expected_pw=kl.PW, answer="GATEWAY")
+        self._servers.append(gw_srv)
+        env = openai_env(openai_url + "/v1", key=None)
+        with mock.patch.dict(os.environ, env, clear=True):
+            llm = kl.KovanLLM(base=gw_url, service_files=[], poll_interval=0.01, poll_timeout=5)
+            self.assertFalse(llm.harici)
+            r = llm.ask("merhaba")
+        self.assertEqual(r["text"], "GATEWAY")
+        self.assertEqual(openai_state["istekler"], [])
+        self.assertNotEqual(gw_state["sessions"], {})
+
+    def test_anahtar_calisma_aninda_okunur(self):
+        with mock.patch.dict(os.environ, openai_env(None, key=None), clear=True):
+            self.assertFalse(kl.KovanLLM().harici)
+        with mock.patch.dict(os.environ, openai_env(None, key="sonradan-gelen"), clear=True):
+            self.assertTrue(kl.KovanLLM().harici)
+        # bosluk anahtar harici mod acmaz
+        with mock.patch.dict(os.environ, openai_env(None, key="   "), clear=True):
+            self.assertFalse(kl.KovanLLM().harici)
 
 
 if __name__ == "__main__":

@@ -1,11 +1,16 @@
 # -*- coding: utf-8 -*-
-"""KOVAN - Paket 2: CPU hizli mod testleri (torch/model/GPU/ag GEREKTIRMEZ).
+"""KOVAN - Paket 2: CPU hizli mod + harici OpenAI-uyumlu LLM testleri.
 
-Sahte emb/reranker nesneleri + temp mini index ile:
+Torch/model/GPU/Gercek LLM GEREKTIRMEZ: sahte emb/reranker nesneleri, temp mini index,
+yerel sahte OpenAI-uyumlu HTTP sunucusu (127.0.0.1).
+
+Kapsam:
   - kovan_paths.cpu_hizli(): KOVAN_CPU_HIZLI cozumleme (auto/cpu/cuda, 0/1, bilinmeyen)
   - ask_kovan.rerank_puanla: normal mod pencere (pairs > metin), CPU hizli mod tek pencere
   - ask_kovan.retrieve: cand normal 24 / CPU hizli 12, KOVAN_CPU_CAND, acik cand
   - ask_kovan.cpu_hizli_iplik_ayarla: CPU hizli modda torch.set_num_threads(CPU_HIZLI_IPLIK) bir kez
+  - harici LLM entegrasyonu: answer() 401 -> LLMHatasi; basarili cevap; ask_hibrit HATA-LLM;
+    ceviri_terimleri Ingilizce terimler; .env.example satirlari
 
 Kosu (runtime kokunden):
   python -m unittest discover -s tests -p "test_paket_modu.py" -v
@@ -15,8 +20,11 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
+import time
 import types
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -28,6 +36,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import ask_kovan as AK  # noqa: E402
+import hybrid_ask as HA  # noqa: E402
 import kovan_paths as KP  # noqa: E402
 
 
@@ -59,6 +68,78 @@ def _metin_cak(uzunluk, parca, konum):
     L = ["a"] * uzunluk
     L[konum:konum + len(parca)] = list(parca)
     return "".join(L)
+
+
+# ------------------------------------------------------------------ sahte OpenAI ucu
+def make_openai_stub(mode="ok", answer="Merhaba KOVAN", delay=0.0):
+    """mode: ok | 401 | slow | badjson | nocontent | list."""
+    state = {"mode": mode, "answer": answer, "delay": delay, "istekler": [], "govde": None}
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, data, ctype="application/json"):
+            if isinstance(data, str):
+                data = data.encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            ham = self.rfile.read(n) if n else b"{}"
+            try:
+                govde = json.loads(ham.decode("utf-8"))
+            except Exception:
+                govde = None
+            state["istekler"].append({
+                "path": self.path,
+                "auth": self.headers.get("Authorization"),
+                "ctype": self.headers.get("Content-Type"),
+                "govde": govde,
+            })
+            state["govde"] = govde
+            m = state["mode"]
+            if m == "slow":
+                time.sleep(float(state["delay"] or 1.0))
+                m = "ok"
+            if m == "401":
+                self._send(401, json.dumps({"error": {"message": "Invalid API key", "type": "auth"}}))
+                return
+            if m == "badjson":
+                self._send(200, "{bozuk json")
+                return
+            if m == "nocontent":
+                self._send(200, json.dumps({"choices": []}))
+                return
+            if m == "list":
+                icerik = [{"type": "text", "text": "parca1"}, {"type": "text", "text": "parca2"}]
+            else:
+                icerik = state["answer"]
+            self._send(200, json.dumps({
+                "id": "chatcmpl-test", "object": "chat.completion",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": icerik},
+                             "finish_reason": "stop"}],
+            }))
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    return srv, f"http://127.0.0.1:{srv.server_address[1]}", state
+
+
+def _harici_env(url, key="test-anahtar", **extra):
+    """Mevcut ortamdan KOVAN_LLM_* degiskenlerini cikarip harici mod degerlerini koyar."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("KOVAN_LLM_")}
+    if key is not None:
+        env["KOVAN_LLM_API_KEY"] = key
+    if url is not None:
+        env["KOVAN_LLM_API_URL"] = url
+    env.update({k: str(v) for k, v in extra.items()})
+    return env
 
 
 # ==================================================================================
@@ -277,6 +358,130 @@ class TestCpuHizliIplik(unittest.TestCase):
                 mock.patch.object(KP, "cpu_hizli", return_value=False):
             self.assertFalse(AK.cpu_hizli_iplik_ayarla())
         self.assertEqual(cagri, [])
+
+
+# ==================================================================================
+# 5) Harici OpenAI-uyumlu LLM entegrasyonu (answer / ask_hibrit / ceviri_terimleri)
+# ==================================================================================
+class TestHariciLLMEntegrasyon(unittest.TestCase):
+    def setUp(self):
+        self._servers = []
+        self.tmp = Path(tempfile.mkdtemp(prefix="kovan_paket_llm_"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        HA._KART_IND.clear()
+        self._patches = [
+            mock.patch.object(AK, "ROOT", self.tmp),
+            mock.patch.object(AK, "CARDSD", self.tmp / "kart_yok"),
+            mock.patch.object(AK, "_CARDS", None),
+        ]
+        for p in self._patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def tearDown(self):
+        for s in self._servers:
+            try:
+                s.shutdown()
+                s.server_close()
+            except Exception:
+                pass
+
+    def stub(self, **kw):
+        srv, url, state = make_openai_stub(**kw)
+        self._servers.append(srv)
+        return url, state
+
+    def _hit(self, book="b1", p0=1, p1=1, text="parca metni phugoid", skor=0.9):
+        return ({"book": book, "p0": p0, "p1": p1, "text": text}, skor)
+
+    def test_env_example_harici_satirlar(self):
+        metin = (RUNTIME / ".env.example").read_text(encoding="utf-8")
+        for parca in ("KOVAN_LLM_API_KEY=", "KOVAN_LLM_API_URL=https://api.openai.com/v1",
+                      "KOVAN_LLM_MODEL=gpt-4o-mini"):
+            self.assertIn(parca, metin)
+        # yorum satiri olarak eklenmis olmali (yorumsuz aktif satir degil)
+        for ln in metin.splitlines():
+            if "KOVAN_LLM_API_KEY" in ln or "KOVAN_LLM_API_URL" in ln or "KOVAN_LLM_MODEL" in ln:
+                self.assertTrue(ln.lstrip().startswith("#"), f"yorum degil: {ln!r}")
+
+    def test_answer_401_LLMHatasi_firlatir(self):
+        url, state = self.stub(mode="401")
+        with mock.patch.dict(os.environ, _harici_env(url + "/v1"), clear=True):
+            with self.assertRaises(AK.LLMHatasi) as cm:
+                AK.answer("soru?", [self._hit()], cards=[])
+        self.assertTrue(str(cm.exception).startswith("http-401"))
+        self.assertTrue(cm.exception.error.startswith("http-401"))
+        self.assertEqual(len(state["istekler"]), 1)
+        self.assertEqual(state["istekler"][0]["path"], "/v1/chat/completions")
+        self.assertEqual(state["istekler"][0]["auth"], "Bearer test-anahtar")
+
+    def test_answer_harici_basarili_cevap_ve_prompt(self):
+        url, state = self.stub(mode="ok", answer="Cevap [K1] phugoid")
+        with mock.patch.dict(os.environ, _harici_env(url + "/v1"), clear=True):
+            txt, secs = AK.answer("soru?", [self._hit()], cards=[])
+        self.assertEqual(txt, "Cevap [K1] phugoid")
+        self.assertIsInstance(secs, (int, float))
+        self.assertEqual(len(state["istekler"]), 1)
+        istek = state["istekler"][0]
+        self.assertEqual(istek["auth"], "Bearer test-anahtar")
+        self.assertEqual(istek["ctype"], "application/json")
+        govde = istek["govde"]
+        self.assertEqual(govde["model"], "gpt-4o-mini")
+        self.assertEqual(govde["messages"][0]["role"], "user")
+        icerik = govde["messages"][0]["content"]
+        self.assertIn("SORU: soru?", icerik)
+        self.assertIn("[K1] (b1 s.1-1) parca metni phugoid", icerik)
+        self.assertLess(secs, 30)
+
+    def test_ask_hibrit_401_HATA_LLM_etiketi_ve_hata_alani(self):
+        url, state = self.stub(mode="401")
+        hits = [self._hit(skor=0.9)]
+        env = _harici_env(url + "/v1")
+        env["KOVAN_RR_ESIK"] = ""
+        env["KOVAN_MOTOR"] = ""
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(HA, "retrieve_kovan", return_value=(hits, 0.4)):
+            r = HA.ask_hibrit("soru?", motor="graphrag", root=self.tmp)
+        self.assertEqual(r["motor"], "HATA-LLM")
+        self.assertTrue(r["etiket"].startswith("[MOTOR: HATA — LLM: http-401"))
+        self.assertTrue(str(r["hata"]).startswith("http-401"))
+        self.assertTrue(r["text"].startswith("LLM hatası: http-401"))
+        self.assertEqual(r["sources"], [])
+        self.assertFalse(r["ret"])
+        self.assertEqual(r["yol"], "hata")
+        self.assertEqual(len(state["istekler"]), 1)
+
+    def test_ask_hibrit_harici_basarili_native(self):
+        url, state = self.stub(mode="ok", answer="Phugoid uzun periyotlu salinimdir [K1].")
+        hits = [self._hit(skor=0.9)]
+        env = _harici_env(url + "/v1")
+        env["KOVAN_RR_ESIK"] = ""
+        env["KOVAN_MOTOR"] = ""
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(HA, "retrieve_kovan", return_value=(hits, 0.4)):
+            r = HA.ask_hibrit("soru?", motor="graphrag", root=self.tmp)
+        self.assertEqual(r["motor"], "KOVAN-native")
+        self.assertIn("Phugoid uzun periyotlu", r["text"])
+        self.assertIsNone(r["hata"])
+        self.assertEqual(len(state["istekler"]), 1)
+        self.assertEqual(state["istekler"][0]["auth"], "Bearer test-anahtar")
+
+    def test_ceviri_terimleri_harici_uctan_ingilizce_terimler(self):
+        url, state = self.stub(mode="ok", answer="phugoid, longitudinal stability, damping ratio")
+        with mock.patch.dict(os.environ, _harici_env(url + "/v1"), clear=True):
+            terimler = HA.ceviri_terimleri("uçak kararlılığı nedir?")
+        self.assertIsInstance(terimler, list)
+        for beklenen in ("phugoid", "longitudinal", "stability", "damping", "ratio"):
+            self.assertIn(beklenen, terimler)
+        self.assertEqual(len(state["istekler"]), 1)
+        govde = state["istekler"][0]["govde"]
+        self.assertIn("SORU: uçak kararlılığı nedir?", govde["messages"][0]["content"])
+        self.assertEqual(state["istekler"][0]["auth"], "Bearer test-anahtar")
+
+    def test_ceviri_terimleri_401_None_doner(self):
+        url, _ = self.stub(mode="401")
+        with mock.patch.dict(os.environ, _harici_env(url + "/v1"), clear=True):
+            self.assertIsNone(HA.ceviri_terimleri("uçak kararlılığı nedir?"))
 
 
 if __name__ == "__main__":
