@@ -20,6 +20,12 @@ Notlar:
     esik_kalibrasyon.json gibi metin kopyalarında kapsam dışı slug'lar "kapsam-disi-eser"
     ile değiştirilir.
   - --kuru hiçbir şey yazmaz; plan/sayım/boyut tahmini basar.
+  - Pakete __pycache__/*.pyc ve yerel log girmez (uv kurulum log'u hedefin yanına,
+    <hedef>.kurulum.log olarak yazılır; BASLAT.bat PYTHONDONTWRITEBYTECODE=1 ayarlar).
+  - Windows'ta Visual C++ 2015-2022 x64 çalışma zamanı DLL'leri System32'den python/ içine
+    kopyalanır (manifest.json -> msvc_runtime); torch hedef PC'de ek kurulum istemez.
+  - Üretim sonunda ve --dogrula'da şifre/yerel iz taraması yapılır (test123, dolu API anahtarı,
+    kullanıcı klasörü yolları, kullanıcı adı, servis token'ı vb.); bulunursa paket doğrulanmaz.
 """
 from __future__ import annotations
 
@@ -103,6 +109,39 @@ PAKET_PINLERI = (
     "threadpoolctl==3.8.0",
 )
 UV_ZAMAN_ASIMI = 3600
+
+# Visual C++ 2015-2022 x64 Redistributable calisma zamani DLL'leri. torch/lib/*.dll (c10.dll,
+# torch_cpu.dll, torch_python.dll) MSVCP140.dll / VCRUNTIME140.dll / VCRUNTIME140_1.dll'e bagimlidir.
+# Kaynak PC'de System32'den paketin python/ dizinine (python.exe'nin yanina) kopyalanir; Windows DLL
+# arama sirasinda uygulama dizini ilk siradadir, hedef PC'de VC++ Redistributable kurulu olmasa da
+# torch yuklenir. Yeniden dagitimi serbesttir. Kopyalananlar manifest.json -> msvc_runtime alanina yazilir.
+MSVC_RUNTIME_DLLLERI = (
+    "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll",
+    "msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_atomic_wait.dll",
+    "msvcp140_codecvt_ids.dll", "concrt140.dll", "vcomp140.dll",
+)
+MSVC_RUNTIME_ZORUNLU = ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")
+VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
+
+# Paket dogrulamasinda aranan sifre / yerel iz desenleri: (etiket, derlenmis regex).
+# Etiketler rapora yazilir; eslesen gizli deger asla rapora yazilmaz.
+SIFRE_IZ_DESENLERI = (
+    ("test123", re.compile(r"test123", re.IGNORECASE)),
+    ("OPENCODE_PASSWORD=", re.compile(r"OPENCODE_PASSWORD\s*=", re.IGNORECASE)),
+    ("KOVAN_GATEWAY_PASSWORD=", re.compile(r"KOVAN_GATEWAY_PASSWORD\s*=", re.IGNORECASE)),
+    # JSON icinde ters bolu cift yazilir (C:\\Users\\...): tek veya cift ters bolu eslesir
+    ("C:\\Users\\", re.compile(r"C:(?:\\{1,2}|/)Users(?:\\{1,2}|/)", re.IGNORECASE)),
+    ("D:\\kovan", re.compile(r"D:(?:\\{1,2}|/)kovan", re.IGNORECASE)),
+    ("108097", re.compile(r"108097")),
+    ("service.json-parola", re.compile(r"""["']?password["']?\s*[:=]\s*["'][^"'\r\n]{6,}["']""",
+                                       re.IGNORECASE)),
+)
+KOVAN_LLM_ANAHTAR_RX = re.compile(r"KOVAN_LLM_API_KEY\s*=([^\r\n#]*)")
+_METIN_UZANTILARI = frozenset((
+    ".py", ".txt", ".bat", ".env", ".json", ".jsonl", ".md", ".yaml", ".yml", ".tsv", ".csv",
+    ".cfg", ".ini", ".toml", ".xml", ".html", ".js", ".css", ".rst", ".tex", ".log", ".cmd",
+    ".sh", ".ps1", ".pyw",
+))
 
 # --kuru boyut tahmini (MB): kurulu torch + bagimliliklari (standalone python dizini ayrica olculur)
 PY_EK_TAHMIN_MB = {"cpu": 1050, "cuda": 5210}
@@ -197,6 +236,235 @@ def _slug_regex(yasak):
 
 def _kapsam_disi_temizle(metin: str, rx, yerine: str = "kapsam-disi-eser") -> str:
     return rx.sub(yerine, metin) if rx is not None else metin
+
+
+def kurulum_log_yolu(hedef) -> Path:
+    """uv pip install log'u PAKET DISINA yazilir: <hedef>.kurulum.log (hedef klasörünün yanina).
+
+    Log kendi PC'mizin yollarini tasir (uv komutu, python.exe yolu); paket klasörünün icine
+    (runtime/paket_kurulum.log) yazilmaz.
+    """
+    hedef = Path(hedef)
+    return hedef.parent / (hedef.name + ".kurulum.log")
+
+
+def _script_kopyala(src: Path, dst_dir: Path) -> None:
+    """Tek runtime script dosyasini kopyalar; kaynak scripts/ altindaki __pycache__ / *.pyc asla pakete girmez."""
+    src = Path(src)
+    if src.suffix.lower() in (".pyc", ".pyo") or "__pycache__" in src.parts:
+        return
+    dst = Path(dst_dir) / src.name
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+
+
+def _runtime_pycache_temizle(hedef) -> list:
+    """Paket runtime/ altinda olusan __pycache__ dizinlerini ve *.pyc/*.pyo kalintilarini siler."""
+    hedef = Path(hedef)
+    silinen = []
+    rt = hedef / "runtime"
+    if not rt.is_dir():
+        return silinen
+    for kok, dizinler, dosyalar in os.walk(rt):
+        for d in list(dizinler):
+            if d == "__pycache__":
+                p = Path(kok) / d
+                try:
+                    _rmtree(p)
+                    silinen.append(p.relative_to(hedef).as_posix())
+                except Exception:
+                    pass
+                if d in dizinler:
+                    dizinler.remove(d)
+        for ad in dosyalar:
+            if ad.lower().endswith((".pyc", ".pyo")):
+                p = Path(kok) / ad
+                try:
+                    p.unlink()
+                    silinen.append(p.relative_to(hedef).as_posix())
+                except OSError:
+                    pass
+    return silinen
+
+
+def msvc_runtime_kopyala(py_dizini) -> list:
+    """Windows'ta System32'deki Visual C++ calisma zamani DLL'lerini python/ icine kopyalar.
+
+    torch/lib/*.dll (c10.dll, torch_cpu.dll, torch_python.dll) MSVCP140.dll, VCRUNTIME140.dll ve
+    VCRUNTIME140_1.dll'e bagimlidir. Kopyalar python.exe'nin yaninda durur (Windows DLL arama
+    sirasi: uygulama dizini -> System32); hedef PC'de VC++ 2015-2022 x64 Redistributable kurulu
+    olmasa da torch yuklenir. Kaynakta olmayan DLL'ler atlanir. Donen: kopyalanan DLL adlari.
+    """
+    py_dizini = Path(py_dizini)
+    if os.name != "nt" or not py_dizini.is_dir():
+        return []
+    sys32 = Path(os.environ.get("SystemRoot") or r"C:\Windows") / "System32"
+    kopyalanan = []
+    for ad in MSVC_RUNTIME_DLLLERI:
+        kaynak = sys32 / ad
+        if not _dosya_var(kaynak):
+            continue
+        hedef_dll = py_dizini / ad
+        try:
+            shutil.copy2(kaynak, hedef_dll)
+        except OSError:
+            continue
+        if _dosya_var(hedef_dll):
+            kopyalanan.append(ad)
+    return kopyalanan
+
+
+def _yerel_sirlar() -> list:
+    """Bu PC'ye ait bilinen sir degerleri: [(etiket, deger), ...] (pakette aranir; deger loglanmaz).
+
+    Kaynaklar: ~/.local/state/ivmex/service.json (password) ve kovan_paths.env_files() icindeki
+    .env dosyasindaki parola/anahtar satirlari. Deger en az 6 karakterse taranir.
+    """
+    out = []
+    try:
+        sj = Path.home() / ".local" / "state" / "ivmex" / "service.json"
+        if sj.is_file():
+            d = json.loads(sj.read_text(encoding="utf-8"))
+            if isinstance(d, dict):
+                pw = str(d.get("password") or "").strip()
+                if len(pw) >= 6:
+                    out.append(("service.json", pw))
+    except Exception:
+        pass
+    try:
+        for ef in kp.env_files():
+            p = Path(ef)
+            if not p.is_file():
+                continue
+            try:
+                satirlar = p.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            for ln in satirlar:
+                s = ln.strip()
+                if not s or s.startswith("#") or "=" not in s:
+                    continue
+                k, v = s.split("=", 1)
+                k = k.strip().upper()
+                v = v.strip().strip('"').strip("'")
+                if k in ("KOVAN_GATEWAY_PASSWORD", "OPENCODE_PASSWORD", "GENEL_API_KEY",
+                         "KOVAN_LLM_API_KEY") and len(v) >= 6 and not _anahtar_placeholder_mi(v):
+                    out.append((f".env:{k}", v))
+            break
+    except Exception:
+        pass
+    return out
+
+
+def _anahtar_placeholder_mi(deger: str) -> bool:
+    """KOVAN_LLM_API_KEY=... degeri ornek/yer tutucu mu (bos, <...>, ... gibi)?"""
+    v = str(deger or "").strip().strip('"').strip("'")
+    if not v:
+        return True
+    if v in ("...", "…", "-"):
+        return True
+    if len(v) >= 2 and v.startswith("<") and v.endswith(">"):
+        return True
+    if set(v) <= set(".…"):
+        return True
+    return False
+
+
+def _dosyada_bayt_ara(p: Path, desen: bytes, parca: int = 4 * 1024 * 1024) -> bool:
+    """Dosyada bayt dizisini parca parca arar (buyuk ikili dosyalarda bellek sismez)."""
+    if not desen:
+        return False
+    kuyruk = b""
+    try:
+        with open(p, "rb") as f:
+            while True:
+                blok = f.read(parca)
+                if not blok:
+                    return False
+                veri = kuyruk + blok
+                if desen in veri:
+                    return True
+                kuyruk = veri[-(len(desen) - 1):] if len(desen) > 1 else b""
+    except OSError:
+        return False
+
+
+def _metin_sizinti_desenleri(metin: str, sirlar) -> list:
+    """Metinde bulunan sifre/yerel iz desenlerinin etiket listesi (gizli deger yazilmaz)."""
+    bulunan = []
+    for etiket, rx in SIFRE_IZ_DESENLERI:
+        if rx.search(metin):
+            bulunan.append(etiket)
+    for m in KOVAN_LLM_ANAHTAR_RX.finditer(metin):
+        if not _anahtar_placeholder_mi(m.group(1)):
+            bulunan.append("KOVAN_LLM_API_KEY=<dolu>")
+            break
+    for etiket, deger in (sirlar or []):
+        if deger and len(deger) >= 6 and deger in metin:
+            bulunan.append(f"yerel-sir:{etiket}")
+    return sorted(set(bulunan))
+
+
+def _sifre_iz_tara(hedef: Path, ek_sirlar=None) -> list:
+    """Paketteki sifre / yerel yol izlerini arar. Donen: ['<goreli dosya>: <desen>, ...', ...].
+
+    Taranan metin dosyalari: kokteki *.txt/*.bat/*.env, runtime/ altindaki tum metin uzantilari
+    (scripts/*.py, spaces metadata: manifest/kimlikler/config/SPACE_GUIDE/persona/graf/esik/
+    cleaned *.md + _meta.json, ...), python/ kokundeki metin/pyc dosyalari. runtime/ altindaki
+    ikili dosyalarda (npy, sqlite vb.) ve python/ kokundeki *.pyc'lerde 'test123' bayt dizisi aranir.
+    models/ (üçüncü taraf HF dosyalari) ve python/ site-packages taranmaz.
+    """
+    hedef = Path(hedef)
+    sirlar = list(_yerel_sirlar() if ek_sirlar is None else ek_sirlar)
+    sorunlar = []
+
+    def _goreli(p: Path) -> str:
+        try:
+            return p.relative_to(hedef).as_posix()
+        except ValueError:
+            return str(p)
+
+    def tara_metin(p: Path):
+        try:
+            metin = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return
+        bulunan = _metin_sizinti_desenleri(metin, sirlar)
+        if bulunan:
+            sorunlar.append(f"{_goreli(p)}: {', '.join(bulunan)}")
+
+    def tara_bayt(p: Path):
+        if _dosyada_bayt_ara(p, b"test123"):
+            sorunlar.append(f"{_goreli(p)}: test123 (ikili)")
+
+    if hedef.is_dir():
+        for p in sorted(hedef.iterdir()):
+            if not p.is_file():
+                continue
+            if p.suffix.lower() in _METIN_UZANTILARI:
+                tara_metin(p)
+            else:
+                tara_bayt(p)
+    rt = hedef / "runtime"
+    if rt.is_dir():
+        for kok, _dizinler, dosyalar in os.walk(rt):
+            for ad in dosyalar:
+                p = Path(kok) / ad
+                if p.suffix.lower() in _METIN_UZANTILARI:
+                    tara_metin(p)
+                else:
+                    tara_bayt(p)
+    pyd = hedef / "python"
+    if pyd.is_dir():
+        for p in sorted(pyd.iterdir()):
+            if not p.is_file():
+                continue
+            uz = p.suffix.lower()
+            if uz in (".pyc", ".pyo"):
+                tara_bayt(p)
+            elif uz in _METIN_UZANTILARI:
+                tara_metin(p)
+    return sorted(set(sorunlar))
 
 
 # =========================================================================== #
@@ -844,6 +1112,7 @@ def python_dogrula(py_exe) -> dict:
     env = dict(os.environ)
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"   # dogrulama sirasinda pyc yazma (pakette __pycache__ olusmasin)
     env["HF_HUB_OFFLINE"] = "1"
     env["TRANSFORMERS_OFFLINE"] = "1"
     try:
@@ -872,14 +1141,21 @@ def python_kopyala(py_kaynak, hedef, runtime: str = "cpu", log_yolu=None) -> dic
     py_kaynak = Path(py_kaynak)
     hedef = Path(hedef)
     dst = hedef / "python"
-    shutil.copytree(py_kaynak, dst, ignore=shutil.ignore_patterns("__pycache__", ".temp", "*.pyc"))
+    shutil.copytree(py_kaynak, dst,
+                    ignore=shutil.ignore_patterns("__pycache__", ".temp", "*.pyc", "*.pyo"))
     py_exe = dst / "python.exe"
     if not py_exe.is_file():
         raise PaketHatasi(f"python kopyalanamadı: {py_exe} yok")
+    # Visual C++ calisma zamani DLL'leri python.exe'nin yanina (tarayici bagimliligi: torch/lib/*.dll)
+    msvc = msvc_runtime_kopyala(dst)
     komut = uv_pip_komutu(py_exe, runtime)
+    env = dict(os.environ)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
     try:
         r = subprocess.run(komut, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=UV_ZAMAN_ASIMI)
+                           errors="replace", timeout=UV_ZAMAN_ASIMI, env=env)
     except subprocess.TimeoutExpired:
         raise PaketHatasi(f"uv pip install zaman aşımı ({UV_ZAMAN_ASIMI} sn) — ağ bağlantısını kontrol edin")
     except Exception as e:
@@ -899,6 +1175,7 @@ def python_kopyala(py_kaynak, hedef, runtime: str = "cpu", log_yolu=None) -> dic
         "atlandi": False, "kaynak": str(py_kaynak), "runtime": runtime,
         "uv_komutu": [str(x) for x in komut], "dogrulama": dog,
         "log": str(log_yolu) if log_yolu is not None else None,
+        "msvc_runtime": list(msvc),
     }
 
 
@@ -1081,7 +1358,7 @@ def paketi_dogrula(hedef, kaynak=None) -> dict:
         kontrol("manifest", False, f"manifest.json okunamadı: {e}")
         return _sonuc()
     zorunlu_alanlar = ("format_version", "slug", "title", "generated_at", "generator",
-                       "kapsam", "counts", "sizes_mb", "kaynak_petek", "notes")
+                       "kapsam", "counts", "sizes_mb", "kaynak_petek", "notes", "msvc_runtime")
     eksik = [k for k in zorunlu_alanlar if k not in manifest]
     kontrol("manifest_alanlari", not eksik, f"eksik alan: {eksik}")
     kontrol("manifest_generator", manifest.get("generator") == GENERATOR, str(manifest.get("generator")))
@@ -1158,11 +1435,11 @@ def paketi_dogrula(hedef, kaynak=None) -> dict:
                 chunk_db == meta_satir and str(lx_meta.get("chunk")) == str(meta_satir),
                 f"db chunk={chunk_db} meta.chunk={lx_meta.get('chunk')} meta_satir={meta_satir}")
         try:
-            guncel = lexical.db_hazir_mi(petek)
-        except Exception:
-            guncel = None
-        if guncel is not None:
-            kontrol("lexical_guncel", bool(guncel), "lexical kaynak imzası güncel değil (yeniden kurun)")
+            guncel = bool(lexical.db_hazir_mi(petek))
+            kontrol("lexical_guncel", guncel,
+                    "" if guncel else "lexical kaynak imzası güncel değil veya FTS5 yok (yeniden kurun)")
+        except Exception as e:
+            kontrol("lexical_guncel", False, f"lexical.db_hazir_mi hata: {type(e).__name__}: {e}")
 
     # kartlar (yapısal: kaynak_kitaplar/books ve kaynaklar[].book kapsam içi)
     cards_satir, kart_kapsam_ok, kart_disi = 0, True, []
@@ -1313,6 +1590,44 @@ def paketi_dogrula(hedef, kaynak=None) -> dict:
             yasak = set()
     sizinti = _sizinti_tara(hedef, petek, yasak)
     kontrol("kapsam_disi_slug_yok", not sizinti, "; ".join(sizinti[:5]))
+
+    # sifre / yerel iz sizintisi: test123, OPENCODE_PASSWORD=, KOVAN_GATEWAY_PASSWORD=, dolu
+    # KOVAN_LLM_API_KEY=, Windows kullanici klasoru yollari, D surucusundeki kovan yolu,
+    # kullanici adi 108097, service.json/.env sir degerleri (desenler SIFRE_IZ_DESENLERI'nde)
+    iz_sorunlari = _sifre_iz_tara(hedef)
+    kontrol("sifre_yerel_iz_yok", not iz_sorunlari, "; ".join(iz_sorunlari[:8]))
+
+    # paket icine yerel log / bytecode kalintisi girmemis olmali
+    rt_d = hedef / "runtime"
+    pycache_kalinti, log_kalinti = [], []
+    if rt_d.is_dir():
+        for kok, dizinler, dosyalar in os.walk(rt_d):
+            for d in dizinler:
+                if d == "__pycache__":
+                    pycache_kalinti.append((Path(kok) / d).relative_to(hedef).as_posix())
+            for ad in dosyalar:
+                p = Path(kok) / ad
+                if ad.lower().endswith((".pyc", ".pyo")):
+                    pycache_kalinti.append(p.relative_to(hedef).as_posix())
+                if ad.lower().endswith(".log"):
+                    log_kalinti.append(p.relative_to(hedef).as_posix())
+    for p in sorted(hedef.glob("*.log")):
+        if p.is_file():
+            log_kalinti.append(p.name)
+    kontrol("pycache_yok", not pycache_kalinti, ", ".join(sorted(set(pycache_kalinti))[:5]))
+    kontrol("yerel_log_yok", not log_kalinti, ", ".join(sorted(set(log_kalinti))[:5]))
+
+    # Visual C++ calisma zamani DLL'leri (python/ yaninda; yalniz python kopyalandiysa ve Windows'ta)
+    if manifest.get("python_kopyalandi") and os.name == "nt":
+        py_d = hedef / "python"
+        eksik_dll = [ad for ad in MSVC_RUNTIME_ZORUNLU if not _dosya_var(py_d / ad)]
+        kontrol("msvc_runtime_dll", not eksik_dll,
+                f"python/ altinda eksik/boş: {', '.join(eksik_dll)}" if eksik_dll
+                else ", ".join(MSVC_RUNTIME_ZORUNLU))
+    else:
+        kontrol("msvc_runtime_dll", True,
+                "python kopyalanmadı — atlandı" if not manifest.get("python_kopyalandi")
+                else "Windows dışı — atlandı")
     return _sonuc()
 
 
@@ -1387,16 +1702,17 @@ def paket_uret(kaynak, hedef, kapsam: str = "acik", runtime: str = "cpu", model_
         d.mkdir(parents=True, exist_ok=True)
     uyarilar = []
 
-    # runtime scriptleri (güncel arama programı kopyası)
+    # runtime scriptleri (güncel arama programı kopyası; __pycache__ / *.pyc asla kopyalanmaz)
     for ad in TASINABILIR_SCRIPTS:
         s = _SCRIPT_DIZINI / ad
         if not s.is_file():
             raise PaketHatasi(f"runtime script eksik: {s} (paketleyici ile aynı scripts/ dizininde olmalı)")
-        shutil.copy2(s, runtime_dir / "scripts" / ad)
+        _script_kopyala(s, runtime_dir / "scripts")
 
-    # cleaned
+    # cleaned (yerel log / bytecode kalıntıları kopyalanmaz)
     for s in sorted(kapsam_set):
-        shutil.copytree(kaynak / "cleaned" / s, petek / "cleaned" / s)
+        shutil.copytree(kaynak / "cleaned" / s, petek / "cleaned" / s,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", "*.log"))
 
     # vektör + meta (satır sırası korunur)
     mv = _meta_filtrele(kaynak / "index" / "vector" / "_all.meta.jsonl", vec_dst / "_all.meta.jsonl", kapsam_set)
@@ -1465,13 +1781,22 @@ def paket_uret(kaynak, hedef, kapsam: str = "acik", runtime: str = "cpu", model_
         model_sonuc = {"atlandi": True, "modeller": [], "boyut_mb": 0.0}
         uyarilar.append("modeller kopyalanmadı (--model-kopyala yok); arama için models/hf gerekir")
 
-    # python
+    # python (uv kurulum log'u PAKET DISINA: <hedef>.kurulum.log; log paket içine girmez)
     if python_kurulum == "kopyala":
         py_sonuc = python_kopyala(py_kaynak, hedef, runtime=runtime,
-                                  log_yolu=runtime_dir / "paket_kurulum.log")
+                                  log_yolu=kurulum_log_yolu(hedef))
+        if os.name == "nt":
+            eksik_msvc = [d for d in MSVC_RUNTIME_ZORUNLU if d not in (py_sonuc.get("msvc_runtime") or [])]
+            if eksik_msvc:
+                uyarilar.append(
+                    f"Visual C++ çalışma zamanı DLL'leri System32'de bulunamadı: {', '.join(eksik_msvc)} — "
+                    f"hedef PC'de VC++ 2015-2022 x64 Redistributable gerekebilir ({VC_REDIST_URL})")
     else:
-        py_sonuc = {"atlandi": True}
+        py_sonuc = {"atlandi": True, "msvc_runtime": []}
         uyarilar.append("python kopyalanmadı (--python-kurulum yok); BASLAT.bat için python/ gerekir")
+
+    # runtime/ altında oluşmuş olabilecek __pycache__ / *.pyc kalıntılarını temizle (pakete girmez)
+    _runtime_pycache_temizle(hedef)
 
     # şablonlar: ayarlar.env + BASLAT.bat (BENIOKU boyutlarla birlikte en son)
     _yaz_metin_atomik(hedef / "ayarlar.env", _sablon_metni("ayarlar.env"))
@@ -1489,6 +1814,9 @@ def paket_uret(kaynak, hedef, kapsam: str = "acik", runtime: str = "cpu", model_
         notlar.append("Modeller kopyalanmadı (--model-kopyala yok).")
     if python_kurulum != "kopyala":
         notlar.append("Python kopyalanmadı (--python-kurulum yok).")
+    msvc_liste = list(py_sonuc.get("msvc_runtime") or [])
+    if msvc_liste:
+        notlar.append("Visual C++ 2015-2022 x64 çalışma zamanı DLL'leri python/ içine gömüldü (msvc_runtime).")
     manifest = {
         "format_version": FORMAT_VERSION,
         "slug": slug,
@@ -1502,6 +1830,7 @@ def paket_uret(kaynak, hedef, kapsam: str = "acik", runtime: str = "cpu", model_
         "runtime": runtime,
         "model_kopyalandi": model_kopyala == "kopyala",
         "python_kopyalandi": python_kurulum == "kopyala",
+        "msvc_runtime": msvc_liste,
         "notes": notlar,
     }
     manifest_p = petek / "manifest.json"
@@ -1521,6 +1850,11 @@ def paket_uret(kaynak, hedef, kapsam: str = "acik", runtime: str = "cpu", model_
         manifest["sizes_mb"] = dict(sizes["sizes_mb"])
         _yaz_metin_atomik(manifest_p, json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
     sizes = boyut_raporu(hedef)
+
+    # üretim sonu güvenlik taraması: şifre / yerel iz sızıntısı varsa paket tamam sayılmaz
+    iz_sorunlari = _sifre_iz_tara(hedef)
+    if iz_sorunlari:
+        raise PaketHatasi("pakette şifre/yerel iz sızıntısı: " + "; ".join(iz_sorunlari[:8]))
 
     rapor = {
         "tamam": True, "kuru": False, "kaynak": str(kaynak), "hedef": str(hedef),
@@ -1586,8 +1920,11 @@ def _yazdir_rapor(rapor: dict) -> None:
         print("  python : atlandı")
     elif py.get("dogrulama"):
         d = py["dogrulama"]
+        msvc = py.get("msvc_runtime") or []
         print(f"  python : torch {d.get('torch')} (cuda={d.get('cuda')}) · transformers {d.get('transformers')} · "
-              f"sentence-transformers {d.get('st')} · FTS5={'var' if d.get('fts5') else 'YOK'}")
+              f"sentence-transformers {d.get('st')} · FTS5={'var' if d.get('fts5') else 'YOK'} · "
+              f"VC++ DLL {len(msvc)}/{len(MSVC_RUNTIME_DLLLERI)}"
+              + (f" · kurulum log: {py.get('log')}" if py.get("log") else ""))
     gb = f"{s['toplam'] / 1024.0:.1f}".replace(".", ",")
     print(f"  BOYUT  : veri {_mb_yaz(s['veri'])} · modeller {_mb_yaz(s['modeller'])} · "
           f"python {_mb_yaz(s['python'])} · TOPLAM {_mb_yaz(s['toplam'])} (≈ {gb} GB)")
