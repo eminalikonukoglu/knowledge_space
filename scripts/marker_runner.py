@@ -41,6 +41,15 @@ DILIMLI = HERE / "marker_dilimli.py"
 DILIMLI_DILIM = 25
 #: docs/naval_ocr.md §4.3 önerisi (12 GB VRAM + 6 GB WSL VM)
 DILIMLI_ENV = {"VLLM_GPU_MEMORY_UTILIZATION": "0.60", "SURYA_INFERENCE_PARALLEL": "8"}
+
+
+def dilimli_env() -> dict:
+    """marker_dilimli ortam varsayilanlari (DILIMLI_ENV); kullanicinin ortam degiskeni
+    verdiyse o deger kazanir. GPU'daki baska surecler VRAM'i paylasiyorsa
+    VLLM_GPU_MEMORY_UTILIZATION dusurulur (docs/naval_ocr.md: 0.85 WSL VM'ini donduruyor)."""
+    return {k: str(os.environ.get(k) or v) for k, v in DILIMLI_ENV.items()}
+
+
 BUYUK_SAYFA_ESIK = 100          # bu sayfa sayısından itibaren taranmış PDF dilimli OCR'a gider
 LOG_BASLIK = ["file", "minutes", "status"]
 RC_HATA = 2
@@ -400,7 +409,7 @@ def ocr_plani(pdf: Path, sayfa: int, bos_gb=None, limit_gb=None, min_ram_gb=None
                     "neden": f"marker_dilimli yok: {dilimli_yol}"}
         cmd = [sys.executable, str(dilimli_yol), str(pdf),
                "--out", str(out_md(pdf)), "--dilim", str(DILIMLI_DILIM)]
-        env = {**subprocess_env(), **DILIMLI_ENV}
+        env = {**subprocess_env(), **dilimli_env()}
         return {"yol": "marker_dilimli", "cmd": cmd, "env": env, "neden": "; ".join(nedenler)}
     exe = marker_exe if marker_exe is not None else EXE
     cmd = [str(exe), str(pdf), "--output_dir", str(CLEAN), "--output_format", "markdown"]
@@ -689,7 +698,7 @@ def _plan_yaz(pdf: Path, plan: dict, ms: dict, out=print) -> None:
     if plan.get("cmd"):
         out("  cmd: " + _komut_metni(plan["cmd"]))
         if plan["yol"] == "marker_dilimli":
-            for k, v in DILIMLI_ENV.items():
+            for k, v in dilimli_env().items():
                 out(f"  env: {k}={v}")
         else:
             for k, v in ENV_EXTRA.items():
