@@ -221,7 +221,8 @@ class KovanLLM:
                 hata = "zaman asimi"
             else:
                 hata = f"baglanti hatasi: {e.reason}"
-        except OSError as e:
+        except (OSError, ValueError) as e:
+            # OSError: baglanti/red; ValueError: gecersiz URL (orn. semasiz adres)
             hata = f"baglanti hatasi: {e}"
         if hata is None:
             try:

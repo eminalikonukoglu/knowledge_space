@@ -355,6 +355,11 @@ class HariciOpenAITests(unittest.TestCase):
             r = llm.ask("selam")
         self.assertEqual(r["text"], "")
         self.assertTrue(r["error"].startswith("baglanti hatasi"))
+        # semasiz adres (ValueError) da istisna firlatmaz
+        with mock.patch.dict(os.environ, openai_env("api.openai.com/v1"), clear=True):
+            r2 = kl.KovanLLM().ask("selam")
+        self.assertEqual(r2["text"], "")
+        self.assertTrue(r2["error"].startswith("baglanti hatasi"))
 
     def test_gecersiz_yanit_bicimleri(self):
         for mod in ("badjson", "nocontent"):
