@@ -343,6 +343,138 @@ class TestH9RetVeAtif(CevapTemel):
         self.assertEqual(r["gecersiz_atif"], ["[G1]"])
         self.assertFalse(r["gecerli"])
 
+    # --- Denetim duzeltmesi (2026-12-24): atifsiz cevap uyarisi + baglam duyarli ret ---
+    def _native_calistir(self, cevap, kartlar=None):
+        self.kokleri_yamala()
+        self.llm_yamala(lambda p: {"text": cevap, "seconds": 1})
+        yamalar = [mock.patch.object(HA, "retrieve_kovan", return_value=([_hit(skor=0.9)], 0.1))]
+        if kartlar is not None:
+            yamalar.append(mock.patch.object(AK, "retrieve_cards", return_value=kartlar))
+        with contextlib.ExitStack() as stack:
+            for y in yamalar:
+                stack.enter_context(y)
+            return HA.ask_hibrit("soru?")
+
+    def test_native_atifsiz_cevap_uyari_alir(self):
+        r = self._native_calistir("Phugoid uzun periyotlu hafif sonumlu bir salinimdir.")
+        self.assertEqual(r["motor"], "KOVAN-native")
+        self.assertFalse(r["ret"])
+        self.assertEqual(r["gecersiz_atif"], [])          # gecersiz_atif listesine YAZILMAZ
+        self.assertEqual(r["uyari"], AK.UYARI_ATIF_YOK)
+        self.assertIn("kaynak atfı yok", r["uyari"])
+        self.assertEqual(r["etiket"], "[MOTOR: KOVAN-native — UYARI: kaynak atfı yok]")
+        self.assertIn("kaynak atfı yok", r["etiket"])
+        self.assertFalse(r["gecerli"])                    # atifsiz cevap gecerli sayilmaz
+
+    def test_native_K1_atifli_uyari_yok(self):
+        r = self._native_calistir("Phugoid uzun periyotlu bir salınımdır [K1].")
+        self.assertEqual(r["motor"], "KOVAN-native")
+        self.assertEqual(r["etiket"], "[MOTOR: KOVAN-native]")
+        self.assertIsNone(r["uyari"])
+        self.assertTrue(r["gecerli"])
+        self.assertEqual(r["gecersiz_atif"], [])
+
+    def test_native_G1_atifli_uyari_yok(self):
+        kart = _kart("Phugoid", text="Uzun periyotlu mod.", books="b1")
+        r = self._native_calistir("Kart ozeti [G1] ile verilir.", kartlar=[(kart, 0.6)])
+        self.assertEqual(r["motor"], "KOVAN-native")
+        self.assertEqual(r["etiket"], "[MOTOR: KOVAN-native]")
+        self.assertIsNone(r["uyari"])
+        self.assertTrue(r["gecerli"])
+        self.assertEqual(r["gecersiz_atif"], [])
+
+    def test_ret_cevabinda_atif_uyarisi_yok(self):
+        r = self._native_calistir("Kaynaklarda yok.")
+        self.assertEqual(r["motor"], "KOVAN-ret")
+        self.assertTrue(r["ret"])
+        self.assertEqual(r["etiket"], "[MOTOR: KOVAN-ret — kaynak yetersiz]")
+        self.assertIsNone(r["uyari"])
+        self.assertNotIn("kaynak atfı yok", r["etiket"])
+        self.assertFalse(r["gecerli"])
+        self.assertEqual(r["gecersiz_atif"], [])
+
+    def test_hata_llm_de_atif_uyarisi_yok(self):
+        self.kokleri_yamala()
+        self.llm_yamala(lambda p: {"text": "", "error": "timeout", "seconds": 600})
+        with mock.patch.object(HA, "retrieve_kovan", return_value=([_hit(skor=0.9)], 0.1)):
+            r = HA.ask_hibrit("soru?")
+        self.assertEqual(r["motor"], "HATA-LLM")
+        self.assertIsNone(r["uyari"])
+        self.assertNotIn("kaynak atfı yok", r["etiket"])
+        self.assertFalse(r["gecerli"])
+
+    def test_native_kaynaklarda_yok_demek_dogru_olmaz_native(self):
+        r = self._native_calistir(
+            "Kaynaklarda yok demek doğru olmaz; phugoid, hız ve yunuslama açısının salınımıdır [K1].")
+        self.assertEqual(r["motor"], "KOVAN-native")
+        self.assertFalse(r["ret"])
+        self.assertEqual(r["gecersiz_atif"], [])
+        self.assertIsNone(r["uyari"])
+        self.assertEqual(r["etiket"], "[MOTOR: KOVAN-native]")
+        self.assertTrue(r["gecerli"])
+
+    def test_native_bu_bilgi_kaynaklarda_bulunmamaktadir_ret(self):
+        r = self._native_calistir("Bu bilgi kaynaklarda bulunmamaktadır.")
+        self.assertEqual(r["motor"], "KOVAN-ret")
+        self.assertTrue(r["ret"])
+        self.assertEqual(r["etiket"], "[MOTOR: KOVAN-ret — kaynak yetersiz]")
+        self.assertIsNone(r["uyari"])
+        self.assertFalse(r["gecerli"])
+
+    def test_native_kaynaklarda_yok_denemez_native(self):
+        r = self._native_calistir(
+            "Kaynaklarda yok denemez: [K1] phugoid, hız ve yunuslama açısının salınımıdır.")
+        self.assertEqual(r["motor"], "KOVAN-native")
+        self.assertFalse(r["ret"])
+        self.assertEqual(r["gecersiz_atif"], [])
+        self.assertIsNone(r["uyari"])
+        self.assertTrue(r["gecerli"])
+
+
+class TestAtifsizUyariCliEval(CevapTemel):
+    """Atifsiz native cevap uyarisi ask_kovan.run_one ciktisinda ve eval tablosunda gorunur."""
+
+    def test_ask_kovan_run_one_atifsiz_uyari_basar(self):
+        self.kokleri_yamala()
+        self.llm_yamala(lambda p: {"text": "Phugoid uzun periyotlu bir salınımdır.", "seconds": 0.5})
+        with mock.patch.object(AK, "retrieve", return_value=[_hit()]):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = AK.run_one("soru?")
+        cikti = buf.getvalue()
+        self.assertEqual(rc, 0)
+        self.assertIn("[MOTOR: KOVAN-native — UYARI: kaynak atfı yok]", cikti)
+        self.assertIn(AK.UYARI_ATIF_YOK, cikti)
+
+    def test_ask_kovan_run_one_ret_atif_uyarisi_yok(self):
+        self.kokleri_yamala()
+        self.llm_yamala(lambda p: {"text": "Kaynaklarda yok.", "seconds": 0.5})
+        with mock.patch.object(AK, "retrieve", return_value=[_hit()]):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = AK.run_one("soru?")
+        cikti = buf.getvalue()
+        self.assertEqual(rc, 0)
+        self.assertIn("[MOTOR: KOVAN-ret — kaynak yetersiz]", cikti)
+        self.assertNotIn("kaynak atfı yok", cikti)
+
+    def test_eval_tablosu_uyari_sutununda_kaynak_atfi_yok(self):
+        self.kokleri_yamala()
+        self.llm_yamala(lambda p: {"text": "Phugoid uzun periyotlu bir salınımdır.", "seconds": 1})
+        with mock.patch.object(HA, "retrieve_kovan", return_value=([_hit(skor=0.9)], 0.1)):
+            r = HA.ask_hibrit("soru?")
+        self.assertEqual(r["uyari"], AK.UYARI_ATIF_YOK)
+        qy = self.yaz("eval_atifsiz.yaml", "- id: q1\n  soru: \"Phugoid nedir?\"\n")
+        md_out = self.tmp / "atifsiz_eval.md"
+        with mock.patch.object(HA, "ask_hibrit", return_value=r), \
+                contextlib.redirect_stdout(io.StringIO()):
+            rc = HA.main(["--eval", "--questions", str(qy), "--out", str(md_out)])
+        self.assertEqual(rc, 0)
+        md = md_out.read_text(encoding="utf-8")
+        satir = [ln for ln in md.splitlines() if ln.startswith("| [q1]")][0]
+        self.assertIn("UYARI: cevapta kaynak atfı yok", satir)
+        self.assertIn("**Uyarı:** UYARI: cevapta kaynak atfı yok", md)
+
 
 # ==================================================================================
 # H5 - 900 karakter kesmesi kalkti; --kisa ilk 900 + not

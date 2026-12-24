@@ -195,7 +195,7 @@ class TestAskHibritRED(unittest.TestCase):
     HITS_DUSUK = [({"book": "flight-dynamics-principles", "p0": 169, "p1": 169}, 0.05)]
     HITS_YUKSEK = [({"book": "flight-dynamics-principles", "p0": 169, "p1": 171}, 0.62)]
 
-    def _calistir(self, hits, lr_text="", lr_s=1.5, kovan_text="native cevap",
+    def _calistir(self, hits, lr_text="", lr_s=1.5, kovan_text="native cevap [K1].",
                   lr_yan_etki=None):
         kovan_mock = mock.Mock(return_value=(kovan_text, 3.2))
         if lr_yan_etki is not None:
@@ -235,7 +235,8 @@ class TestAskHibritRED(unittest.TestCase):
         r, kovan_mock, lr_mock = self._calistir(self.HITS_YUKSEK, lr_text="kullanilmamali")
         self.assertEqual(r["motor"], "KOVAN-native")
         self.assertEqual(r["etiket"], "[MOTOR: KOVAN-native]")
-        self.assertEqual(r["text"], "native cevap")
+        self.assertEqual(r["text"], "native cevap [K1].")
+        self.assertIsNone(r["uyari"])
         self.assertFalse(r["fallback"])
         self.assertAlmostEqual(r["best_rr"], 0.62)
         self.assertEqual(r["sources"], ["flight-dynamics-principles s.169-171 (rr=0.62)"])
@@ -263,6 +264,69 @@ class TestAskHibritRED(unittest.TestCase):
         self.assertEqual(r["best_rr"], 0.0)
         self.assertEqual(r["motor"], "RED")
         self.assertEqual(r["sources"], [])
+
+
+class TestRetBaglamDuyarli(unittest.TestCase):
+    """Denetim duzeltmesi (2026-12-24): ret karari atif + baglam duyarli.
+
+    "Kaynaklarda yok demek dogru olmaz; ... [K1]" gibi DOGRU cevaplar ret sayilmaz;
+    gercek ret ("Kaynaklarda yok." / "Bu bilgi kaynaklarda bulunmamaktadir.") ret kalir.
+    """
+
+    KARSITLIK = (
+        "Kaynaklarda yok demek doğru olmaz; phugoid, hız ve yunuslama açısının salınımıdır [K1].",
+        "Kaynaklarda yok ifadesi yanlış olur; phugoid uzun periyotlu bir salınımdır [K1].",
+        "Kaynaklarda yok denemez: [K1] phugoid uzun periyotlu bir salınımdır.",
+        "Kaynaklarda yok denilemez, çünkü kitapta açıkça yazıyor [K1].",
+        "Kaynaklarda yok değildir; phugoid hız ve yunuslama salınımıdır [K2].",
+        "Kaynaklarda yok söylenemez; [K1] bunu açıklar.",
+        "Kaynaklarda yok öyle değil; [K1] phugoid'i anlatır.",
+    )
+
+    def test_karsitlik_baglaminda_ret_degil(self):
+        for txt in self.KARSITLIK:
+            with self.subTest(txt=txt[:48]):
+                self.assertFalse(ha.ret_mi(txt))
+                self.assertFalse(ha.lr_red_mi(txt))
+                self.assertFalse(ha.ret_mi(txt, 2, 0))
+
+    def test_gercek_ret_kisa_atifsiz_kalir(self):
+        for txt in (
+            "Kaynaklarda yok.",
+            "Kaynaklarda yoktur.",
+            "Bu bilgi kaynaklarda yok.",
+            "Bu bilgi kaynaklarda bulunmamaktadır.",
+            "Bu bilgi kaynaklarda mevcut değil.",
+            "Bu bilgi kaynaklarda mevcut değildir.",
+        ):
+            with self.subTest(txt=txt):
+                self.assertTrue(ha.ret_mi(txt))
+                self.assertTrue(ha.lr_red_mi(txt))
+                self.assertTrue(ha.ret_mi(txt, 2, 0))
+
+    def test_gecerli_atif_aciklamanin_icinde_ret_degil(self):
+        # atifli aciklamanin ortasinda/sonunda gecen "yok" ifadesi ret degil (bas hüküm degil)
+        onek = "Phugoid, hız ve yunuslama açısının hafif sönümlü uzun periyotlu salınımıdır [K1]. " * 8
+        txt = onek + "Bu ayrıntı kimi parçalarda kaynaklarda yoktur; özet yeterlidir [K2]."
+        self.assertFalse(ha.ret_mi(txt, 2, 0))
+        # ayni metin atifsiz ve bas hüküm degil -> uzun aciklama: ret degil
+        self.assertFalse(ha.ret_mi(onek + "Bu ayrıntı kimi parçalarda kaynaklarda yoktur."))
+
+    def test_atifli_durust_ret_bas_hukumse_ret_kalir(self):
+        # gercek sinav ret ornegi: "**Kaynaklarda yok.** ... [K1] ..." -> bas hüküm ret kalir
+        txt = ("## Kısa cevap\n\n**Kaynaklarda yok.** Verilen parçalarda Boeing 747-8'e ait bir uzunluk "
+               "değeri bulunmuyor; bu nedenle bir metre değeri veremem.\n\n## Gerekçe\n\n"
+               "- [K1] yalnızca ortalama aerodinamik veter uzunluğundan söz ediyor [K1].\n")
+        self.assertTrue(ha.ret_mi(txt, 1, 0))
+        # ayni metin atifsiz de ret
+        self.assertTrue(ha.ret_mi(txt))
+
+    def test_gecersiz_atif_gecerli_sayilmaz_ve_bas_hukum(self):
+        onek = "Phugoid, hız ve yunuslama açısının salınımıdır; bu bir gerçektir. " + "x " * 160
+        # aciklamanin icinde, sinir disindaki [K9] gecerli atif degil -> bas hüküm olmayan ret ifadesi kalir
+        self.assertTrue(ha.ret_mi(onek + "Bu ayrıntı kaynaklarda yoktur [K9].", 2, 0))
+        # geriye uyumlu tek arguman: sinir yok -> [K1] gecerli atif sayilir, aciklamanin parcasi ret degil
+        self.assertFalse(ha.ret_mi(onek + "Bu ayrıntı kaynaklarda yoktur [K1]."))
 
 
 class TestHafifImport(unittest.TestCase):
