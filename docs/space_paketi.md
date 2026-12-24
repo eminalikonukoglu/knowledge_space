@@ -398,3 +398,51 @@ Ayrıntı, öncesi/sonrası, smoke kanıtları, geri alma: `runtime/docs/kart_ve
 - **Light kopyada** `sources/` olmadığı için `books` tablosunda PDF sütunu `-`, `sources` boyutu 0; `stats` `.npy` satırlarını "YOK" gösterir; `overview` manifest'ten okur.
 - Çıktılar UTF-8'e zorlanır (`sys.stdout.reconfigure`); Windows'ta yönlendirilmiş çıktıda da Türkçe bozulmaz.
 - Script'ler mevcut `runtime/scripts/*.py` dosyalarına dokunmaz; Agent 1'in `kovan_paths` refactor'ı bunları etkilemez (gömülü yol yok).
+
+---
+
+## 8. Paylaşım filtresi (denetim düzeltmesi 2026-12-24)
+
+**Kural: paylaşılabilir = yalnız `kimlikler.json` içinde `kullanim == "acik"` olan eserler.**
+`space_pack.py` paket çıktılarını (`manifest.json` `counts`/`kinds`/`books`/`notes`, `index/space_map.json`,
+`SPACE_GUIDE.md`, paket içi `README.md`, `index/toc.jsonl`, `index/entity_index.tsv`) yalnız **acik** eserlerden
+üretir. `mevcut` (eski 84 eser; lisansları doğrulanmadı, ticari olabilir), `kisisel`, `belirsiz` ve tanımsız/boş
+`kullanim` değerleri paylaşım **dışıdır** — paket çıktılarında bu eserlerin slug'ı/grafik kaydı/kartı/tablo/slayt/
+sembolü görünmez.
+
+- **Neden `mevcut` da dışarıda?** Denetçi bulgusu: eski 84 eserin lisansı doğrulanmadı ve ticari kitap olabilir;
+  "paylaşılabilir" sayılamaz. Yalnız lisansı açık olduğu belgelenmiş 26 eser paylaşılabilir (gerçek petekte
+  139 eser: 26 acik + 84 mevcut + 12 kisisel + 17 belirsiz; paket 26 kitap / 19.612 chunk).
+- **`local_counts` DEĞİŞMEZ:** tüm yerel eserler (gerçek petekte 139 eser / 87.241 chunk) sayılır; `counts` ise
+  paylaşılan paket kapsamıdır (26 eser). Kullanıcı kararı: kişisel/belirsiz eserler yerel aramada kalır
+  (silinmez); `cleaned/`, `sources/`, `index/vector`, `index/lexical.sqlite`, `index/fact_cards` dosyalarına
+  dokunulmaz. **Ham petek klasörü tam metinleri içerir — ham petek klasörünü paylaşmayın.**
+- **Manifest `paylasim` bloğu** (kimlikler.json okunduysa):
+
+  ```json
+  "paylasim": {
+    "kapsam": "acik",
+    "paylasilabilir_eser": 26,
+    "disarida": 113,
+    "disarida_neden": {"mevcut": 84, "kisisel": 12, "belirsiz": 17},
+    "not": "Bu klasör yerel tam metinleri (cleaned/, sources/, index/) içerir; ham petek klasörünü paylaşmayın. Paylaşmak için: python scripts/tasinabilir_paket.py --kapsam acik"
+  }
+  ```
+
+  `notes` satırı: `paylaşım dışı: 113 eser (84 mevcut [lisans doğrulanmadı] + 12 kisisel + 17 belirsiz) paylaşılan
+  pakete (manifest, space_map, SPACE_GUIDE, README, toc.jsonl, entity_index.tsv) alınmadı; yalnız kullanım koşulu
+  'acik' eserler paylaşılabilir. Kişisel/belirsiz eserler yerel aramada kalır (silinmez); yerel indeksler …
+  değiştirilmedi. Ham petek klasörü tam metinleri … içerir — paylaşmak için: python scripts/tasinabilir_paket.py
+  --kapsam acik`.
+- **`kimlikler.json` yok/bozuk/boş:** kısıt uygulanamaz → eski davranış korunur (tüm yerel eserler pakete girer),
+  stdout'a `uyarı: kimlikler.json yok → paylaşım filtresi uygulanamadı; …` basılır, `notes`'a uyarı eklenir,
+  `manifest.paylasim.kapsam = "filtre-yok"`, `disarida = 0`. Bu durumda paket **paylaşıma hazır değildir**;
+  önce `kimlikler.json` eklenip `space_pack.py` yeniden koşulmalıdır.
+- **Tüm eserler acik ise:** `paylasim.disarida = 0`, `disarida_neden = {}`, notes'ta `paylaşım filtresi: … tüm
+  eserler kullanım koşulu 'acik'`.
+- **Paylaşmak için:** `python scripts/tasinabilir_paket.py --kapsam acik` (taşınabilir paket yalnız acik eserleri
+  alır) — ham petek klasörünü olduğu gibi kopyalamayın. Testler: `tests/test_pack_v2.py`
+  (`PackPaylasimDisi`: 4 tür acik/mevcut/kisisel/belirsiz, tanımsız kullanim, tümü acik, kimlikler.json yok/bozuk/boş).
+- **Kapsam notu:** bu filtre `space_pack.py` paket çıktıları içindir; cevap hattındaki (`ask_kovan`/`hybrid_ask`)
+  ve veri hattındaki (`batch_extract`, `graf_norm`, `build_fact_cards`) `kisisel`/`belirsiz` filtreleri ayrıdır
+  (onlar yerel arama/cevap üretimi içindir, paylaşım paketi değildir).
