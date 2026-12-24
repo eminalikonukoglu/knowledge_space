@@ -1,0 +1,38 @@
+KOVAN TAŞINABİLİR PAKET — @@BASLIK@@ (@@SLUG@@)
+================================================================
+
+NE BU?
+  Bu klasör KOVAN'ın taşınabilir bir kopyasıdır: kitapların temizlenmiş metni, vektör ve
+  kelime indeksleri, bilgi kartları, model dosyaları (bge-m3 + bge-reranker-v2-m3) ve
+  Python çalışma ortamı tek klasördedir. Arama internetsiz çalışır.
+
+ÇALIŞTIRMA
+  BASLAT.bat dosyasına çift tıklayın. Açılan pencerede sorunuzu yazıp Enter'a basın.
+  Komutlar:
+    :yardim    — komut listesi ve kısa açıklama
+    :kitaplar  — paketteki eserlerin listesi
+    :q         — çıkış (q veya çık yazmak da yeterli)
+  Komut satırından tek soru:  BASLAT.bat --tek "kararlılık nedir?" --k 5
+
+ARAMA (internetsiz)
+  - Anlamsal arama [S1], [S2] ... : bge-m3 vektör + bge-reranker-v2-m3 yeniden sıralama.
+    İlk sorguda modeller belleğe yüklenir; CPU'da bu biraz sürebilir.
+  - Kelime araması [L1], [L2] ... : SQLite FTS5 BM25; Türkçe terimler küçük bir sözlükle
+    İngilizceye çevrilerek de aranır.
+  GPU varsa (CUDA) otomatik kullanılır; yoksa CPU hızlı moda geçilir (daha az aday taranır).
+
+ATIFLI CEVAP (LLM)
+  Atıflı cevap için ayarlar.env dosyasını Not Defteri ile açın ve kendi OpenAI-uyumlu
+  API bilgilerinizi yazın:
+      KOVAN_LLM_API_URL=https://...
+      KOVAN_LLM_API_KEY=...
+      KOVAN_LLM_MODEL=...
+  Kaydedip BASLAT.bat'ı yeniden açın. Anahtar yokken yalnız yerel arama sonuçları gösterilir;
+  cevap üretilmez. LLM çağrısı internet gerektirir. --llm-yok ile anahtar olsa da cevap üretilmez.
+
+KAPSAM / LİSANS
+  @@KAPSAM_NOTU@@
+  Varsayılan paketleme 'acik' kapsamıdır: yalnız açık lisanslı eserler pakete girer.
+
+BOYUT
+  @@BOYUT@@
