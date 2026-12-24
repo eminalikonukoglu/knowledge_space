@@ -73,7 +73,7 @@ TR_EN_KISA = {
     # --- aerodinamik / yapısal ---
     "aerodinamik": "aerodynamics",
     "aeroelastik": "aeroelastic",
-    "aeroelastisite": "aeroelasticity",
+    "aeroelastisite": "aeroelastic",
     "kanat": "wing",
     "kanatcik": "aileron",
     "kanatciklar": "aileron",

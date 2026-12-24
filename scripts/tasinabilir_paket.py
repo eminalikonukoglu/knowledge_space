@@ -238,6 +238,26 @@ def _kapsam_disi_temizle(metin: str, rx, yerine: str = "kapsam-disi-eser") -> st
     return rx.sub(yerine, metin) if rx is not None else metin
 
 
+# Metaveri metin kopyalarindaki kisisel makine yollari (JSON kacisli cift ters bolu dahil)
+_YEREL_IZ_RX = re.compile(
+    r"(?P<users>[A-Za-z]:[\\/]{1,2}Users[\\/]{1,2}[^\\/\s\"']+)"
+    r"|(?P<kovan>[A-Za-z]:[\\/]{1,2}kovan(?=[\\/\s\"']|$))",
+    re.IGNORECASE,
+)
+
+
+def _yerel_iz_temizle(metin: str) -> str:
+    """Metin kopyalarindaki kisisel makine yollarini notr yer tutucuyla degistirir.
+
+    C:\\Users\\<kullanici> -> <kullanici-klasoru>; D:\\kovan (JSON kacisli D:\\\\kovan dahil) ->
+    <kovan-kok>. Boylece pakete kopyalanan metadata (ör. esik_kalibrasyon.json 'space' alani,
+    gercek petekte "D:\\\\kovan\\\\spaces\\\\aero-control") yerel yol / kullanici adi tasimaz.
+    """
+    def _deg(m):
+        return "<kullanici-klasoru>" if m.group("users") else "<kovan-kok>"
+    return _YEREL_IZ_RX.sub(_deg, metin)
+
+
 def kurulum_log_yolu(hedef) -> Path:
     """uv pip install log'u PAKET DISINA yazilir: <hedef>.kurulum.log (hedef klasörünün yanina).
 
@@ -927,7 +947,7 @@ def _metin_kopyala(kaynak_dosya: Path, hedef_dosya: Path, rx) -> bool:
     if not kaynak_dosya.is_file():
         return False
     metin = kaynak_dosya.read_text(encoding="utf-8", errors="replace")
-    metin = _kapsam_disi_temizle(metin, rx)
+    metin = _yerel_iz_temizle(_kapsam_disi_temizle(metin, rx))
     _yaz_metin_atomik(hedef_dosya, metin)
     return True
 

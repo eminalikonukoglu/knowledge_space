@@ -170,7 +170,8 @@ def mini_petek(kok: Path, ad: str = "mini-petek") -> Path:
     ]
     _jsonl_yaz(logs / "graph_entities_clean.jsonl", entities)
     _yaz(logs / "esik_kalibrasyon.json", json.dumps({
-        "baslik": "test kalibrasyon", "onerilen_esik": 0.33, "guvenli_aralik": [0.25, 0.45],
+        "baslik": "test kalibrasyon", "space": "D:\\kovan\\spaces\\mini-petek",
+        "not": "C:\\Users\\108097\\pc\\not", "onerilen_esik": 0.33, "guvenli_aralik": [0.25, 0.45],
         "ood": {"sorgular": [{"soru": "x", "ilk_kaynak": "kisisel-kitap s.3-3"}]},
     }, ensure_ascii=False, indent=2))
 
@@ -434,6 +435,14 @@ class TestPaketleyici(unittest.TestCase):
         self.assertNotIn("kisisel-kitap", ek)
         self.assertIn("kapsam-disi-eser", ek)
         self.assertIn("0.33", ek)
+        # yerel yollar / kullanıcı adı kopyada nötrleştirilmiş, JSON geçerli kalır
+        self.assertNotIn("D:\\kovan", ek)
+        self.assertNotIn("C:\\Users", ek)
+        self.assertNotIn("108097", ek)
+        self.assertIn("<kovan-kok>", ek)
+        self.assertIn("<kullanici-klasoru>", ek)
+        self.assertEqual(json.loads(ek)["onerilen_esik"], 0.33)
+        self.assertEqual(json.loads(ek)["space"], "<kovan-kok>\\spaces\\mini-petek")
 
         # manifest
         man = json.loads((petek / "manifest.json").read_text(encoding="utf-8"))
