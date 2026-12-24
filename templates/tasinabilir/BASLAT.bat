@@ -15,6 +15,7 @@ set "HF_HUB_OFFLINE=1"
 set "TRANSFORMERS_OFFLINE=1"
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
+set "PYTHONDONTWRITEBYTECODE=1"
 
 rem ayarlar.env varsa satir satir yukle (bos degerler mevcut ortami ezmez)
 if exist "%~dp0ayarlar.env" (

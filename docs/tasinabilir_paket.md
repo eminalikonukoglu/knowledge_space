@@ -10,12 +10,13 @@ OpenAI-uyumlu LLM anahtarını yazar (anahtar yokken yalnız arama çalışır).
 
 | Dosya | Görev |
 |---|---|
-| `scripts/tasinabilir_paket.py` | Paketleyici (CLI + `paket_uret()`, `paketi_dogrula()`, `kaynak_dogrula()`) |
-| `scripts/tasinabilir_ara.py` | BASLAT.bat'ın çalıştırdığı arama arayüzü (`anlamsal_ara`, `kelime_ara`, `cevapla`, `main`) |
-| `templates/tasinabilir/BASLAT.bat` | Çift tık başlatıcı (CRLF; `@@SLUG@@` paketleyici tarafından doldurulur) |
+| `scripts/tasinabilir_paket.py` | Paketleyici (CLI + `paket_uret()`, `paketi_dogrula()`, `kaynak_dogrula()`, `_sifre_iz_tara()`) |
+| `scripts/tasinabilir_ara.py` | BASLAT.bat'ın çalıştırdığı arama arayüzü (`anlamsal_ara`, `kelime_ara`, `cevapla`, `main`; zayıf sonuç uyarısı, geniş TR→EN sözlük, VC++ dostça hata) |
+| `templates/tasinabilir/BASLAT.bat` | Çift tık başlatıcı (CRLF; `@@SLUG@@` paketleyici tarafından doldurulur; `PYTHONDONTWRITEBYTECODE=1`) |
 | `templates/tasinabilir/ayarlar.env` | Kullanıcı ayarları (LLM adresi/anahtarı/modeli, `KOVAN_CPU_HIZLI`) |
-| `templates/tasinabilir/BENIOKU.txt` | Kısa Türkçe kullanım notu (kapsam/boyut paketleyici tarafından doldurulur) |
+| `templates/tasinabilir/BENIOKU.txt` | Kısa Türkçe kullanım notu (kapsam/boyut paketleyici tarafından doldurulur; Visual C++ notu) |
 | `tests/test_tasinabilir_paket.py` | Sentetik mini petek ile hızlı testler (gerçek model/uv install YOK) |
+| `docs/duzeltme_paket_2026-12-24.md` | Bağımsız denetim bulguları 1-4 için yapılan düzeltmeler, kanıtlar, kalan sınırlar |
 
 ## Tek komut kullanımı
 
@@ -42,7 +43,7 @@ Seçenekler:
 | `--model-kopyala` | `kopyala` | `kopyala`: iki modelin yalnız gerekli dosyaları kopyalanır. `yok`: atlanır (testler). |
 | `--kuru` | kapalı | Hiçbir şey yazmaz; kapsam sayımlarını ve boyut tahminini basar. |
 | `--uzerine-yaz` | kapalı | Dolu hedefi silip baştan üretir. |
-| `--dogrula` | kapalı | Üretimden sonra `paketi_dogrula()` koşar; başarısızsa çıkış kodu 1. |
+| `--dogrula` | kapalı | Üretimden sonra `paketi_dogrula()` koşar (tutarlılık + kapsam sızıntısı + şifre/yerel iz taraması + `__pycache__`/log/VC++ DLL kontrolleri); başarısızsa çıkış kodu 1. |
 
 Çıkış kodları: `0` başarı, `1` doğrulama başarısız / beklenmeyen hata, `2` `PaketHatasi` (kullanıcıya
 `hata: ...` basılır; iz yığını yok).
@@ -61,12 +62,14 @@ Seçenekler:
 
 ```
 <hedef>/
-  BASLAT.bat                (CRLF; KOVAN_* ortamları, ayarlar.env yükleme, python çağrısı, çift tıkta pause)
-  BENIOKU.txt               (kısa Türkçe kullanım; kapsam notu + boyut satırı doldurulmuş)
+  BASLAT.bat                (CRLF; KOVAN_* ortamları, PYTHONDONTWRITEBYTECODE=1, ayarlar.env yükleme,
+                             python çağrısı, çift tıkta pause)
+  BENIOKU.txt               (kısa Türkçe kullanım; kapsam notu + boyut satırı + Visual C++ notu doldurulmuş)
   ayarlar.env               (KOVAN_LLM_API_URL/API_KEY/MODEL, KOVAN_CPU_HIZLI=auto)
   runtime/
     scripts/                space_explore.py, lexical_indeks.py, ask_kovan.py, hybrid_ask.py,
                             kovan_llm.py, kovan_paths.py, tasinabilir_ara.py
+                            (__pycache__ / *.pyc KOPYALANMAZ; üretim sonunda varsa silinir)
     spaces/<slug>/
       cleaned/<eser>/<eser>.md + _meta.json        (kapsam içi eserler)
       index/vector/_all.meta.jsonl, _all.npy       (kapsam içi satırlar; satır sırası korunur, dtype korunur)
@@ -78,10 +81,26 @@ Seçenekler:
       manifest.json                               (YENİ; aşağıdaki alanlar)
   models/hf/hub/models--BAAI--bge-m3/snapshots/<ad>/ + refs/main
   models/hf/hub/models--BAAI--bge-reranker-v2-m3/snapshots/<ad>/ + refs/main
-  python/                   (kopyalanmış standalone CPython + site-packages; paket_kurulum.log runtime/ altında)
+  python/                   (kopyalanmış standalone CPython + site-packages + Visual C++ çalışma zamanı
+                             DLL'leri: msvcp140.dll, vcruntime140.dll, vcruntime140_1.dll, ...)
+<hedef>.kurulum.log         (uv pip install log'u PAKET DIŞINDA, hedefin yanında; paket içine log girmez)
 ```
 
 `<slug>`, kaynak `manifest.json` → `config.yaml` → dizin adı sırasıyla belirlenir (ör. `aero-control`).
+
+**Paket hijyeni (Q1 2026-12-24):**
+- `runtime/` altına `__pycache__` / `*.pyc` girmez: runtime scriptleri tek tek kopyalanır, cpythondan
+  kopyalarken `__pycache__`/`*.pyc` atlanır, `python_dogrula` ve `uv pip` `PYTHONDONTWRITEBYTECODE=1`
+  ile çalışır, üretim sonunda `runtime/scripts/__pycache__` (ve varsa runtime altındaki `*.pyc`)
+  silinir; `BASLAT.bat` da `PYTHONDONTWRITEBYTECODE=1` ayarlar.
+- Yerel log pakete girmez: `uv pip install` log'u `runtime/paket_kurulum.log` yerine hedefin yanına
+  `<hedef>.kurulum.log` yazılır (`kurulum_log_yolu(hedef)`). `cleaned/` kopyası `*.log`/`*.pyc` hariç
+  tutulur. Doğrulama paketteki herhangi bir `*.log` veya `__pycache__`/`*.pyc` kalıntısını reddeder.
+- Metaveri metin kopyalarında (`config.yaml`, `persona.md`, `ontology.yaml`, `SPACE_GUIDE.md`,
+  `esik_kalibrasyon.json`) kapsam dışı slug'lar `kapsam-disi-eser` ile, kişisel makine yolları
+  (`C:\Users\<kullanıcı>`, `D:\kovan`; JSON kaçışlı çift ters bölü dahil) `<kullanici-klasoru>` /
+  `<kovan-kok>` ile değiştirilir. Gerçek petekte `esik_kalibrasyon.json` içindeki
+  `"space": "D:\\kovan\\spaces\\aero-control"` alanı bu yüzden pakete sızmaz.
 
 ### Kapsam filtreleri (kapsam dışı eser hiçbir yerde kalmaz)
 
@@ -108,12 +127,15 @@ Seçenekler:
   "generated_at": "2026-12-24T12:00:00",
   "generator": "tasina_paket",
   "kapsam": "acik",
-  "counts": {"books": 26, "chunks": 19206, "entities": 1656, "relations": 1316, "cards": 1608},
-  "sizes_mb": {"veri": 0.0, "modeller": 0.0, "python": 0.0, "toplam": 0.0},
+  "counts": {"books": 26, "chunks": 19612, "entities": 3821, "relations": 2871, "cards": 3722},
+  "sizes_mb": {"veri": 162.8, "modeller": 0.0, "python": 0.0, "toplam": 162.8},
   "kaynak_petek": "aero-control",
   "runtime": "cpu",
   "model_kopyalandi": true,
   "python_kopyalandi": true,
+  "msvc_runtime": ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140_1.dll",
+                   "msvcp140_2.dll", "msvcp140_atomic_wait.dll", "msvcp140_codecvt_ids.dll",
+                   "concrt140.dll", "vcomp140.dll"],
   "notes": ["..."]
 }
 ```
@@ -123,9 +145,15 @@ Seçenekler:
   `relations` = filtreli kenar sayısı; `cards` = filtreli kart sayısı.
 - `sizes_mb`: gerçek disk ölçümü (`runtime/` = veri, `models/`, `python/`, hedefin tamamı = toplam).
 - `kaynak_petek`: kaynak peteğin slug'ı (yerel yol yazılmaz).
+- `msvc_runtime`: `python/` içine kopyalanan Visual C++ çalışma zamanı DLL'lerinin listesi
+  (`--python-kurulum yok` veya Windows dışında `[]`). Zorunlu üçlü: `msvcp140.dll`,
+  `vcruntime140.dll`, `vcruntime140_1.dll`. `--dogrula` bu alanın varlığını (`manifest_alanlari`)
+  ve `python_kopyalandi=true` iken DLL'lerin `python/` altında boyut > 0 olduğunu denetler.
 
-Gerçek `aero-control` için `acik` kapsamı sayıları (kuru çalışmayla doğrulandı):
-`books=26, chunks=19206, entities=1656, relations=1316, cards=1608`.
+Gerçek `aero-control` için `acik` kapsamı sayıları (Q1 2026-12-24, güncel veriyle geçici hedefe
+üretim + `--dogrula` TAMAM): `books=26, chunks=19612, entities=3821, relations=2871, cards=3722`,
+veri 162,8 MB, lexical 31,9 MB. (Önceki 24 Aralık sabahı ölçümü: chunks=19206, entities=1656,
+relations=1316, cards=1608 — OCR tazeleme sonrası artmıştır.)
 
 ## Model staging (safetensors tercih edilir)
 
@@ -156,7 +184,16 @@ Gerçek `aero-control` için `acik` kapsamı sayıları (kuru çalışmayla doğ
 
 1. `--python-kaynak` verilmezse uv python dizini aranır (yukarıdaki sıra); bulunamazsa net hata
    (`--python-kaynak verin veya --python-kurulum yok kullanın`).
-2. Dizin `<hedef>/python` altına kopyalanır (`__pycache__`, `.temp`, `*.pyc` hariç).
+2. Dizin `<hedef>/python` altına kopyalanır (`__pycache__`, `.temp`, `*.pyc`, `*.pyo` hariç).
+   Ardından **Windows'ta Visual C++ çalışma zamanı DLL'leri** `System32`'den `python/` içine
+   (python.exe'nin yanına) kopyalanır (`msvc_runtime_kopyala`): `msvcp140.dll`, `vcruntime140.dll`,
+   `vcruntime140_1.dll`, `msvcp140_1.dll`, `msvcp140_2.dll`, `msvcp140_atomic_wait.dll`,
+   `msvcp140_codecvt_ids.dll`, `concrt140.dll`, `vcomp140.dll` (kaynakta olmayanlar atlanır; Windows
+   dışında boş liste). Neden: `torch/lib/*.dll` (`c10.dll`, `torch_cpu.dll`, `torch_python.dll`)
+   `MSVCP140.dll` / `VCRUNTIME140.dll` / `VCRUNTIME140_1.dll` ister; Windows DLL arama sırasında
+   uygulama dizini (python.exe'nin bulunduğu `python/`) ilk sıradadır, hedef PC'de VC++ 2015-2022 x64
+   Redistributable kurulu olmasa da torch yüklenir. Kopyalananlar `manifest.msvc_runtime` alanına
+   yazılır. Zorunlu üçlü System32'de bulunamazsa rapora uyarı eklenir (hedef PC'de `vc_redist` gerekir).
 3. Paketler `uv` ile kurulur (uv PATH'te yoksa net hata):
 
 ```
@@ -175,14 +212,19 @@ uv pip install --python <hedef>/python/python.exe --break-system-packages ^
 `EXTERNALLY-MANAGED` işaretlidir (standart `uv pip install --python` bu yüzden reddeder; bu worktree'de
 küçük bir deneme paketiyle doğrulandı). `scikit-learn` listede vardır çünkü `sentence-transformers 6.3.0`
 `scikit-learn>=1.1.0` ve `narwhals>=2.0.1` ister. Kalan bağımlılıklar (sympy, networkx, jinja2, fsspec,
-typer, rich, httpx, hf-xet, ...) uv tarafından otomatik çözülür. `uv` çıktısı
-`runtime/paket_kurulum.log` dosyasına yazılır. Zaman aşımı 3600 sn.
+typer, rich, httpx, hf-xet, ...) uv tarafından otomatik çözülür. `uv` çıktısı **paket dışına**,
+hedefin yanındaki `<hedef>.kurulum.log` dosyasına yazılır (`kurulum_log_yolu(hedef)`; paket içinde
+`runtime/paket_kurulum.log` oluşmaz). `uv pip` `PYTHONDONTWRITEBYTECODE=1` ortamıyla çağrılır.
+Zaman aşımı 3600 sn.
 
 4. Doğrulama: `<hedef>/python/python.exe -c "<kod>"` ile `sqlite3` (FTS5 sanal tablo denemesi), `torch`,
    `transformers`, `sentence_transformers`, `yaml`, `numpy`, `dotenv` içe aktarılır; sonuç JSON olarak
-   okunur. İçe aktarma hatası veya **FTS5 yoksa** `PaketHatasi` (lexical arama çalışmaz). Bu makinede
+   okunur (`PYTHONDONTWRITEBYTECODE=1`, `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1` ortamıyla; pyc
+   yazılmaz). İçe aktarma hatası veya **FTS5 yoksa** `PaketHatasi` (lexical arama çalışmaz). Bu makinede
    standalone CPython 3.11.18 + SQLite 3.54.1 FTS5 destekli (denendi). Doğrulama çıktısı raporda ve
-   `manifest` dışı özet satırda (`torch sürümü, cuda=false, FTS5=var`) görünür.
+   `manifest` dışı özet satırda (`torch sürümü, cuda=false, FTS5=var, VC++ DLL 9/9`) görünür.
+   Python adımından sonra `_runtime_pycache_temizle(hedef)` runtime altındaki olası `__pycache__` /
+   `*.pyc` kalıntılarını siler.
 5. `--python-kurulum yok` → kopyalama/kurulum/doğrulama atlanır (testler ve hızlı veri denemeleri).
 
 ## BASLAT.bat / ayarlar.env / BENIOKU.txt
@@ -191,7 +233,8 @@ typer, rich, httpx, hf-xet, ...) uv tarafından otomatik çözülür. `uv` çık
   `cd /d "%~dp0"`; `KOVAN_HOME=%~dp0runtime`, `KOVAN_SPACES_DIR=%~dp0runtime\spaces`,
   `KOVAN_SPACE=%~dp0runtime\spaces\<slug>`, `KOVAN_MODELS_DIR=%~dp0models\hf`,
   `KOVAN_ENV_FILE=%~dp0ayarlar.env`, `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `PYTHONUTF8=1`,
-  `PYTHONIOENCODING=utf-8`. Ardından `ayarlar.env` satır satır yüklenir
+  `PYTHONIOENCODING=utf-8`, `PYTHONDONTWRITEBYTECODE=1` (hedef PC'de de `runtime/scripts/__pycache__`
+  oluşmaz). Ardından `ayarlar.env` satır satır yüklenir
   (`for /f "usebackq eol=# tokens=1,* delims==" ... set "%%A=%%B"`; boş değerler atlanır, mevcut ortamı
   ezmez), `"%~dp0python\python.exe" "%~dp0runtime\scripts\tasinabilir_ara.py" %*` çalıştırılır.
   Argümansız (çift tık) çalıştırmada çıkışta `pause` bekler. `python\python.exe` yoksa Türkçe hata basar.
@@ -199,8 +242,14 @@ typer, rich, httpx, hf-xet, ...) uv tarafından otomatik çözülür. `uv` çık
 - `templates/tasinabilir/ayarlar.env`: yorum başlığı + `KOVAN_LLM_API_URL=`, `KOVAN_LLM_API_KEY=`,
   `KOVAN_LLM_MODEL=`, `KOVAN_CPU_HIZLI=auto`. Kullanıcı anahtarını buraya yazar ve BASLAT.bat'ı yeniden açar.
 - `templates/tasinabilir/BENIOKU.txt`: ne olduğu, çalıştırma, komutlar (`:yardim`, `:kitaplar`, `:q`),
-  internetsiz arama, atıflı cevap için `ayarlar.env`'e `KOVAN_LLM_API_KEY`, kapsam/lisans notu
+  internetsiz arama (geniş TR→EN sözlük + zayıf sonuç uyarısı notu), **Windows çalışma zamanı
+  (Visual C++)** bölümü: "gerekli Visual C++ çalışma zamanı DLL'leri (`msvcp140.dll`,
+  `vcruntime140.dll`, `vcruntime140_1.dll` vb.) pakete gömülüdür (`python/`); yine de DLL hatası
+  alırsanız Microsoft Visual C++ 2015-2022 x64 Redistributable kurun:
+  https://aka.ms/vs/17/release/vc_redist.x64.exe", atıflı cevap için `ayarlar.env`'e
+  `KOVAN_LLM_API_KEY=<kendi API anahtarınız>` (yer tutucu; örnek/gerçek parola yok), kapsam/lisans notu
   (`@@KAPSAM_NOTU@@`), GPU/CPU notu ve boyut (`@@BOYUT@@`). Paketleyici bu yer tutucuları doldurur.
+  Şablonlar `--dogrula` şifre/yerel iz taramasından temiz geçer (bkz. aşağıdaki desenler).
 
 ## Arama arayüzü (`tasinabilir_ara.py`)
 
@@ -227,18 +276,43 @@ Soru yazın (:yardim, :kitaplar, :q)
   `ask_kovan.rerank_model()` + `ask_kovan.rerank_puanla(rr, soru, metinler)` → en iyi `k`
   `(meta, rr_skor)`. **Kimlik filtresi uygulanmaz** (`ask_kovan.retrieve` kullanılmaz; paket kapsamı
   zaten süzülmüştür, `yerel` kapsamda kişisel eserler yerel aramada görünür).
+  `ak.emb_model()` / `ak.rerank_model()` çağrıları `try/except (ImportError, OSError)` ile sarılıdır:
+  PyTorch/VC++ DLL sorununda `RuntimeError("PyTorch yüklenemedi — Visual C++ 2015-2022 x64
+  Redistributable eksik olabilir (https://aka.ms/vs/17/release/vc_redist.x64.exe). Ayrıntı: <e>")`
+  fırlatır. `yerel_arama_metni` bunu yakalayıp traceback'siz uyarı basar, kelime araması yine çalışır
+  (`--tek` ve REPL aynı).
 - `kelime_ara(soru, k=5)`: terimler = `lexical_indeks._tokens(soru)` + `TR_EN_KISA` çevirisi
-  (`ceviri_terimleri_kisa`: fold edilmiş kelime için tam eşleşme, ≥4 harfli kökte `startswith` öneki ve
-  k→g / p→b / t→d yumuşaması; ör. `uçağın→aircraft`, `kararlılığı→stability`, `dinamiği→dynamics`);
-  `lexical_indeks.ara(space, terimler, k)`; db yoksa `lexical_indeks.kur(space)` denenir, hâlâ yoksa
-  uyarı; sonuç `(bm25, meta)` azalan sırada. `TR_EN_KISA` ~60 terim içerir (uçak, kararlılık, kontrol,
-  kanat, motor, itki, ağırlık, denge, güdüm, füze, roket, helikopter, insansız, hava, araç, uçuş, dinamik,
-  titreşim, yapı, malzeme, kompozit, optimizasyon, tahmin, kestirim, konum, hız, ivme, açı, moment,
-  basınç, sıcaklık, akış, türbülans, sürükleme, sürtünme, kaldırma, aerodinamik, sistem, model, filtre,
-  kalman, denetim, kararlı, osilasyon, ...).
+  (`ceviri_terimleri_kisa`); `lexical_indeks.ara(space, terimler, k)`; db yoksa
+  `lexical_indeks.kur(space)` denenir, hâlâ yoksa uyarı; sonuç `(bm25, meta)` azalan sırada.
+  **`TR_EN_KISA` (Q1 2026-12-24): 253 terim** (227 tek kelime + 26 çok kelimeli ifade): uçuş dinamiği,
+  aerodinamik, kontrol, kestirim, helikopter, robotik, yapı/malzeme, optimizasyon alanları.
+  Eşleşme kuralları (`_tr_kok_eslesir` / `_tr_en_esle`): (i) tam eşleşme (`uçak→aircraft`);
+  (ii) ≥4 harfli anahtarda önek, fazlalık ≤4 harf (`otorotasyonu→otorotasyon`, `denetiminin→denetim`);
+  (iii) Türkçe ünsüz yumuşaması k→g / p→b / t→d / ç→c (`kararlılığı` fold `kararliligi` →
+  `kararlilik`→stability; `kanatçığı` fold `kanatcigi` → `kanatcik`→aileron); (iv) birden fazla anahtar
+  eşleşirse **en uzunu** seçilir (`kanatcigi` → aileron, kanat/wing değil). 3 harfli anahtarlar
+  (`hiz`, `aci`, `guc`, `iha`, `pil`, `jet`) yalnız tam eşleşir (`hizmet` → velocity değil).
+  Çok kelimeli ifadeler token dizisinde ardışık eşlenir: `hücum açısı→angle attack`,
+  `sinir katmanı→boundary layer`, `doğrusal olmayan→nonlinear`, `geri besleme→feedback`,
+  `ileri besleme→feedforward`, `durum uzayı→state space`, `durum kestirimi→state estimation`,
+  `en iyi→optimal`, `kararlılık payı→stability margin`, `faz payı→phase margin`,
+  `kazanç payı→gain margin`, `kanat profili→airfoil`, `ağırlık merkezi→center gravity`,
+  `yapay sinir ağı→neural network`, `makine öğrenmesi→machine learning`, `yörünge takibi→trajectory
+  tracking`, `yörünge planlama→trajectory planning`, `yer istasyonu→ground station`, ...
+  Örnekler: `otorotasyon nedir?` → `["otorotasyon","nedir","autorotation"]`; gerçek korpusta ilk sonuç
+  `faa-hfh-helicopter-flying-handbook s.142-142` ("Autorotation with Turns", bm25 10.06) oldu;
+  `kanatçığı nedir?` → aileron sayfaları; `hücum açısı nedir?` → angle of attack sayfaları.
 - Sunum: her sonuç iki satır — `[S1] kitap-slug · s.<p0>-<p1> · skor <rr>` / `[L1] ... · bm25 <skor>`
   ve altında tek satıra sıkıştırılmış ~240 karakterlik metin (uzunsa `…`). Sonuç yoksa
   `sonuç bulunamadı` + öneri.
+- **Zayıf sonuç uyarısı (Q1):** eşik `<space>/outputs/logs/esik_kalibrasyon.json` içindeki
+  `onerilen_esik` (0<x<1; dosya yok/geçersizse `ZAYIF_ESIK_VARSAYILAN = 0.33`; `zayif_esik()`).
+  Anlamsal sonuçların en iyi skoru eşiğin altındaysa (veya sonuç yoksa) görünür uyarı basılır:
+  `UYARI: anlamsal sonuçlar zayıf (en iyi skor 0.00 < eşik 0.33) — bu sonuçlar ilgisiz olabilir;
+  İngilizce anahtar kelimelerle kelime aramasını deneyin ya da ayarlar.env'e LLM anahtarı girip atıflı
+  cevap alın.` Eşiğin altındaki her satırda skorun yanına `(zayıf)` eklenir (`skor 0.00 (zayıf)`).
+  Sonuç yoksa: `UYARI: anlamsal sonuç yok (eşik 0.33) — <aynı öneri>`. `--tek` ve REPL aynı yolu
+  kullanır; LLM anahtarı varsa atıflı cevap yolu zayıf semantikte de çalışır (yerel uyarı yine görünür).
 - LLM anahtarı varsa (ve `--llm-yok` değilse): önce yerel sonuçlar basılır, sonra
   `hybrid_ask.ask_hibrit(soru, root=space)` çağrılır; `etiket`, cevap metni, `[Kaynaklar]` (`sources`
   veya `sources_note`), varsa `motor_uyari` / `uyari` / `lexical_uyari` yazılır.
@@ -299,8 +373,34 @@ gerçek disk ölçümünü taşır.
    kelimeleri geçiyor (kapsam dışı kitapların slug'larıyla aynı sıradan kelimeler); ham tarama yanlış
    pozitif verirdi. Metadata kopyalarında (SPACE_GUIDE.md, esik_kalibrasyon.json) kapsam dışı slug'lar
    paketleme sırasında `kapsam-disi-eser` ile değiştirildiği için ham tarama temiz geçer.
+10. **Şifre / yerel iz sızıntısı yok (`sifre_yerel_iz_yok`):** `_sifre_iz_tara(hedef)` kökteki
+    `*.txt`/`*.bat`/`*.env` dosyalarını, `runtime/` altındaki tüm metin uzantılarını (`*.py`, `*.json`,
+    `*.jsonl`, `*.md`, `*.yaml`, `*.tsv`, `*.log`, ... — scripts, templates, manifest, kimlikler,
+    config, SPACE_GUIDE/persona/ontology, graf/esik, cleaned `*.md` + `_meta.json`) ve `python/`
+    kökündeki metin/`*.pyc` dosyalarını tarar. Desenler (`SIFRE_IZ_DESENLERI`):
+    `test123` (büyük/küçük harf duyarsız), `OPENCODE_PASSWORD=`, `KOVAN_GATEWAY_PASSWORD=`,
+    **dolu** `KOVAN_LLM_API_KEY=<değer>` (boş / `...` / `<...>` yer tutucu değil), `C:\Users\…`
+    (tek veya JSON kaçışlı çift ters bölü, `/` dahil), `D:\kovan`, kullanıcı adı `108097`,
+    JSON `"password": "<6+ karakter>"` ve bu PC'nin bilinen sırları (`~/.local/state/ivmex/service.json`
+    `password` alanı, `kovan_paths.env_files()` `.env` içindeki parola/anahtar değerleri; değer ≥6
+    karakter). `runtime/` altındaki ikili dosyalarda (npy, sqlite vb.) ve `python/` kökündeki
+    `*.pyc`'lerde ayrıca `test123` **bayt dizisi** aranır. Bulunursa hata `dosya: desen, ...`
+    biçiminde listelenir; **sır değeri rapora yazılmaz**. Üretim sonunda da aynı tarama koşar; sızıntı
+    varsa `PaketHatasi` fırlatılır. `models/` ve `python/` site-packages taranmaz.
+11. **`__pycache__` / `*.pyc` yok (`pycache_yok`):** `runtime/` altında `__pycache__` dizini veya
+    `*.pyc`/`*.pyo` dosyası bulunmamalı; üretim sonunda `_runtime_pycache_temizle(hedef)` temizler.
+12. **Yerel log yok (`yerel_log_yok`):** `runtime/` altında ve paket kökünde `*.log`
+    (`paket_kurulum.log`, `run.log` vb.) bulunmamalı; kurulum log'u `<hedef>.kurulum.log` olarak paket
+    dışına yazılır.
+13. **Visual C++ çalışma zamanı DLL'leri (`msvc_runtime_dll`):** `manifest.python_kopyalandi == true`
+    ve Windows'ta `python/msvcp140.dll`, `python/vcruntime140.dll`, `python/vcruntime140_1.dll`
+    dosyaları var ve boyut > 0 olmalı (`--python-kurulum yok` ise kontrol atlanır, rapor "atlandı" der).
+14. **Lexical tazelik (`lexical_guncel`):** `lexical_indeks.db_hazir_mi(petek)` her zaman `True`
+    döndürmeli; `False` veya istisna doğrulama hatasıdır.
 
 Doğrulama başarısızsa CLI raporunda `doğrulama: BAŞARISIZ` ve hatalar listelenir; çıkış kodu 1.
+Gerçek `aero-control` `acik` kapsamıyla geçici hedefe üretimde Q1 sonrası doğrulama **23 kontrol**
+ile TAMAM verdi (2026-12-24).
 
 ## Tazelik, CPU hızlı mod, LLM (P1/P2 arayüzleri)
 
@@ -335,6 +435,16 @@ Doğrulama başarısızsa CLI raporunda `doğrulama: BAŞARISIZ` ve hatalar list
 - Gerçek model kopyalama (~4,3 GB) ve `uv pip install` (torch indirmesi) paketleyici çalışırken zaman
   alır; testlerde bu adımlar `--model-kopyala yok --python-kurulum yok` ile atlanır.
 - `graph_entities_clean.jsonl` kaynakta yoksa `manifest.counts.entities = null` olur.
+- **Visual C++ DLL'leri temiz bir Windows PC'de gerçekten denenmedi** (bu geliştirme makinesinde
+  System32'de VC++ 2015-2022 runtime zaten kurulu). `python/` içine gömülen DLL'ler (msvcp140,
+  vcruntime140, vcruntime140_1 vb.) torch'un bağımlılıklarını uygulama dizininden karşılar; yine de
+  eski Windows sürümlerinde veya farklı bir DLL bağımlılığında hata görülürse Microsoft Visual C++
+  2015-2022 x64 Redistributable kurulmalıdır: https://aka.ms/vs/17/release/vc_redist.x64.exe
+  (`tasinabilir_ara.py` bu durumda traceback yerine bu adresi içeren net mesaj basar, kelime araması
+  çalışmaya devam eder).
+- **Git geçmişi:** Eski commit'lerde kaldırılan şifre örneği geçmişte durur; geçmiş temizliği
+  (force-push) ve yerel `.env` parola değişimi ayrı kullanıcı kararıdır (bkz.
+  `docs/duzeltme_paket_2026-12-24.md`).
 
 ## Testler
 
@@ -346,16 +456,39 @@ python -m unittest discover -s tests -p "test_tasinabilir_paket.py"
 python -m unittest discover -s tests -p "test_portability.py"
 ```
 
-`test_tasinabilir_paket.py` kapsamı (31 test): şablon içerikleri/CRLF; `acik` kapsam filtreleri
-(cleaned, meta/npy satır sırası ve değerleri, kartlar [karışık kart düşer], pages, entity_index, toc,
-graf [karışık kenar düşer, yabancı kaynak temizlenir], kimlikler, lexical.sqlite + arama, metin
-temizleme, manifest, render edilmiş şablonlar, sızıntı taraması); `yerel` kapsam; `--kuru`; tutarsız
-kaynak (`cards.npy` / `_all.meta.jsonl`) → `PaketHatasi`; dolu hedef + `--uzerine-yaz`; `kimlikler.json`
-yokluğu; iç içe hedef; `--dogrula` bozuk senaryoları (sızıntı, counts, lexical silme, fazla cleaned,
-meta'da kapsam dışı book, grafta kapsam dışı kaynak);
+`test_tasinabilir_paket.py` kapsamı (**45 test**): şablon içerikleri/CRLF (`PYTHONDONTWRITEBYTECODE=1`
+dahil), BENIOKU Visual C++ notu + yer tutucu anahtar, şablonlarda şifre/yerel iz yok; `acik` kapsam
+filtreleri (cleaned, meta/npy satır sırası ve değerleri, kartlar [karışık kart düşer], pages,
+entity_index, toc, graf [karışık kenar düşer, yabancı kaynak temizlenir], kimlikler, lexical.sqlite +
+arama, metin temizleme [kapsam dışı slug + yerel yol nötrleştirme, esik_kalibrasyon.json `space` alanı],
+manifest [`msvc_runtime` boş liste], render edilmiş şablonlar, sızıntı taraması); `yerel` kapsam;
+`--kuru`; tutarsız kaynak (`cards.npy` / `_all.meta.jsonl`) → `PaketHatasi`; dolu hedef +
+`--uzerine-yaz`; `kimlikler.json` yokluğu; iç içe hedef; `--dogrula` bozuk senaryoları (kapsam sızıntısı,
+counts, lexical silme, fazla cleaned, meta'da kapsam dışı book, grafta kapsam dışı kaynak);
 model kopyalama (sentetik HF cache: safetensors snapshot seçimi, `refs/main`, `kovan_paths` çözümü);
-`uv pip` komut kurgusu (cpu/cuda); `python_kaynak_bul`; TR→EN sözlük/çekim; `kelime_ara` gerçek sentetik
-lexical.sqlite ve db yoksa yeniden kurma; `anlamsal_ara` sahte modelle (kimlik filtresi yok, cand 12/24);
+`uv pip` komut kurgusu (cpu/cuda); `python_kaynak_bul`; **şifre/yerel iz taraması**: `_metin_sizinti_desenleri`
+birim testi (test123, OPENCODE_PASSWORD=, KOVAN_GATEWAY_PASSWORD=, dolu/boş/yer tutucu KOVAN_LLM_API_KEY,
+C:\Users, D:\kovan [tek/çift ters bölü], 108097, JSON password, yerel sır), temiz paket geçer; BENIOKU'ya
+`test123` → hata; ayarlar.env'e dolu anahtar → hata; manifest'e yol+kullanıcı adı → hata; SPACE_GUIDE'a
+dinamik service.json sırrı → hata (sır rapora yazılmaz); üretim sonu sızıntı → `PaketHatasi`;
+**üretim temizliği**: `lexical.kur` sırasında oluşturulan `runtime/scripts/__pycache__` + `*.pyc`
+üretim sonunda silinir; sonradan konan `__pycache__/kovan_llm.cpython-311.pyc` (içinde `test123` baytı)
+→ `pycache_yok` + `sifre_yerel_iz_yok`; `runtime/paket_kurulum.log` ve `run.log` → `yerel_log_yok`;
+`kurulum_log_yolu` paket dışında (`<hedef>.kurulum.log`); **python kopyalama (Windows)**: sahte python
+kaynağı + sahte uv/doğrulama ile log paket dışında, pakette `.log`/`.pyc` yok, `PYTHONDONTWRITEBYTECODE=1`
+env, `msvc_runtime` manifest + `python/` içinde msvcp140/vcruntime140/vcruntime140_1 DLL'leri (boyut>0),
+DLL silinince `msvc_runtime_dll` hatası, manifest alanı silinince şema hatası;
+TR→EN geniş sözlük (150-260 terim, 253), morfoloji (`otorotasyonu`, `kararlılığı`, `kanatçığı`,
+`kanatçıkların`, `denetiminin`, `uçak`), çok kelimeli ifadeler, kısa kök yanlış pozitif koruması;
+`kelime_ara` gerçek sentetik lexical.sqlite, db yoksa yeniden kurma ve `otorotasyon nedir?` sentetik
+petekte ilk sırada autorotation dokümanı; `anlamsal_ara` sahte modelle (kimlik filtresi yok, cand 12/24);
+**zayıf sonuç uyarısı**: `zayif_esik` JSON/varsayılan, 0.0 skorlar → `UYARI` + `(zayıf)`, 0.9 skorlar →
+uyarı yok, eşik JSON'dan 0.77 okununca 0.50 zayıf/0.90 değil, boş sonuç uyarısı, `--tek` ve REPL aynı,
+LLM yolu zayıf semantikte de çalışır; **VC++ dostça hata**: `emb_model`/`rerank_model` OSError →
+RuntimeError VC++ mesajı; `main --tek` ve REPL'de traceback yok, mesaj + `[L1]` kelime sonuçları var;
 `cevapla` (anahtarsız, native, HATA-LLM, KOVAN-ret, istisna, `--llm-yok`, boş sonuç önerisi); başlık
 mod/LLM varyantları; `--tek`; REPL (`:yardim`, `:kitaplar`, bilinmeyen komut, `:q`, `q`, `çık`, EOF,
 hata sonrası devam).
+
+Q1 (2026-12-24) koşu sonuçları: `test_tasinabilir_paket.py` **45 OK** (~66-76 sn),
+`test_portability.py` **15 OK**, `test_kovan_llm.py` **17 OK**.

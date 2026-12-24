@@ -17,16 +17,23 @@ NE BU?
 ARAMA (internetsiz)
   - Anlamsal arama [S1], [S2] ... : bge-m3 vektör + bge-reranker-v2-m3 yeniden sıralama.
     İlk sorguda modeller belleğe yüklenir; CPU'da bu biraz sürebilir.
-  - Kelime araması [L1], [L2] ... : SQLite FTS5 BM25; Türkçe terimler küçük bir sözlükle
-    İngilizceye çevrilerek de aranır.
+  - Kelime araması [L1], [L2] ... : SQLite FTS5 BM25; Türkçe terimler geniş bir TR→EN sözlüğüyle
+    (ekli kelimeler ve çok kelimeli ifadeler dahil) İngilizceye çevrilerek de aranır.
+  - Anlamsal sonuçlar zayıfsa (skor eşiğin altındaysa) görünür bir UYARI ve "(zayıf)" işareti basılır.
   GPU varsa (CUDA) otomatik kullanılır; yoksa CPU hızlı moda geçilir (daha az aday taranır).
+
+WINDOWS ÇALIŞMA ZAMANI (Visual C++)
+  Windows'ta gerekli Visual C++ çalışma zamanı DLL'leri (msvcp140.dll, vcruntime140.dll,
+  vcruntime140_1.dll vb.) pakete gömülüdür (python/ klasörü); ek kurulum gerekmez.
+  Yine de "PyTorch yüklenemedi / DLL load failed" hatası alırsanız Microsoft Visual C++
+  2015-2022 x64 Redistributable kurun: https://aka.ms/vs/17/release/vc_redist.x64.exe
 
 ATIFLI CEVAP (LLM)
   Atıflı cevap için ayarlar.env dosyasını Not Defteri ile açın ve kendi OpenAI-uyumlu
   API bilgilerinizi yazın:
       KOVAN_LLM_API_URL=https://...
-      KOVAN_LLM_API_KEY=...
-      KOVAN_LLM_MODEL=...
+      KOVAN_LLM_API_KEY=<kendi API anahtarınız>
+      KOVAN_LLM_MODEL=<model adı>
   Kaydedip BASLAT.bat'ı yeniden açın. Anahtar yokken yalnız yerel arama sonuçları gösterilir;
   cevap üretilmez. LLM çağrısı internet gerektirir. --llm-yok ile anahtar olsa da cevap üretilmez.
 

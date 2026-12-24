@@ -170,7 +170,8 @@ def mini_petek(kok: Path, ad: str = "mini-petek") -> Path:
     ]
     _jsonl_yaz(logs / "graph_entities_clean.jsonl", entities)
     _yaz(logs / "esik_kalibrasyon.json", json.dumps({
-        "baslik": "test kalibrasyon", "onerilen_esik": 0.33, "guvenli_aralik": [0.25, 0.45],
+        "baslik": "test kalibrasyon", "space": "D:\\kovan\\spaces\\mini-petek",
+        "not": "C:\\Users\\108097\\pc\\not", "onerilen_esik": 0.33, "guvenli_aralik": [0.25, 0.45],
         "ood": {"sorgular": [{"soru": "x", "ilk_kaynak": "kisisel-kitap s.3-3"}]},
     }, ensure_ascii=False, indent=2))
 
@@ -283,6 +284,7 @@ class TestSablonlar(unittest.TestCase):
             'set "KOVAN_ENV_FILE=%~dp0ayarlar.env"',
             'set "HF_HUB_OFFLINE=1"', 'set "TRANSFORMERS_OFFLINE=1"',
             'set "PYTHONUTF8=1"', 'set "PYTHONIOENCODING=utf-8"',
+            'set "PYTHONDONTWRITEBYTECODE=1"',
             'for /f "usebackq eol=# tokens=1,* delims==" %%A in ("%~dp0ayarlar.env") do',
             'set "%%A=%%B"',
             '"%~dp0python\\python.exe" "%~dp0runtime\\scripts\\tasinabilir_ara.py" %*',
@@ -303,8 +305,23 @@ class TestSablonlar(unittest.TestCase):
         m = (SABLONLAR / "BENIOKU.txt").read_text(encoding="utf-8")
         for parca in ("BASLAT.bat", ":yardim", ":kitaplar", ":q", "ayarlar.env",
                       "KOVAN_LLM_API_KEY", "internetsiz", "GPU", "CPU", "@@KAPSAM_NOTU@@",
-                      "@@BOYUT@@", "@@SLUG@@", "@@BASLIK@@"):
+                      "@@BOYUT@@", "@@SLUG@@", "@@BASLIK@@",
+                      # Visual C++ çalışma zamanı notu (gömülü DLL'ler + vc_redist adresi)
+                      "Visual C++", "msvcp140.dll", "vcruntime140_1.dll",
+                      "https://aka.ms/vs/17/release/vc_redist.x64.exe",
+                      # zayıf sonuç uyarısı notu
+                      "zayıf"):
             self.assertIn(parca, m, f"BENIOKU.txt eksik: {parca}")
+        # örnek anahtar değeri yer tutucu olmalı (gerçek/örnek şifre değil)
+        self.assertIn("KOVAN_LLM_API_KEY=<kendi API anahtarınız>", m)
+
+    def test_sablonlarda_sifre_ve_yerel_iz_yok(self):
+        for p in sorted(SABLONLAR.iterdir()):
+            if not p.is_file():
+                continue
+            metin = p.read_text(encoding="utf-8")
+            self.assertEqual(tp._metin_sizinti_desenleri(metin, []), [], f"{p.name} içinde şifre/yerel iz deseni")
+        self.assertEqual(tp._metin_sizinti_desenleri((SABLONLAR / "ayarlar.env").read_text(encoding="utf-8"), []), [])
 
 
 # =========================================================================== #
@@ -418,6 +435,14 @@ class TestPaketleyici(unittest.TestCase):
         self.assertNotIn("kisisel-kitap", ek)
         self.assertIn("kapsam-disi-eser", ek)
         self.assertIn("0.33", ek)
+        # yerel yollar / kullanıcı adı kopyada nötrleştirilmiş, JSON geçerli kalır
+        self.assertNotIn("D:\\kovan", ek)
+        self.assertNotIn("C:\\Users", ek)
+        self.assertNotIn("108097", ek)
+        self.assertIn("<kovan-kok>", ek)
+        self.assertIn("<kullanici-klasoru>", ek)
+        self.assertEqual(json.loads(ek)["onerilen_esik"], 0.33)
+        self.assertEqual(json.loads(ek)["space"], "<kovan-kok>\\spaces\\mini-petek")
 
         # manifest
         man = json.loads((petek / "manifest.json").read_text(encoding="utf-8"))
@@ -433,6 +458,7 @@ class TestPaketleyici(unittest.TestCase):
         self.assertGreater(man["sizes_mb"]["veri"], 0)
         self.assertEqual(man["sizes_mb"]["modeller"], 0.0)
         self.assertIsInstance(man["notes"], list)
+        self.assertEqual(man["msvc_runtime"], [], "--python-kurulum yok iken msvc_runtime boş liste olmalı")
 
         # rapor
         self.assertEqual(rapor["counts"], man["counts"])
@@ -688,6 +714,144 @@ class TestPaketleyici(unittest.TestCase):
         self.assertEqual(m3["snapshot"], "paket")
         self.assertEqual(m3["dosya"], 12)
 
+    # ---- sızıntı taraması (şifre / yerel iz)
+    def test_sifre_desenleri_birim(self):
+        k = tp._metin_sizinti_desenleri
+        self.assertEqual(k("temiz metin\n", []), [])
+        self.assertIn("test123", k("parola test123", []))
+        self.assertIn("OPENCODE_PASSWORD=", k("OPENCODE_PASSWORD=abc", []))
+        self.assertIn("KOVAN_GATEWAY_PASSWORD=", k("KOVAN_GATEWAY_PASSWORD=abc", []))
+        self.assertIn("KOVAN_LLM_API_KEY=<dolu>", k("KOVAN_LLM_API_KEY=sk-abc", []))
+        self.assertEqual(k("KOVAN_LLM_API_KEY=\n", []), [])
+        self.assertEqual(k("KOVAN_LLM_API_KEY=...\n", []), [])
+        self.assertEqual(k("KOVAN_LLM_API_KEY=<kendi API anahtarınız>\n", []), [])
+        self.assertIn("C:\\Users\\", k("C:\\Users\\kemal\\dosya", []))
+        self.assertIn("D:\\kovan", k("D:/kovan/spaces", []))
+        self.assertIn("108097", k("kullanici 108097", []))
+        self.assertIn("service.json-parola", k('{"url": "http://127.0.0.1:1234", "password": "abc12345"}', []))
+        self.assertIn("yerel-sir:service.json", k("içinde gizli-token-987654 var", [("service.json", "gizli-token-987654")]))
+
+    def test_sifre_ve_yerel_iz_sizinti_taramasi(self):
+        hedef, rapor = self._uret("paket_iz", dogrula=True)
+        self.assertTrue(rapor["tamam"], rapor.get("dogrulama", {}).get("hatalar"))
+        petek = self._petek(hedef)
+        # 0) temiz sentetik paket geçer
+        self.assertTrue(tp.paketi_dogrula(hedef, kaynak=self.kaynak)["tamam"])
+
+        # 1) metin dosyasına test123 konursa (BENIOKU.txt)
+        beni = hedef / "BENIOKU.txt"
+        beni_oz = beni.read_text(encoding="utf-8")
+        beni.write_text(beni_oz + "\ntest123\n", encoding="utf-8")
+        dog = tp.paketi_dogrula(hedef, kaynak=self.kaynak)
+        self.assertFalse(dog["tamam"])
+        h = [x for x in dog["hatalar"] if x.startswith("sifre_yerel_iz_yok")]
+        self.assertTrue(h, dog["hatalar"])
+        self.assertIn("BENIOKU.txt", h[0])
+        self.assertIn("test123", h[0])
+        beni.write_text(beni_oz, encoding="utf-8")
+        self.assertTrue(tp.paketi_dogrula(hedef, kaynak=self.kaynak)["tamam"])
+
+        # 2) ayarlar.env içinde dolu KOVAN_LLM_API_KEY
+        ay = hedef / "ayarlar.env"
+        ay_oz = ay.read_text(encoding="utf-8")
+        ay.write_text(ay_oz.replace("\nKOVAN_LLM_API_KEY=\n", "\nKOVAN_LLM_API_KEY=sk-gizli-123456\n"),
+                      encoding="utf-8")
+        dog = tp.paketi_dogrula(hedef, kaynak=self.kaynak)
+        self.assertFalse(dog["tamam"])
+        h = [x for x in dog["hatalar"] if x.startswith("sifre_yerel_iz_yok")]
+        self.assertTrue(h and "ayarlar.env" in h[0] and "KOVAN_LLM_API_KEY=<dolu>" in h[0], dog["hatalar"])
+        ay.write_text(ay_oz, encoding="utf-8")
+
+        # 3) space metadata'sında yerel yol + kullanıcı adı (manifest.json)
+        man_p = petek / "manifest.json"
+        man_oz = man_p.read_text(encoding="utf-8")
+        man_p.write_text(man_oz.replace('"mini-petek"',
+                                        '"mini-petek C:\\\\Users\\\\108097\\\\x D:\\\\kovan"', 1),
+                         encoding="utf-8")
+        dog = tp.paketi_dogrula(hedef, kaynak=self.kaynak)
+        self.assertFalse(dog["tamam"])
+        h = [x for x in dog["hatalar"] if x.startswith("sifre_yerel_iz_yok")]
+        self.assertTrue(h and "manifest.json" in h[0], dog["hatalar"])
+        for desen in ("108097", "C:\\Users\\", "D:\\kovan"):
+            self.assertIn(desen, h[0])
+        man_p.write_text(man_oz, encoding="utf-8")
+
+        # 4) service.json / .env gibi bu PC'ye ait sır değeri (değer rapora yazılmaz)
+        sg = petek / "SPACE_GUIDE.md"
+        sg_oz = sg.read_text(encoding="utf-8")
+        sg.write_text(sg_oz + "\nnot: gizli-token-987654\n", encoding="utf-8")
+        with mock.patch.object(tp, "_yerel_sirlar", return_value=[("service.json", "gizli-token-987654")]):
+            dog = tp.paketi_dogrula(hedef, kaynak=self.kaynak)
+        self.assertFalse(dog["tamam"])
+        h = [x for x in dog["hatalar"] if x.startswith("sifre_yerel_iz_yok")]
+        self.assertTrue(h and "SPACE_GUIDE.md" in h[0] and "yerel-sir:service.json" in h[0], dog["hatalar"])
+        self.assertNotIn("gizli-token-987654", h[0], "sır değeri rapora yazılmamalı")
+        sg.write_text(sg_oz, encoding="utf-8")
+        self.assertTrue(tp.paketi_dogrula(hedef, kaynak=self.kaynak)["tamam"])
+
+    def test_runtime_pycache_temizlenir_ve_dogrulama_yakalar(self):
+        hedef = self.tmp / "paket_pyc"
+        orig = tp.lexical.kur
+
+        def fake_kur(space, **kw):
+            r = orig(space, **kw)
+            pc = hedef / "runtime" / "scripts" / "__pycache__"
+            pc.mkdir(parents=True, exist_ok=True)
+            (pc / "sahte.cpython-311.pyc").write_bytes(b"x" + b"test123" + b"y")
+            (hedef / "runtime" / "scripts" / "kalan.pyc").write_bytes(b"pyc")
+            return r
+
+        with mock.patch.object(tp.lexical, "kur", side_effect=fake_kur):
+            rapor = tp.paket_uret(self.kaynak, hedef, kapsam="acik", model_kopyala="yok",
+                                  python_kurulum="yok", dogrula=True)
+        self.assertTrue(rapor["tamam"], rapor.get("dogrulama", {}).get("hatalar"))
+        self.assertFalse((hedef / "runtime" / "scripts" / "__pycache__").exists(),
+                         "üretim sonunda runtime/scripts/__pycache__ silinmeli")
+        self.assertEqual([p for p in (hedef / "runtime").rglob("*.pyc")], [])
+
+        # üretimden sonra konan pyc/pycache: doğrulama hem pycache hem test123 baytını yakalar
+        pc = hedef / "runtime" / "scripts" / "__pycache__"
+        pc.mkdir(parents=True)
+        (pc / "kovan_llm.cpython-311.pyc").write_bytes(b"xx test123 yy")
+        dog = tp.paketi_dogrula(hedef, kaynak=self.kaynak)
+        self.assertFalse(dog["tamam"])
+        self.assertTrue(any(x.startswith("pycache_yok") for x in dog["hatalar"]), dog["hatalar"])
+        h = [x for x in dog["hatalar"] if x.startswith("sifre_yerel_iz_yok")]
+        self.assertTrue(h and "kovan_llm.cpython-311.pyc" in h[0] and "test123" in h[0], dog["hatalar"])
+        shutil.rmtree(pc)
+
+        # runtime içinde yerel log (paket_kurulum.log / run.log) yasak
+        log_p = hedef / "runtime" / "paket_kurulum.log"
+        log_p.write_text("uv install C:\\Users\\108097\\...\n", encoding="utf-8")
+        dog2 = tp.paketi_dogrula(hedef, kaynak=self.kaynak)
+        self.assertFalse(dog2["tamam"])
+        self.assertTrue(any(x.startswith("yerel_log_yok") for x in dog2["hatalar"]), dog2["hatalar"])
+        self.assertTrue(any(x.startswith("sifre_yerel_iz_yok") for x in dog2["hatalar"]), dog2["hatalar"])
+        log_p.unlink()
+        (hedef / "runtime" / "run.log").write_text("x\n", encoding="utf-8")
+        dog3 = tp.paketi_dogrula(hedef, kaynak=self.kaynak)
+        self.assertFalse(dog3["tamam"])
+        self.assertTrue(any(x.startswith("yerel_log_yok") for x in dog3["hatalar"]), dog3["hatalar"])
+
+    def test_uretim_sonu_sizinti_taramasi_paket_hatasi(self):
+        bozuk = self.tmp / "kaynak_test123"
+        shutil.copytree(self.kaynak, bozuk)
+        md = bozuk / "cleaned" / "acik-kitap" / "acik-kitap.md"
+        md.write_text(md.read_text(encoding="utf-8") + "\nparola test123\n", encoding="utf-8")
+        hedef = self.tmp / "paket_sizinti"
+        with self.assertRaises(tp.PaketHatasi) as ctx:
+            tp.paket_uret(bozuk, hedef, kapsam="acik", model_kopyala="yok", python_kurulum="yok")
+        mesaj = str(ctx.exception)
+        self.assertIn("sızıntı", mesaj)
+        self.assertIn("test123", mesaj)
+
+    def test_kurulum_log_yolu_paket_disinda(self):
+        hedef = self.tmp / "herhangi_paket"
+        log_p = tp.kurulum_log_yolu(hedef)
+        self.assertEqual(log_p.name, "herhangi_paket.kurulum.log")
+        self.assertEqual(log_p.parent, hedef.parent)
+        self.assertFalse(log_p.resolve().is_relative_to(hedef.resolve()))
+
 
 # =========================================================================== #
 # 3) Model kopyalama + uv komutu (ağır iş yok)
@@ -778,6 +942,66 @@ class TestModelVePython(unittest.TestCase):
         with self.assertRaises(tp.PaketHatasi):
             tp.python_kaynak_bul(self.tmp / "yok")
 
+    @unittest.skipUnless(os.name == "nt", "Windows DLL kopyalama testi")
+    def test_python_kopyala_log_paket_disinda_ve_msvc_dll(self):
+        kaynak = mini_petek(self.tmp)
+        sahte_py = self.tmp / "sahte_python_kaynak"
+        sahte_py.mkdir()
+        (sahte_py / "python.exe").write_bytes(b"MZ" + b"0" * 100)
+        (sahte_py / "__pycache__").mkdir()
+        (sahte_py / "__pycache__" / "x.cpython-311.pyc").write_bytes(b"pyc")
+        hedef = self.tmp / "paket_py"
+
+        class _R:
+            returncode = 0
+            stdout = "kurulum tamam stdout"
+            stderr = "uv stderr satiri"
+
+        with mock.patch.object(tp, "uv_pip_komutu", lambda py_exe, runtime="cpu": ["uv", "pip", "install"]), \
+                mock.patch.object(tp.subprocess, "run", return_value=_R()) as mrun, \
+                mock.patch.object(tp, "python_dogrula",
+                                 return_value={"torch": "2.7.1+cpu", "cuda": False, "transformers": "5.24.1",
+                                               "st": "6.3.0", "fts5": True}) as mdog:
+            rapor = tp.paket_uret(kaynak, hedef, kapsam="acik", model_kopyala="yok",
+                                  python_kurulum="kopyala", python_kaynak=sahte_py, dogrula=True)
+        self.assertTrue(rapor["tamam"], rapor.get("dogrulama", {}).get("hatalar"))
+        self.assertEqual(mrun.call_args.kwargs["env"].get("PYTHONDONTWRITEBYTECODE"), "1")
+        self.assertEqual(mdog.call_count, 1)
+        # kaynak python'daki __pycache__ kopyalanmadı; python/ altında pyc yok
+        self.assertFalse((hedef / "python" / "__pycache__").exists())
+        self.assertEqual([p for p in (hedef / "python").glob("*.pyc")], [])
+        # kurulum log'u paket dışında: <hedef>.kurulum.log
+        log_p = tp.kurulum_log_yolu(hedef)
+        self.assertEqual(log_p.name, "paket_py.kurulum.log")
+        self.assertFalse(log_p.resolve().is_relative_to(hedef.resolve()))
+        self.assertTrue(log_p.is_file())
+        log_metin = log_p.read_text(encoding="utf-8")
+        self.assertIn("kurulum tamam stdout", log_metin)
+        self.assertIn("uv stderr satiri", log_metin)
+        self.assertFalse((hedef / "runtime" / "paket_kurulum.log").exists())
+        self.assertEqual(list(hedef.rglob("*.log")), [], "paket içinde .log dosyası olmamalı")
+        # VC++ DLL'leri python/ içinde + manifest msvc_runtime
+        man = json.loads((hedef / "runtime" / "spaces" / "mini-petek" / "manifest.json").read_text(encoding="utf-8"))
+        self.assertIsInstance(man["msvc_runtime"], list)
+        for dll in tp.MSVC_RUNTIME_ZORUNLU:
+            self.assertIn(dll, man["msvc_runtime"])
+            p_dll = hedef / "python" / dll
+            self.assertTrue(p_dll.is_file(), f"python/{dll} kopyalanmalı")
+            self.assertGreater(p_dll.stat().st_size, 0)
+        self.assertTrue(rapor["python"]["msvc_runtime"])
+        self.assertEqual(Path(rapor["python"]["log"]).resolve(), log_p.resolve())
+        # zorunlu DLL silinirse --dogrula hata verir
+        (hedef / "python" / "msvcp140.dll").unlink()
+        dog = tp.paketi_dogrula(hedef, kaynak=kaynak)
+        self.assertFalse(dog["tamam"])
+        self.assertTrue(any(x.startswith("msvc_runtime_dll") for x in dog["hatalar"]), dog["hatalar"])
+        # manifest msvc_runtime alanı yoksa da doğrulama şema hatası verir
+        man["msvc_runtime"] = []
+        (hedef / "runtime" / "spaces" / "mini-petek" / "manifest.json").write_text(
+            json.dumps(man, ensure_ascii=False, indent=2), encoding="utf-8")
+        dog2 = tp.paketi_dogrula(hedef, kaynak=kaynak)
+        self.assertFalse(dog2["tamam"])
+
 
 # =========================================================================== #
 # 4) Arama arayüzü (tasinabilir_ara)
@@ -821,6 +1045,48 @@ class TestTasinabilirAra(unittest.TestCase):
         self.assertIn("aircraft", terim)
         self.assertEqual(len(terim), len(set(terim)))
 
+    def test_tr_en_kisa_genis_sozluk_morfoloji_ifade(self):
+        # sözlük hedefi ~150-250 terim (tek kelime + çok kelimeli ifadeler)
+        self.assertGreaterEqual(len(ta.TR_EN_KISA), 150)
+        self.assertLessEqual(len(ta.TR_EN_KISA), 260)
+        # morfoloji: ekli kelimeler → kök (önek <=4, k→g / p→b / t→d / ç→c yumuşaması)
+        for kelime, beklenen in (
+            ("otorotasyonu", "autorotation"),
+            ("kararlılığı", "stability"),
+            ("kanatçığı", "aileron"),
+            ("kanatçıkların", "aileron"),
+            ("denetiminin", "control"),
+            ("uçak", "aircraft"),
+            ("uçağın", "aircraft"),
+            ("dinamiği", "dynamics"),
+        ):
+            tok = ta._tr_tokenler(kelime)[0]
+            self.assertEqual(ta._tr_en_esle(tok), beklenen, f"{kelime} → {tok}")
+        # kelime çevirileri
+        self.assertEqual(ta.ceviri_terimleri_kisa("otorotasyon nedir?"), ["autorotation"])
+        self.assertIn("autorotation", ta.arama_terimleri("otorotasyon nedir?"))
+        for kelime, beklenen in (("kararlılığı", "stability"), ("kanatçığı", "aileron"),
+                                 ("denetiminin", "control"), ("uçak", "aircraft")):
+            self.assertIn(beklenen, ta.ceviri_terimleri_kisa(kelime), kelime)
+        # uçuş dinamiği / aerodinamik / kontrol / kestirim / helikopter alanları
+        for soru, beklenenler in (
+            ("yunuslama yalpalama sapma", ("pitch", "roll", "yaw")),
+            ("perdovites ve hücum açısı", ("stall", "angle", "attack")),
+            ("kaldırma ve sürüklenme", ("lift", "drag")),
+            ("sönümleme ve doğal frekans", ("damping", "natural", "frequency")),
+            ("geri besleme kontrolü", ("feedback", "control")),
+            ("doğrusal olmayan durum kestirimi", ("nonlinear", "state", "estimation")),
+            ("en iyi yörünge planlama", ("optimal", "trajectory", "planning")),
+            ("kararlılık payı", ("stability", "margin")),
+            ("hücum açısı", ("angle", "attack")),
+        ):
+            t = ta.ceviri_terimleri_kisa(soru)
+            for b in beklenenler:
+                self.assertIn(b, t, f"{soru!r} → {t}")
+        # yanlış pozitif koruması: kısa kökler / ilgisiz kelimeler eşleşmemeli
+        self.assertEqual(ta.ceviri_terimleri_kisa("merhaba dünya"), [])
+        self.assertNotIn("velocity", ta.ceviri_terimleri_kisa("hizmet"))
+
     # ---- kelime araması (gerçek sentetik lexical.sqlite; model yok)
     def test_kelime_ara_lexical_db(self):
         with mock.patch.dict(os.environ, {"KOVAN_SPACE": str(self.petek_acik)}):
@@ -848,6 +1114,48 @@ class TestTasinabilirAra(unittest.TestCase):
         self.assertTrue(db.is_file(), "db yoksa lexical_indeks.kur ile yeniden kurulmalı")
         self.assertTrue(t)
         self.assertEqual(t[0][1]["book"], "acik-kitap")
+
+    def test_kelime_ara_otorotasyon_sentetik_petek(self):
+        """'otorotasyon nedir?' → TR→EN çeviri (autorotation) ile ilk sırada otorotasyon dokümanı gelmeli."""
+        import lexical_indeks as lx
+        kopya = self.tmp / "oto_petek"
+        if kopya.exists():
+            shutil.rmtree(kopya)
+        shutil.copytree(self.petek_acik, kopya)
+        # İlgili doküman yalnız İngilizce 'autorotation' içerir (Türkçe 'otorotasyon' geçmez);
+        # ilgisiz dokümanlar ise sorgudaki 'nedir' kelimesini içerir. Çeviri olmadan 'nedir' ilgisiz
+        # sayfaları getirirdi; 'autorotation' terimi eklenince otorotasyon sayfası ilk sıraya gelir.
+        meta = [
+            {"book": "acik-kitap", "p0": 10, "p1": 10, "kind": "book", "loc": "s.10",
+             "text": "Autorotation is a helicopter descent technique used after engine failure; "
+                     "autorotation requires careful pitch and rotor speed control."},
+            {"book": "acik-kitap", "p0": 11, "p1": 11, "kind": "book", "loc": "s.11",
+             "text": "During autorotation the pilot lowers collective pitch and flares before landing."},
+            {"book": "acik-kitap", "p0": 2, "p1": 2, "kind": "book", "loc": "s.2",
+             "text": "aircraft stability control wing surface"},
+            {"book": "acik-kitap", "p0": 3, "p1": 3, "kind": "book", "loc": "s.3",
+             "text": "longitudinal stability and control derivatives"},
+        ] + [
+            {"book": "acik-kitap", "p0": 20 + i, "p1": 20 + i, "kind": "book", "loc": f"s.{20 + i}",
+             "text": f"Uçak kararlılığı nedir? {i + 1}. bölümde genel bir soru: bu kavram nedir?"}
+            for i in range(6)
+        ]
+        _jsonl_yaz(kopya / "index" / "vector" / "_all.meta.jsonl", meta)
+        lx.kur(kopya, sessiz=True, zorla=True)
+        terimler = ta.arama_terimleri("otorotasyon nedir?")
+        self.assertIn("otorotasyon", terimler)
+        self.assertIn("nedir", terimler)
+        self.assertIn("autorotation", terimler)
+        with mock.patch.dict(os.environ, {"KOVAN_SPACE": str(kopya)}):
+            sonuc = ta.kelime_ara("otorotasyon nedir?", k=3)
+        self.assertTrue(sonuc)
+        ilk_bm25, ilk_meta = sonuc[0]
+        self.assertEqual(ilk_meta["book"], "acik-kitap")
+        self.assertIn("autorotation", ilk_meta["text"].lower())
+        self.assertIn(ilk_meta["p0"], (10, 11))
+        self.assertGreater(ilk_bm25, 0.0)
+        # 'otorotasyon' geçen dokümanlar ilk iki sırada (ilgisiz 'stability' sayfaları değil)
+        self.assertTrue(all("autorotation" in m["text"].lower() for _s, m in sonuc[:2]), sonuc)
 
     # ---- anlamsal arama (sahte model; gerçek model yüklenmez)
     def _sahte_modeller(self, vek):
@@ -1106,6 +1414,185 @@ class TestTasinabilirAra(unittest.TestCase):
         self.assertIn("mevcut-kitap — Mevcut Kitap [mevcut]", k)
         self.assertIn(":yardim", ta.yardim_metni())
         self.assertIn("KOVAN_LLM_API_KEY", ta.yardim_metni())
+
+    # ---- zayıf sonuç uyarısı (eşik: esik_kalibrasyon.json -> onerilen_esik)
+    def test_zayif_esik_json_ve_varsayilan(self):
+        self.assertAlmostEqual(ta.ZAYIF_ESIK_VARSAYILAN, 0.33)
+        with self._env_acik():
+            self.assertAlmostEqual(ta.zayif_esik(), 0.33)
+        kopya = self.tmp / "petek_esik_test"
+        if kopya.exists():
+            shutil.rmtree(kopya)
+        shutil.copytree(self.petek_acik / "outputs", kopya / "outputs")
+        esik_p = kopya / "outputs" / "logs" / "esik_kalibrasyon.json"
+        self.assertIsInstance(ta.zayif_esik(kopya), float)
+        self.assertNotAlmostEqual(ta.zayif_esik(kopya), 0.77)
+        esik_p.write_text(json.dumps({"baslik": "x", "onerilen_esik": 0.77}), encoding="utf-8")
+        self.assertAlmostEqual(ta.zayif_esik(kopya), 0.77)
+        with mock.patch.dict(os.environ, {"KOVAN_SPACE": str(kopya)}):
+            self.assertAlmostEqual(ta.zayif_esik(), 0.77)
+        esik_p.write_text("{bozuk json", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"KOVAN_SPACE": str(kopya)}):
+            self.assertAlmostEqual(ta.zayif_esik(), ta.ZAYIF_ESIK_VARSAYILAN)
+        esik_p.write_text(json.dumps({"onerilen_esik": "abc"}), encoding="utf-8")
+        self.assertAlmostEqual(ta.zayif_esik(kopya), ta.ZAYIF_ESIK_VARSAYILAN)
+
+    def test_zayif_sonuc_uyarisi_ve_zayif_etiketi(self):
+        zayif_sem = [({"book": "acik-kitap", "p0": 1, "p1": 1, "text": "uçak kararlılığı"}, 0.01),
+                     ({"book": "acik-kitap", "p0": 2, "p1": 2, "text": "ilgisiz"}, 0.00)]
+        lex = [(4.2, {"book": "acik-kitap", "p0": 3, "p1": 3, "text": "otorotasyon"})]
+        with self._env_acik(), \
+                mock.patch.dict(os.environ, {}, clear=False), \
+                mock.patch.object(ta, "anlamsal_ara", lambda soru, k=5: zayif_sem), \
+                mock.patch.object(ta, "kelime_ara", lambda soru, k=5: lex):
+            os.environ.pop("KOVAN_LLM_API_KEY", None)
+            out = ta.cevapla("uçak kararlılığı nedir?", k=2)
+        self.assertIn("UYARI: anlamsal sonuçlar zayıf (en iyi skor 0.01 < eşik 0.33)", out)
+        self.assertIn("bu sonuçlar ilgisiz olabilir", out)
+        self.assertIn("İngilizce anahtar kelimelerle kelime aramasını deneyin", out)
+        self.assertIn("ayarlar.env", out)
+        self.assertIn("skor 0.01 (zayıf)", out)
+        self.assertIn("skor 0.00 (zayıf)", out)
+        self.assertIn("[L1] acik-kitap", out)  # kelime aramasi yine listelenir
+
+        # güçlü skorlar: UYARI yok, (zayıf) etiketi yok
+        guclu_sem = [({"book": "acik-kitap", "p0": 1, "p1": 1, "text": "stability"}, 0.90),
+                     ({"book": "acik-kitap", "p0": 2, "p1": 2, "text": "control"}, 0.45)]
+        with self._env_acik(), \
+                mock.patch.dict(os.environ, {}, clear=False), \
+                mock.patch.object(ta, "anlamsal_ara", lambda soru, k=5: guclu_sem), \
+                mock.patch.object(ta, "kelime_ara", lambda soru, k=5: []):
+            os.environ.pop("KOVAN_LLM_API_KEY", None)
+            out2 = ta.cevapla("kararlılık nedir", k=2)
+        self.assertNotIn("UYARI", out2)
+        self.assertNotIn("(zayıf)", out2)
+        self.assertIn("skor 0.90", out2)
+        self.assertIn("skor 0.45", out2)
+
+        # eşik JSON'dan 0.77 okununca 0.50 zayıf, 0.90 değil; 0.77 üstü skor uyarı üretmez
+        kopya = self.tmp / "petek_esik_test2"
+        if kopya.exists():
+            shutil.rmtree(kopya)
+        shutil.copytree(self.petek_acik / "outputs", kopya / "outputs")
+        (kopya / "outputs" / "logs" / "esik_kalibrasyon.json").write_text(
+            json.dumps({"onerilen_esik": 0.77}), encoding="utf-8")
+        with mock.patch.dict(os.environ, {"KOVAN_SPACE": str(kopya)}), \
+                mock.patch.object(ta, "anlamsal_ara", lambda soru, k=5: guclu_sem), \
+                mock.patch.object(ta, "kelime_ara", lambda soru, k=5: []):
+            out3 = ta.yerel_arama_metni("kararlılık", k=2)
+        # en iyi 0.90 >= 0.77 → uyarı yok, ama 0.45 satırı zayıf
+        self.assertNotIn("UYARI", out3)
+        self.assertIn("skor 0.45 (zayıf)", out3)
+        self.assertNotIn("skor 0.90 (zayıf)", out3)
+        with mock.patch.dict(os.environ, {"KOVAN_SPACE": str(kopya)}), \
+                mock.patch.object(ta, "anlamsal_ara",
+                                  lambda soru, k=5: [({"book": "acik-kitap", "p0": 1, "p1": 1, "text": "x"}, 0.50)]), \
+                mock.patch.object(ta, "kelime_ara", lambda soru, k=5: []):
+            out4 = ta.yerel_arama_metni("kararlılık", k=2)
+        self.assertIn("UYARI: anlamsal sonuçlar zayıf (en iyi skor 0.50 < eşik 0.77)", out4)
+        self.assertIn("skor 0.50 (zayıf)", out4)
+
+        # boş sonuç (istisna yok): eşik bilgili uyarı var, 'sonuç bulunamadı' önerisi korunur
+        with self._env_acik(), \
+                mock.patch.object(ta, "anlamsal_ara", lambda soru, k=5: []), \
+                mock.patch.object(ta, "kelime_ara", lambda soru, k=5: []):
+            out5 = ta.yerel_arama_metni("hiçbir şey", k=3)
+        self.assertEqual(out5.count("sonuç bulunamadı"), 2)
+        self.assertIn("UYARI: anlamsal sonuç yok (eşik 0.33)", out5)
+
+    def test_main_tek_ve_repl_zayif_uyari(self):
+        zayif = [({"book": "acik-kitap", "p0": 1, "p1": 1, "text": "ilgisiz sayfa"}, 0.0)]
+        lex = [(3.0, {"book": "acik-kitap", "p0": 2, "p1": 2, "text": "otorotasyon"})]
+        for argv, girdi in ((["--tek", "uçak kararlılığı nedir?", "--llm-yok"], io.StringIO("")),
+                            ([], io.StringIO("uçak kararlılığı nedir?\n:q\n"))):
+            out = io.StringIO()
+            with self._env_acik(), \
+                    mock.patch.dict(os.environ, {}, clear=False), \
+                    mock.patch.object(ta.kp, "device", lambda: "cpu"), \
+                    mock.patch.object(ta.kp, "cpu_hizli", lambda: True, create=True), \
+                    mock.patch.object(ta, "anlamsal_ara", lambda soru, k=5: zayif), \
+                    mock.patch.object(ta, "kelime_ara", lambda soru, k=5: lex):
+                os.environ.pop("KOVAN_LLM_API_KEY", None)
+                rc = ta.main(argv, girdi=girdi, cikti=out)
+            metin = out.getvalue()
+            self.assertEqual(rc, 0)
+            self.assertIn("UYARI: anlamsal sonuçlar zayıf (en iyi skor 0.00 < eşik 0.33)", metin)
+            self.assertIn("(zayıf)", metin)
+            self.assertIn("[L1] acik-kitap", metin)
+
+    def test_cevapla_llm_zayif_semantikte_de_calisir(self):
+        zayif = [({"book": "acik-kitap", "p0": 1, "p1": 1, "text": "ilgisiz"}, 0.0)]
+        native = {
+            "motor": "KOVAN-native", "etiket": "[MOTOR: KOVAN-native]",
+            "text": "Kararlılık [K1] ile açıklanır.", "sources": ["acik-kitap s.1-1 (rr=0.00)"],
+            "sources_note": None, "ret": False, "hata": None, "uyari": None,
+        }
+        with self._env_acik(), \
+                mock.patch.dict(os.environ, {"KOVAN_LLM_API_KEY": "k"}, clear=False), \
+                mock.patch.object(ta, "anlamsal_ara", lambda soru, k=5: zayif), \
+                mock.patch.object(ta, "kelime_ara", lambda soru, k=5: []):
+            with mock.patch.object(ha, "ask_hibrit", return_value=native) as m:
+                out = ta.cevapla("uçak kararlılığı nedir?", k=2)
+        self.assertIn("UYARI: anlamsal sonuçlar zayıf", out)
+        self.assertIn("[MOTOR: KOVAN-native]", out)
+        self.assertIn("Kararlılık [K1] ile açıklanır.", out)
+        self.assertEqual(m.call_count, 1)
+
+    # ---- Visual C++ çalışma zamanı DLL hatası (dostça mesaj; kelime araması çalışır)
+    def test_vc_runtime_hata_mesaji_ve_kelime_aramasi(self):
+        with self._env_acik(), \
+                mock.patch.object(ak, "emb_model", side_effect=OSError("DLL load failed: msvcp140.dll")):
+            with self.assertRaises(RuntimeError) as ctx:
+                ta.anlamsal_ara("kararlılık nedir?", k=2)
+        msg = str(ctx.exception)
+        self.assertIn("PyTorch yüklenemedi", msg)
+        self.assertIn("Visual C++ 2015-2022 x64 Redistributable", msg)
+        self.assertIn("https://aka.ms/vs/17/release/vc_redist.x64.exe", msg)
+        self.assertIn("DLL load failed", msg)
+
+        # rerank_model aşamasında OSError olsa da aynı dostça mesaj
+        class _Emb:
+            def encode(self, texts, normalize_embeddings=True):
+                return np.asarray([[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]], dtype=np.float32)
+        with self._env_acik(), \
+                mock.patch.object(ak, "emb_model", lambda: _Emb()), \
+                mock.patch.object(ak, "rerank_model", side_effect=OSError("DLL load failed")):
+            with self.assertRaises(RuntimeError) as ctx2:
+                ta.anlamsal_ara("kararlılık nedir?", k=2)
+        self.assertIn("Visual C++ 2015-2022 x64 Redistributable", str(ctx2.exception))
+
+        # main --tek: traceback yok, temiz mesaj, kelime araması sonuçları var
+        out = io.StringIO()
+        with self._env_acik(), \
+                mock.patch.dict(os.environ, {}, clear=False), \
+                mock.patch.object(ak, "emb_model", side_effect=OSError("DLL load failed: msvcp140.dll")), \
+                mock.patch.object(ta.kp, "device", lambda: "cpu"), \
+                mock.patch.object(ta.kp, "cpu_hizli", lambda: True, create=True):
+            os.environ.pop("KOVAN_LLM_API_KEY", None)
+            rc = ta.main(["--tek", "kararlılık nedir?", "--llm-yok"], girdi=io.StringIO(""), cikti=out)
+        metin = out.getvalue()
+        self.assertEqual(rc, 0)
+        self.assertIn("PyTorch yüklenemedi — Visual C++ 2015-2022 x64 Redistributable eksik olabilir", metin)
+        self.assertIn("vc_redist.x64.exe", metin)
+        self.assertIn("anlamsal arama atlandı, yalnız kelime araması yapıldı", metin)
+        self.assertIn("[L1] acik-kitap", metin)
+        self.assertNotIn("Traceback", metin)
+        self.assertNotIn("RuntimeError:", metin)
+
+        # REPL: aynı dostça mesaj, ardından :q ile normal çıkış
+        out2 = io.StringIO()
+        with self._env_acik(), \
+                mock.patch.dict(os.environ, {}, clear=False), \
+                mock.patch.object(ak, "emb_model", side_effect=OSError("DLL load failed")), \
+                mock.patch.object(ta.kp, "device", lambda: "cpu"), \
+                mock.patch.object(ta.kp, "cpu_hizli", lambda: True, create=True):
+            os.environ.pop("KOVAN_LLM_API_KEY", None)
+            rc2 = ta.main(["--llm-yok"], girdi=io.StringIO("kararlılık nedir?\n:q\n"), cikti=out2)
+        m2 = out2.getvalue()
+        self.assertEqual(rc2, 0)
+        self.assertIn("PyTorch yüklenemedi", m2)
+        self.assertIn("[L1] acik-kitap", m2)
+        self.assertNotIn("Traceback", m2)
 
 
 if __name__ == "__main__":
