@@ -734,6 +734,24 @@ class TestH3IkinciTur(CevapTemel):
         self.assertIsNone(r["ikinci_tur"].get("lexical_uyari"))
         lr.assert_not_called()
 
+    def test_lexical_atlaninca_ret_sonucu_da_uyari_tasir(self):
+        """Lexical atlandığında ikinci tur eşiğin altında kalsa da (KOVAN-ret) uyarı sonuçta kalır."""
+        zayif = self.hazirla()
+        rr = SahteRR(lambda q, p: 0.04)
+        self.llm_yamala(lambda p: {"text": "phugoid", "seconds": 0.2})
+        with mock.patch.object(LX, "gerekli_mi", return_value=True), \
+                mock.patch.object(LX, "kur", side_effect=RuntimeError("kur bozuk")), \
+                mock.patch.object(HA, "retrieve_kovan", return_value=(zayif, 0.2)), \
+                mock.patch.object(AK, "rerank_model", return_value=rr):
+            r = HA.ask_hibrit("uçak kararlılığı nedir?")
+        self.assertEqual(r["motor"], "KOVAN-ret")
+        self.assertEqual(r["tur"], 2)
+        self.assertTrue(r["ret"])
+        self.assertTrue(r["lexical_uyari"])
+        self.assertIn("lexical arama atlandı", r["lexical_uyari"])
+        self.assertIn("lexical arama atlandı", r["uyari"])
+        self.assertEqual(r["ikinci_tur"]["lexical_uyari"], r["lexical_uyari"])
+
     def test_ceviri_hatasi_vektor_ve_orijinal_terimlerle_devam(self):
         zayif = self.hazirla()
         rr = SahteRR(lambda q, p: 0.78 if "PID controller" in p else 0.04)
