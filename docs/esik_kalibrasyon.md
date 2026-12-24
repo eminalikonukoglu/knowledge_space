@@ -292,3 +292,23 @@ sabahı 90 eserlik koşunun JSON/MD'si yedekten geri yüklendi: `onerilen_esik 0
 [0.2584, 0.4289]; `hybrid_ask.etkin_esik()` → 0,33 'kalibrasyon'). Sınav seti ölçümü bu eşikle
 yapıldı (bkz. `docs/olcum.md` §4-5).
 
+## Dalga 4 ayar seti denemesi (2026-12-24, Ajan 5 — OCR4 verisiyle)
+
+Yeni veriyle (`_all` 87.241 chunk; 4 açık kitap yeniden OCR) ayar seti (`eval/ayar_seti.yaml` 28+22)
+tekrar koşuldu (3 dk 05 sn; ölçüm 182,0 sn; `sorular_dosyasi: ayar_seti.yaml`,
+`sinav_seti_kullanilmadi: true`):
+
+| Öğe | Dalga 4 (2026-12-24) | Dalga 3 (2026-12-23) |
+|---|---|---|
+| in-domain (n=28) | min **0,0715** · p5 0,1681 · medyan 0,9063 · max 0,9932 | aynı |
+| OOD (n=22) | min 0,0001 · medyan 0,0613 · p95 0,5611 · max **0,7475** | aynı |
+| Güvenli aralık / öneri | **yok** / `null` (örtüşme) | yok / `null` |
+| 0,33 ile | in-domain 24/28 native · OOD 19/22 fallback (3 eşik üstü) | aynı |
+
+**Karar:** dağılımlar yine örtüştü → **0,33 korundu**. Örtüşen deneme
+`outputs/logs/esik_kalibrasyon_dalga4_ortusuk.json` + `outputs/logs/esik_kalibrasyon_dalga4_ortusuk.md`
+olarak arşivlendi; `outputs/logs/esik_kalibrasyon.json` ve `outputs/testler/esik_kalibrasyon.md`
+yedekten geri yüklendi (`onerilen_esik 0.33`, aralık [0.2584, 0.4289], 23 Aralık sabahı 90 eserlik
+koşu); `hybrid_ask.etkin_esik()` → 0,33 (`kalibrasyon`). Sınav seti bu eşikle 24 Aralık'ta koşuldu
+(`docs/olcum.md` §11).
+
