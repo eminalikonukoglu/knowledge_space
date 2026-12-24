@@ -11,6 +11,7 @@ Kosu (runtime kokunden):
   python -m unittest discover -s tests -p "test_rerank_pencere.py" -v
 """
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -111,6 +112,13 @@ class TestPencereBol(unittest.TestCase):
 
 
 class TestRerankPuanla(unittest.TestCase):
+    def setUp(self):
+        # Bu sinif NORMAL (pencere bazli) reranker modunu sinar; CPU-only makinede de
+        # KOVAN_CPU_HIZLI otomatigi kapali tutulur (CPU hizli mod testleri: test_paket_modu.py).
+        p = mock.patch.dict(os.environ, {"KOVAN_CPU_HIZLI": "0"})
+        p.start()
+        self.addCleanup(p.stop)
+
     def test_tek_predict_max_skor_ve_ciftler(self):
         q = "phugoid nedir?"
         metinler = [
@@ -170,6 +178,10 @@ class TestRetrievePencereAkisi(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="kovan_rr_"))
         self._saved = (AK.IDXD, AK.CARDSD, AK._CARDS, AK.emb_model, AK.rerank_model)
+        # Normal (pencere bazli) mod; CPU-only makinede KOVAN_CPU_HIZLI=0 ile sabitlenir.
+        p = mock.patch.dict(os.environ, {"KOVAN_CPU_HIZLI": "0"})
+        p.start()
+        self.addCleanup(p.stop)
 
     def tearDown(self):
         AK.IDXD, AK.CARDSD, AK._CARDS, AK.emb_model, AK.rerank_model = self._saved

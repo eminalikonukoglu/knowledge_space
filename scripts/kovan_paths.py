@@ -10,6 +10,8 @@ Ortam degiskenleri (hepsi istege bagli):
   KOVAN_SPACE_NAME  KOVAN_SPACE yokken secilecek petek adi
   KOVAN_MODELS_DIR  model koku             (yoksa HF_HOME, o da yoksa <runtime>/models/hf)
   KOVAN_DEVICE      cuda | cpu             (yoksa otomatik: torch CUDA varsa cuda)
+  KOVAN_CPU_HIZLI   CPU hizli mod: auto (varsayilan; CPU'da acik, CUDA'da kapali) |
+                    1/true/evet/acik/on (zorla ac) | 0/false/off/hayir/no (zorla kapat)
   KOVAN_ENV_FILE    oncelikli .env dosyasi
   KOVAN_MODEL_DIR   (uyumluluk) tek model klasoru / ek arama koku
   KOVAN_RAM_LIMIT_GB  surec basina RAM butcesi (GB; or. 4). Tanimliysa: agir isler oncesi
@@ -32,7 +34,7 @@ __all__ = [
     "RUNTIME_ROOT", "SPACES_DIR", "MODEL_EMB_REPO", "MODEL_RERANKER_REPO",
     "spaces_dir", "space_root", "hf_home", "hub_cache",
     "resolve_model_dir", "embedding_model_dir", "reranker_model_dir",
-    "device", "torch_device", "ensure_dir", "ensure_dirs",
+    "device", "torch_device", "cpu_hizli", "ensure_dir", "ensure_dirs",
     "env_file", "env_files",
     "ram_limit_gb", "ram_durum", "ram_uygun", "ram_bekci_baslat", "ram_sert_limit_uygula",
 ]
@@ -284,6 +286,43 @@ def torch_device():
     """torch.device nesnesi (torch kurulu degilse ImportError)."""
     import torch
     return torch.device(device())
+
+
+# ---------------------------------------------------------- CPU hizli mod (KOVAN_CPU_HIZLI)
+_CPU_HIZLI_ACIK = ("1", "true", "evet", "acik", "on")
+_CPU_HIZLI_KAPALI = ("0", "false", "off", "hayir", "no")
+
+
+def _tr_ascii_kucuk(s):
+    return (str(s or "").strip().lower()
+            .replace("ı", "i").replace("i̇", "i").replace("İ", "i")
+            .replace("ç", "c").replace("ş", "s").replace("ö", "o")
+            .replace("ü", "u").replace("ğ", "g"))
+
+
+def cpu_hizli():
+    """CPU hizli mod acik mi? (KOVAN_CPU_HIZLI ortam degiskeni)
+
+    - Deger yok / bos / "auto" (ya da taninmayan bir deger): device() != "cuda"
+      (yani GPU yoksa/CPU secildiyse otomatik ACIK, CUDA varsa otomatik KAPALI).
+    - "0", "false", "off", "hayir", "no": False (CPU'da da kapatir).
+    - "1", "true", "evet", "acik", "on": True (GPU'da da zorla acar).
+    - Baska deger: auto gibi davranilir.
+
+    CPU hizli modda cevap hatti daha az reranker adayi (cand=12) ve tek reranker
+    penceresi kullanir; torch CPU iplik sayisi da sinirlanir (bkz. ask_kovan.py).
+    """
+    v = _tr_ascii_kucuk(os.environ.get("KOVAN_CPU_HIZLI", ""))
+    if v and v != "auto":
+        if v in _CPU_HIZLI_KAPALI:
+            return False
+        if v in _CPU_HIZLI_ACIK:
+            return True
+    try:
+        dev = str(device() or "").strip().lower()
+    except Exception:
+        return True
+    return not dev.startswith("cuda")
 
 
 # ------------------------------------------------------------------ yardimcilar
