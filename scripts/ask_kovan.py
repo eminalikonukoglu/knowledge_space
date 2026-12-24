@@ -4,6 +4,10 @@ soru -> bge-m3 vektor arama (top 24) -> bge-reranker (700/350 kar pencere, top_k
      -> LLM'e alintili pasajlar (baglam butcesi config'ten; varsayilan ~4000/8000 token)
      -> cevap + kaynak listesi
 
+CPU hizli mod (KOVAN_CPU_HIZLI; kovan_paths.cpu_hizli()): CPU'da otomatik acik, GPU'da kapali.
+Acikken retrieve 12 aday ister (KOVAN_CPU_CAND 4-24 ile ezilebilir), rerank_puanla pencere
+bolmeden tek pencere kullanir, torch CPU iplik sayisi CPU_HIZLI_IPLIK'e sabitlenir.
+
 Ayarlar (<petek>/config.yaml; dosya yoksa/gecersizse varsayilan + uyari — ayarlar()):
   engine                     : graphrag (varsayilan; KOVAN ikinci arama turu) | lightrag
   reranker.top_k_after       : cevaba girecek en iyi chunk sayisi (varsayilan 5)
@@ -59,6 +63,21 @@ KAR_PER_TOKEN = 4
 # pencerelere bolunur, tum (soru, pencere) ciftleri tek predict'te skorlanir; aday skoru = max.
 RERANK_PENCERE_KAR = 700
 RERANK_ADIM_KAR = 350
+
+# --- CPU hizli mod (KOVAN_CPU_HIZLI; kovan_paths.cpu_hizli()) -------------------------
+# GPU'suz PC'de anlamsal arama saniyelerce suruyor (reranker CPU'da pahali). CPU hizli modda:
+#   - retrieve varsayilan aday sayisi 24 yerine 12 (KOVAN_CPU_CAND ile 4-24 arasi ezilebilir)
+#   - rerank_puanla pencereye bolmez: metin basina TEK pencere ([metin]) -> cand=12 tek predict
+#   - torch CPU iplik sayisi CPU_HIZLI_IPLIK'e sabitlenir (ilk model yuklemesinde bir kez)
+# GPU modunda (cpu_hizli() kapali) hicbir davranis degismez.
+CAND_VARSAYILAN = 24
+CAND_CPU_HIZLI = 12
+CPU_CAND_ENV = "KOVAN_CPU_CAND"
+CPU_CAND_ALT = 4
+CPU_CAND_UST = 24
+# aero-control CPU iplik deneyi (tek pencere cand=12; 8/12/16/20/28 -> genel medyan
+# 6.45/6.04/4.17/3.68/3.91 sn): 20 en iyi; mantiksal cekirdek sayisini asmaz (asagida).
+CPU_HIZLI_IPLIK = 20
 
 # --- H15: config.yaml ayarlari -------------------------------------------------
 TOP_K_VARSAYILAN = 5
@@ -367,17 +386,21 @@ def pencere_bol(text, W=RERANK_PENCERE_KAR, stride=RERANK_ADIM_KAR):
 def rerank_puanla(rr, q, metinler):
     """Reranker'i pencere bazli calistirir (saf yardimci; rr.predict disinda yan etki yok).
 
-    Her metin pencere_bol ile W=700/adim=350 pencerelere bolunur; tum (q, pencere) ciftleri TEK
-    rr.predict(pairs, show_progress_bar=False) cagrisinda skorlanir. Donen skor her metin icin
-    pencerelerinin MAKSIMUMUDUR (uzun chunk'in kuyrugundaki kanit 512 token sinirina takilmaz).
+    Normal mod: her metin pencere_bol ile W=700/adim=350 pencerelere bolunur; tum (q, pencere)
+    ciftleri TEK rr.predict(pairs, show_progress_bar=False) cagrisinda skorlanir. Donen skor her
+    metin icin pencerelerinin MAKSIMUMUDUR (uzun chunk'in kuyrugundaki kanit 512 token sinirina
+    takilmaz).
+    CPU hizli mod (kovan_paths.cpu_hizli()): pencere bolme yok; her metin tek parca ([metin])
+    olarak skorlanir (pairs == len(metinler), skor = tam metnin skoru).
     Donen: float listesi, uzunluk = len(metinler).
     """
     metinler = list(metinler)
     if not metinler:
         return []
+    tek_pencere = kp.cpu_hizli()
     pairs, araliklar = [], []
     for metin in metinler:
-        parcalar = pencere_bol(metin)
+        parcalar = [metin or ""] if tek_pencere else pencere_bol(metin)
         bas = len(pairs)
         pairs.extend((q, p) for p in parcalar)
         araliklar.append((bas, len(pairs)))
@@ -389,9 +412,41 @@ def rerank_puanla(rr, q, metinler):
     return out
 
 
+_CPU_IPLIK_UYGULANDI = False
+
+
+def cpu_hizli_iplik_sayisi():
+    """CPU hizli modda torch'a verilecek iplik sayisi: CPU_HIZLI_IPLIK, cekirdek sayisini asmaz."""
+    try:
+        n = int(os.cpu_count() or CPU_HIZLI_IPLIK)
+    except Exception:
+        n = CPU_HIZLI_IPLIK
+    return max(1, min(int(CPU_HIZLI_IPLIK), n))
+
+
+def cpu_hizli_iplik_ayarla():
+    """CPU hizli modda torch CPU iplik sayisini ayarlar (ilk model yuklemesinde bir kez).
+
+    CPU hizli mod kapaliysa (GPU yolu) hicbir sey yapmaz; torch ancak gerektiginde yuklenir.
+    """
+    global _CPU_IPLIK_UYGULANDI
+    if not kp.cpu_hizli():
+        return False
+    if _CPU_IPLIK_UYGULANDI:
+        return True
+    _CPU_IPLIK_UYGULANDI = True
+    try:
+        import torch
+        torch.set_num_threads(cpu_hizli_iplik_sayisi())
+    except Exception:
+        pass
+    return True
+
+
 def rerank_model():
     global MODEL_RR
     if MODEL_RR is None:
+        cpu_hizli_iplik_ayarla()
         from sentence_transformers import CrossEncoder
         rr_dir = str(kp.reranker_model_dir())
         MODEL_RR = CrossEncoder(rr_dir, device=kp.device(), max_length=512)
@@ -404,6 +459,7 @@ _MODEL_EMB_OBJ = None
 def emb_model():
     global _MODEL_EMB_OBJ
     if _MODEL_EMB_OBJ is None:
+        cpu_hizli_iplik_ayarla()
         from sentence_transformers import SentenceTransformer
         emb_dir = str(MODEL_EMB or kp.embedding_model_dir())
         _MODEL_EMB_OBJ = SentenceTransformer(emb_dir, device=kp.device())
@@ -411,12 +467,43 @@ def emb_model():
     return _MODEL_EMB_OBJ
 
 
-def retrieve(q, top_k=None, cand=24):
-    """Vektor arama + reranker; top_k None ise config.yaml reranker.top_k_after (yoksa 5)."""
+def _cpu_cand_env():
+    """KOVAN_CPU_CAND (4-24 tam sayi); tanimsiz/gecersiz/aralik disi ise None."""
+    ham = (os.environ.get(CPU_CAND_ENV, "") or "").strip()
+    if not ham:
+        return None
+    try:
+        x = int(ham)
+    except ValueError:
+        return None
+    if x < CPU_CAND_ALT or x > CPU_CAND_UST:
+        return None
+    return x
+
+
+def aday_sayisi(cand=None):
+    """retrieve'in reranker'a verecegi aday sayisi.
+
+    cand acikca verilmisse ona uyulur. Verilmemisse: CPU hizli modda CAND_CPU_HIZLI (12),
+    KOVAN_CPU_CAND (4-24) gecerliyse onu ezer; normal modda CAND_VARSAYILAN (24).
+    """
+    if cand is not None:
+        return int(cand)
+    if kp.cpu_hizli():
+        return _cpu_cand_env() or CAND_CPU_HIZLI
+    return CAND_VARSAYILAN
+
+
+def retrieve(q, top_k=None, cand=None):
+    """Vektor arama + reranker; top_k None ise config.yaml reranker.top_k_after (yoksa 5).
+
+    cand None ise aday_sayisi() (normal 24; CPU hizli modda 12 / KOVAN_CPU_CAND).
+    """
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     if top_k is None:
         top_k = ayarlar()["top_k"]
+    cand = aday_sayisi(cand)
     E = np.load(IDXD / "_all.npy")
     with open(IDXD / "_all.meta.jsonl", encoding="utf-8") as f:
         meta = [json.loads(l) for l in f if l.strip()]
