@@ -282,6 +282,8 @@ _RET_KARSITLIK_RE = re.compile(
     r"|(?:yanlis|hatali|gecersiz|eksik|yaniltici|kuskulu|supheli|tutarsiz|aksine|tersine)\b"
     r"|(?:diyemeyiz|diyemem|diyemezsin\w*|denemez|denilemez|soylenemez|soylenemeyecegi|"
     r"denilemeyecegi|dusunulemez|sanilamaz)\b"
+    r"|(?:gibi\s+)?(?:gorunse|gorunmekle)\s+(?:de|birlikte)\b"
+    r"|(?:gibi\s+)?sanilsa\s+da\b"
     r"|degil\w*\b"
     r"|(?:not|never)\s+(?:be\s+)?(?:correct|true|accurate|right|valid|the\s+case)\b"
     r"|(?:is|would\s+be)\s+(?:wrong|incorrect|inaccurate|false|misleading)\b"

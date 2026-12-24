@@ -281,6 +281,8 @@ class TestRetBaglamDuyarli(unittest.TestCase):
         "Kaynaklarda yok değildir; phugoid hız ve yunuslama salınımıdır [K2].",
         "Kaynaklarda yok söylenemez; [K1] bunu açıklar.",
         "Kaynaklarda yok öyle değil; [K1] phugoid'i anlatır.",
+        "Kaynaklarda yok gibi görünse de phugoid hız salınımıdır [K1].",
+        "Kaynaklarda yok sanılsa da [K1] bunu açıklar.",
     )
 
     def test_karsitlik_baglaminda_ret_degil(self):

@@ -58,10 +58,16 @@ class RamLimitTests(unittest.TestCase):
         self.assertGreaterEqual(d["rss_gb"], 0)
 
     def test_bekci_thread(self):
-        kp.ram_bekci_baslat(limit_gb=1000.0)
-        self.assertIsNotNone(kp._RAM_BEKCI["thread"])
-        # ikinci cagri yeni thread baslatmaz
-        self.assertFalse(kp.ram_bekci_baslat(limit_gb=1000.0))
+        # Ortamdan bagimsiz: baska test modulu (test_marker_dilimli) import sirasinda
+        # KOVAN_RAM_LIMIT_BEKCI=0 koyabildiginden burada acikca "1" verilir.
+        eski = kp._RAM_BEKCI["thread"]
+        self.addCleanup(kp._RAM_BEKCI.__setitem__, "thread", eski)
+        kp._RAM_BEKCI["thread"] = None
+        with mock.patch.dict(os.environ, {"KOVAN_RAM_LIMIT_BEKCI": "1"}):
+            kp.ram_bekci_baslat(limit_gb=1000.0)
+            self.assertIsNotNone(kp._RAM_BEKCI["thread"])
+            # ikinci cagri yeni thread baslatmaz
+            self.assertFalse(kp.ram_bekci_baslat(limit_gb=1000.0))
 
     @unittest.skipUnless(os.name == "nt", "sert limit (Job Object) yalniz Windows")
     def test_sert_limit_alt_surecte_commit_tavani(self):

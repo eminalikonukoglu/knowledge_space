@@ -932,8 +932,19 @@ class TestChunkBook(unittest.TestCase):
             md = _md_yaz(self.tmp / "cleaned", "sentetik", sayfalar)
             ch = BVI.chunk_book(md)
             self.assertTrue(all(0 < len(t) <= BVI.MAX_CHARS for *_, t in ch))
-            self.assertEqual(_norm_ws("\n\n".join(t for *_, t in ch)),
-                             _norm_ws("\n\n".join(t for _, t in sayfalar)))
+            a_metin = _norm_ws("\n\n".join(t for *_, t in ch))
+            b_metin = _norm_ws("\n\n".join(t for _, t in sayfalar))
+            if a_metin != b_metin:
+                # MAX_CHARS'tan uzun bosluksuz dizi ("a"*1300) zorunlu karakter bolunmesiyle
+                # parcalanir; chunk sinirindaki "\n\n" normalize edilince bosluk gibi gorunur.
+                # Icerik (bosluksuz karakter dizisi) yine birebir korunur (gercek cleaned daliyla ayni kural).
+                self.assertTrue(any(len(w) > BVI.MAX_CHARS for _, t in sayfalar for w in t.split()),
+                                "icerik kaybi (uzun bosluksuz dizi yokken fark)")
+                self.assertEqual(re.sub(r"\s+", "", "\n\n".join(t for *_, t in ch)),
+                                 re.sub(r"\s+", "", "\n\n".join(t for _, t in sayfalar)),
+                                 "icerik kaybi (bosluksuz karsilastirma)")
+            else:
+                self.assertEqual(a_metin, b_metin, "icerik kaybi")
             return
         toplam = 0
         uzunluklar = []
