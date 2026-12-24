@@ -348,6 +348,7 @@ class LexicalIndeksTests(unittest.TestCase):
         self.assertIn("atıf: [K: kitap, s.X]", out)
         self.assertIn("def chunk_book", out)  # bağlam (make_context) tokenizer üzerinden bulunur
         self.assertRegex(out.rstrip().splitlines()[-1], r"^\[~\d+ token\]$")
+        self.assertNotIn("lexical indeks taze değil", out)  # hızlı yolda yavaş-yol notu yok
         # --k 1: "ilk 1 / 2" satırı
         rc, out, err = self._search("search", "chunk_book", "--kind", "code", "--k", "1")
         self.assertEqual(rc, 0, err)
@@ -396,11 +397,42 @@ class LexicalIndeksTests(unittest.TestCase):
             return ""
         self.assertEqual(ilk_satir(out_f), ilk_satir(out_slow))
         self.assertEqual(ilk_satir(out_slow), "kod-b s.1 [kind=py] · L10-L14")
+        # yavaş yolda görünür not (yalnız yavaş yolda): sebep + kurulum komutu
+        self.assertIn("not: lexical indeks taze değil", out_slow)
+        self.assertIn("lexical db yok", out_slow)
+        self.assertIn("yavaş BM25 yolu kullanıldı", out_slow)
+        self.assertIn("python scripts/lexical_indeks.py", out_slow)
+        self.assertNotIn("lexical indeks taze değil", out_f)
         # fallback camelCase de çalışır
         rc2, out2, err2 = self._search("search", "getHTTPResponse")
         self.assertEqual(rc2, 0, err2)
         self.assertIn("kod-b", out2)
         self.assertIn("[kind=py]", out2)
+
+    def test_explore_search_yavas_yol_uyarisi_eski_ve_fts5_yok(self):
+        sp = self.space
+        # 1) db eski (içerik imzası değişmiş: meta'ya satır eklendi, db tazelenmedi) → yavaş yol + not
+        LI.kur(sp, sessiz=True)
+        write_meta(sp, ROWS + [{"book": "yeni-k", "p0": 1, "p1": 1, "text": "phugoid yeni satir",
+                                 "kind": "book", "loc": "s.1"}])
+        self.assertTrue(LI.gerekli_mi(sp))
+        rc, out, err = self._search("search", "phugoid")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("not: lexical indeks taze değil", out)
+        self.assertIn("kaynak içeriği değişmiş", out)
+        self.assertIn("yavaş BM25 yolu kullanıldı", out)
+        self.assertIn("lexical_indeks.py", out)
+        self.assertIn("3 eşleşme", out)   # yeni satır dahil 3 phugoid (kitap-a 2 + yeni-k 1)
+        # 2) FTS5 yok → hızlı yol kapalı; not nedeni (FTS5) yazar, sonuçlar yavaş yoldan gelir
+        LI.kur(sp, sessiz=True)
+        with mock.patch.object(LI, "fts5_destekli", return_value=False):
+            rc, out, err = self._search("search", "phugoid")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("not: lexical indeks taze değil", out)
+        self.assertIn("FTS5", out)
+        self.assertIn("yavaş BM25 yolu kullanıldı", out)
+        self.assertIn("3 eşleşme", out)
+        self.assertNotIn("lexical_indeks.py", out)   # FTS5 yoksa kurulum önerilmez
 
     def test_explore_search_meta_yoksa_hata(self):
         bos = self.tmp / "bos_space"
