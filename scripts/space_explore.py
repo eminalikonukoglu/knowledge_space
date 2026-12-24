@@ -664,7 +664,11 @@ def make_context(orig, qset, width=CONTEXT_CHARS):
 
 
 def cmd_search(space, query, k, budget, kind_filter=None):
-    """Lexical arama: `index/lexical.sqlite` (FTS5) güncelse hızlı yol; değilse eski BM25 (fallback)."""
+    """Lexical arama: `index/lexical.sqlite` (FTS5) güncelse hızlı yol; değilse eski BM25 (fallback).
+
+    Yavaş yola düşüldüğünde (db yok/eski/FTS5 yok/hata) çıktıya görünür bir `not:` satırı eklenir:
+    neden + `Kurmak için: python scripts/lexical_indeks.py <space>` (FTS5 yoksa neden ayrıca yazılır).
+    """
     t0 = time.time()
     mfs = meta_files(space)
     if not mfs:
@@ -687,21 +691,34 @@ def cmd_search(space, query, k, budget, kind_filter=None):
     top = []
     matched_count = 0
     hizli = False
-    # 1) FTS5 hızlı yolu (lazy import; db yok/eski/hata → sessizce fallback)
+    yavas_neden = None
+    # 1) FTS5 hızlı yolu (lazy import; db yok/eski/FTS5 yok/hata → eski yavaş BM25'e düşer + görünür not)
     try:
         import lexical_indeks as li
-        if li.db_hazir_mi(space):
-            res = li.ara(space, qterms, k=k, kind=kind_filter)
-            N = int(res.get("N") or 0)
-            df_res = res.get("df") if isinstance(res.get("df"), dict) else {}
-            df = {t: int(df_res.get(t, 0) or 0) for t in qterms}
-            matched_count = int(res.get("eslesen") or 0)
-            top = list(res.get("top") or [])
-            hizli = True
-    except Exception:
-        hizli = False
+    except Exception as e:
+        li = None
+        yavas_neden = f"lexical modülü yüklenemedi ({type(e).__name__}: {e})"
+    if li is not None:
+        try:
+            if not li.fts5_destekli():
+                yavas_neden = "sqlite FTS5 yok"
+            elif not li.db_yolu(space).is_file():
+                yavas_neden = "lexical db yok"
+            elif li.gerekli_mi(space):
+                yavas_neden = "kaynak içeriği değişmiş (db eski)"
+            else:
+                res = li.ara(space, qterms, k=k, kind=kind_filter)
+                N = int(res.get("N") or 0)
+                df_res = res.get("df") if isinstance(res.get("df"), dict) else {}
+                df = {t: int(df_res.get(t, 0) or 0) for t in qterms}
+                matched_count = int(res.get("eslesen") or 0)
+                top = list(res.get("top") or [])
+                hizli = True
+        except Exception as e:
+            hizli = False
+            yavas_neden = f"lexical arama hatası ({type(e).__name__}: {e})"
     if not hizli:
-        # 2) eski yol: _all.meta.jsonl satır satır BM25 (db yoksa/eskiyse/hatalıysa)
+        # 2) eski yol: _all.meta.jsonl satır satır BM25 (db yoksa/eskiyse/FTS5 yoksa/hatalıysa)
         N = 0
         total_len = 0
         df = {t: 0 for t in qterms}
@@ -750,6 +767,15 @@ def cmd_search(space, query, k, budget, kind_filter=None):
     head = (f"sorgu: \"{clean_text(query)}\" · {fmt_n(N)} chunk{kind_head} · terimler: {term_str} · "
             f"{fmt_n(matched_count)} eşleşme · {elapsed:.2f} sn")
     lines = [head]
+    if not hizli:
+        # Yalnız yavaş yolda: lexical indeksin neden kullanılamadığını görünür kıl (sessiz yavaşlama yok).
+        neden = yavas_neden or "kaynak içeriği değişmiş ya da db yok"
+        if neden == "sqlite FTS5 yok":
+            lines.append("not: lexical indeks taze değil (sqlite FTS5 yok); yavaş BM25 yolu kullanıldı — "
+                         "bu Python'un sqlite3'ü FTS5 desteklemiyor, lexical indeks kurulamaz.")
+        else:
+            lines.append(f"not: lexical indeks taze değil ({neden}); yavaş BM25 yolu kullanıldı. "
+                         f"Kurmak için: python scripts/lexical_indeks.py {space}")
     if not top:
         lines += [
             "Bulunamadı: sorgudaki terimlerin hiçbiri chunk metinlerinde geçmiyor (lexical arama).",

@@ -25,6 +25,7 @@ Tüm çıktılar UTF-8'dir; `generated_at` dışında deterministiktir ve tekrar
 import argparse
 import json
 import re
+import sqlite3
 import sys
 import time
 import unicodedata
@@ -497,6 +498,57 @@ def meta_files(space):
     if allm.exists():
         return [allm]
     return sorted(vec.glob("*.meta.jsonl")) if vec.exists() else []
+
+
+def _lexical_chunk_sayisi(space):
+    """index/lexical.sqlite meta.chunk değeri (salt okunur); db yoksa/okunamazsa None."""
+    db = Path(space) / "index" / "lexical.sqlite"
+    if not db.is_file():
+        return None
+    try:
+        con = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            row = con.execute("SELECT deger FROM meta WHERE anahtar = 'chunk'").fetchone()
+        finally:
+            con.close()
+        if not row or row[0] is None:
+            return None
+        return int(row[0])
+    except Exception:
+        return None
+
+
+def local_counts(space):
+    """Yerel peteğin TÜM sayımları (paylaşım filtresi / kimlikler.json uygulanmaz).
+
+    Dönen: {"books": int, "chunks": int, "entities": int|None, "relations": int|None,
+            "cards": int|None, "lexical_chunks": int|None}
+    - books: cleaned/<slug>/<slug>.md olan eser klasörü sayısı (tüm türler)
+    - chunks: index/vector/_all.meta.jsonl satır sayısı; yoksa per-book *.meta.jsonl toplamı
+    - entities/relations/cards: ilgili jsonl dosyasının satır sayısı (dosya yoksa None)
+    - lexical_chunks: index/lexical.sqlite meta.chunk değeri (db yoksa None)
+    """
+    space = Path(space)
+    books = 0
+    cl = space / "cleaned"
+    if cl.is_dir():
+        try:
+            books = sum(1 for d in cl.iterdir() if d.is_dir() and (d / f"{d.name}.md").is_file())
+        except OSError:
+            books = 0
+    chunks = sum(count_lines(m) for m in meta_files(space))
+    logs = space / "outputs" / "logs"
+    ents_p = logs / "graph_entities_clean.jsonl"
+    edges_p = logs / "graph_edges_clean.jsonl"
+    cards_p = space / "index" / "fact_cards" / "cards.jsonl"
+    return {
+        "books": books,
+        "chunks": chunks,
+        "entities": count_lines(ents_p) if ents_p.is_file() else None,
+        "relations": count_lines(edges_p) if edges_p.is_file() else None,
+        "cards": count_lines(cards_p) if cards_p.is_file() else None,
+        "lexical_chunks": _lexical_chunk_sayisi(space),
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -1110,6 +1162,22 @@ def main(argv=None):
         "outputs": round(dir_size(space / "outputs") / 1048576, 1),
     }
 
+    # --- 5b) lexical (FTS5) indeksi: meta içerik imzası değiştiyse tazele (hata paketi bozmaz) ---
+    # Paket dosyaları/manifest yazılmadan önce koşar: manifest.local_counts.lexical_chunks güncel
+    # db'yi göstersin ve ilk koşu ile ikinci koşu (idempotentlik) aynı sayıyı yazsın.
+    try:
+        import lexical_indeks as _lex
+        if _lex.gerekli_mi(space):
+            r_lex = _lex.kur(space, sessiz=True)
+            if not r_lex.get("atlandi") and not r_lex.get("guncel"):
+                print(f"lexical: {fmt_n(int(r_lex.get('chunk', 0)))} chunk · {r_lex.get('boyut_mb', 0.0):.1f} MB · "
+                      f"{r_lex.get('sure_sn', 0.0):.2f} sn -> index/lexical.sqlite", flush=True)
+    except Exception as e:
+        print(f"uyarı: lexical indeks kurulamadı: {type(e).__name__}: {e}", flush=True)
+
+    # Yerel petek sayımları: paylaşım filtresi DAHİL (manifest.counts paylaşılan paket kapsamıdır).
+    lc = local_counts(space)
+
     # --- 6) notlar -----------------------------------------------------------
     notes = []
     meta_toc_books = sorted(b for b, i in toc_info.items() if i.get("meta_rows", 0) > 0)
@@ -1183,7 +1251,16 @@ def main(argv=None):
         notes.append(f"uyarı: bozuk/okunamayan _meta.json ({len(meta_warnings)}) → 'book' sayıldı: "
                      + "; ".join(meta_warnings) + ".")
     notes.append("lexical: index/lexical.sqlite (SQLite FTS5) — space_explore search hızlı yolu; "
-                 "space_pack meta dosyalarının imzası değişince tazeler; db yoksa eski BM25 fallback.")
+                 "space_pack meta dosyalarının içerik imzası değişince tazeler; db yoksa eski BM25 fallback.")
+
+    def _lc_fmt(v):
+        return fmt_n(v) if isinstance(v, int) and not isinstance(v, bool) else "yok"
+
+    notes.append(
+        f"yerel indeks (paylaşım filtresi dahil): {fmt_n(lc['books'])} eser, {fmt_n(lc['chunks'])} chunk, "
+        f"{_lc_fmt(lc['entities'])} varlık, {_lc_fmt(lc['relations'])} ilişki, {_lc_fmt(lc['cards'])} kart — "
+        f"manifest 'counts' paylaşılan paket kapsamıdır ({fmt_n(counts['books'])} eser/{fmt_n(counts['chunks'])} chunk)."
+    )
     if haric:
         notes.append(f"paylaşım dışı: {len(haric)} eser (kimlikler.json kullanım koşulu 'kisisel'/'belirsiz') "
                      "paylaşılan pakete (manifest, space_map, SPACE_GUIDE, README, toc.jsonl, entity_index.tsv) "
@@ -1216,6 +1293,7 @@ def main(argv=None):
         "generated_at": generated_at,
         "generator": GENERATOR,
         "counts": counts,
+        "local_counts": lc,
         "kinds": kinds,
         "sizes_mb": sizes_mb,
         "layers": layers,
@@ -1466,17 +1544,6 @@ def main(argv=None):
 
     readme_path = space / "README.md"
     write_text(readme_path, build_readme(guide_vals))
-
-    # --- 8b) lexical (FTS5) indeksi: meta imzası değiştiyse tazele (hata paketi bozmaz) ---
-    try:
-        import lexical_indeks as _lex
-        if _lex.gerekli_mi(space):
-            r_lex = _lex.kur(space, sessiz=True)
-            if not r_lex.get("atlandi") and not r_lex.get("guncel"):
-                print(f"lexical: {fmt_n(int(r_lex.get('chunk', 0)))} chunk · {r_lex.get('boyut_mb', 0.0):.1f} MB · "
-                      f"{r_lex.get('sure_sn', 0.0):.2f} sn -> index/lexical.sqlite", flush=True)
-    except Exception as e:
-        print(f"uyarı: lexical indeks kurulamadı: {type(e).__name__}: {e}", flush=True)
 
     # --- 9) özet -------------------------------------------------------------
     def kb(p):

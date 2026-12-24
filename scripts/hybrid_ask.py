@@ -9,6 +9,8 @@ Akis (varsayilan motor = graphrag; config.yaml engine / KOVAN_MOTOR / --motor):
   3) rr <  esik : IKINCI ARAMA TURU (LightRAG degil):
        (a) Turkce sorgu -> LLM ile Ingilizce arama terimleri (hata/zaman asiminda atla)
        (b) FTS5 kelime aramasi (lexical_indeks; index/lexical.sqlite) terimler + orijinal sorgu
+           - db yok/eskiyse kurulur; kurulamaz/aranamazsa lexical atlanir ve sonuca "lexical_uyari"
+             yazilir ("lexical arama atlandı: ..."; `uyari` alanina da birlesir, run_one basar)
        (c) graf komsusu fact-card'lar (index/fact_cards/cards.jsonl + outputs/logs/graph_edges_clean.jsonl)
        (d) tum adaylar reranker ile yeniden siralanir (q + Ingilizce terimler, max)
        (e) yeterliyse KOVAN-native (2. tur); hala esik altindaysa durust RET [MOTOR: KOVAN-ret]
@@ -372,24 +374,40 @@ def arama_terimleri(q, cevrilmis=None):
     return out[:16]
 
 
-def lexical_adaylar(terimler, k=LEXICAL_K, root=None):
-    """FTS5 kelime aramasi (lexical_indeks.ara): [(meta, bm25_skor)]. Hata/db yoksa []."""
+def lexical_adaylar(terimler, k=LEXICAL_K, root=None, uyari=None):
+    """FTS5 kelime aramasi (lexical_indeks.ara): [(meta, bm25_skor)].
+
+    Db yok/eskiyse once `lexical_indeks.kur(kok, sessiz=True)` denenir; yine kullanilamiyorsa
+    (kur hata verdi / db yok / `ara` istisna) lexical arama atlanir. `uyari` listesi verilmisse
+    `"lexical arama atlandı: <neden>"` eklenir ve [] doner; `uyari` None ise eski davranis (sessiz []).
+    """
     kok = Path(root) if root is not None else ROOT
     terimler = [str(t) for t in dict.fromkeys(terimler or []) if str(t).strip()]
     if not terimler:
         return []
+
+    def _uyar(neden):
+        if uyari is not None:
+            uyari.append(f"lexical arama atlandı: {neden}")
+
     try:
         import lexical_indeks as lx
         db = lx.db_yolu(kok)
+        if not lx.fts5_destekli():
+            _uyar("sqlite FTS5 yok")
+            return []
         if not db.is_file() or lx.gerekli_mi(kok):
             try:
                 lx.kur(kok, sessiz=True)
-            except Exception:
-                pass
-        if not db.is_file():
-            return []
+            except Exception as e:
+                _uyar(f"lexical indeks kurulamadı ({type(e).__name__}: {e})")
+                return []
+            if not db.is_file():
+                _uyar("lexical db yok (kaynak meta dosyası bulunamadı)")
+                return []
         r = lx.ara(kok, terimler, k=max(1, int(k)))
-    except Exception:
+    except Exception as e:
+        _uyar(f"lexical arama hatası ({type(e).__name__}: {e})")
         return []
     out = []
     for skor, _idx, m in (r.get("top") or []):
@@ -570,6 +588,7 @@ def ikinci_tur(q, hits, root=None):
       terimler      : FTS5'te kullanilan terimler
       ceviri        : LLM cevirisinden gelen terimler (basarisizsa None)
       lexical_sayisi: lexical'ten gelen aday sayisi
+      lexical_uyari : lexical arama atlandiysa uyari metni ("lexical arama atlandı: ..."), yoksa None
       kart_sayisi   : graf kart sayisi
       rerank_ok     : reranker calisti mi
     """
@@ -577,7 +596,9 @@ def ikinci_tur(q, hits, root=None):
     ceviri = ceviri_terimleri(q)
     terimler = arama_terimleri(q, ceviri)
     dis = _kullanilamaz(kok)
-    lex = lexical_adaylar(terimler, k=LEXICAL_K, root=kok) if terimler else []
+    uyarilar = []
+    lex = lexical_adaylar(terimler, k=LEXICAL_K, root=kok, uyari=uyarilar) if terimler else []
+    lexical_uyari = "; ".join(dict.fromkeys(uyarilar)) if uyarilar else None
     if dis:
         lex = [(mt, sc) for mt, sc in lex if str(mt.get("book") or "").strip() not in dis]
     kartlar = graf_komsu_kartlari(q, ceviri, root=kok)
@@ -635,6 +656,7 @@ def ikinci_tur(q, hits, root=None):
     kaynaklar = ["+".join(sorted(e["kaynak"])) for _k, e in secili]
     return {"hits": cikti_hits, "kaynaklar": kaynaklar, "cards": kartlar,
             "terimler": terimler, "ceviri": ceviri, "lexical_sayisi": len(lex),
+            "lexical_uyari": lexical_uyari,
             "kart_sayisi": len(kartlar), "rerank_ok": rerank_ok}
 
 
@@ -647,7 +669,7 @@ def _hata_sonucu(motor, etiket, hata, text, best_rr, ret_s, t0, fallback, tur, y
             "ret_s": round(ret_s, 1), "gen_s": gen_s, "wall_s": round(time.time() - t0, 1),
             "text": text, "sources": [], "sources_note": sources_note,
             "fallback": bool(fallback), "ret": motor in ("RED", "KOVAN-ret"),
-            "gecersiz_atif": [], "gecerli": False, "uyari": None, "hata": hata,
+            "gecersiz_atif": [], "gecerli": False, "uyari": None, "lexical_uyari": None, "hata": hata,
             "tur": tur, "yol": yol, "kaynak_turu": []}
 
 
@@ -708,7 +730,7 @@ def _native_uret(q, hits, best_rr, ret_s, t0, fallback, tur=1, ek_kartlar=None, 
             "ret_s": round(ret_s, 1), "gen_s": gen_s, "wall_s": round(time.time() - t0, 1),
             "text": txt, "sources": kaynak_listesi, "sources_note": sources_note,
             "fallback": bool(fallback), "ret": bool(ret), "gecersiz_atif": list(gecersiz),
-            "gecerli": bool(not ret and not gecersiz), "uyari": uyari, "hata": None,
+            "gecerli": bool(not ret and not gecersiz), "uyari": uyari, "lexical_uyari": None, "hata": None,
             "tur": tur, "yol": ("ret" if ret else ("ikinci-tur" if tur == 2 else "native")),
             "kaynak_turu": list(kaynak_turu or [])}
 
@@ -750,7 +772,18 @@ def _lightrag_dali(q, best_rr, ret_s, t0, root):
             "text": lr_txt, "sources": [],
             "sources_note": "Bu motor sayfa kanıtı vermiyor (LightRAG); KOVAN'ın elenen adayları kaynak olarak gösterilmez.",
             "fallback": True, "ret": bool(ret), "gecersiz_atif": [], "gecerli": bool(not ret),
-            "uyari": None, "hata": None, "tur": 0, "yol": "lightrag", "kaynak_turu": []}
+            "uyari": None, "lexical_uyari": None, "hata": None, "tur": 0, "yol": "lightrag",
+            "kaynak_turu": []}
+
+
+def _uyari_birlestir(*parcalar):
+    """Uyari metinlerini '; ' ile tek metinde birlestir (bos/None atilir; hepsi bossa None)."""
+    temiz = []
+    for p in parcalar:
+        s = str(p).strip() if p else ""
+        if s and s not in temiz:
+            temiz.append(s)
+    return "; ".join(temiz) if temiz else None
 
 
 def ask_hibrit(q, motor=None, root=None):
@@ -761,8 +794,12 @@ def ask_hibrit(q, motor=None, root=None):
     root: None -> ROOT (testlerde gecici petek icin).
 
     Donus: {"motor", "etiket", "best_rr", "ret_s", "gen_s", "wall_s", "text", "sources",
-            "sources_note", "fallback", "ret", "gecersiz_atif", "gecerli", "uyari", "hata",
-            "tur", "yol", "kaynak_turu", ...}
+            "sources_note", "fallback", "ret", "gecersiz_atif", "gecerli", "uyari",
+            "lexical_uyari", "hata", "tur", "yol", "kaynak_turu", ...}
+    - lexical_uyari: ikinci turda lexical arama atlandiysa "lexical arama atlandı: <neden>", yoksa None.
+    - Birlestirme kurali: ikinci turda lexical_uyari varsa `uyari` alanina (gecersiz atif uyarisinin
+      ardina, '; ' ile) birlesir; boylece eval raporundaki Uyari sutununda gorunur. Temiz akista
+      ikisi de None kalir; `uyari` yalniz gecersiz atif / lexical uyarisini tasir.
     """
     t0 = time.time()
     kok = Path(root) if root is not None else ROOT
@@ -797,14 +834,16 @@ def ask_hibrit(q, motor=None, root=None):
     # --- varsayilan: ikinci arama turu (LightRAG cagrilmaz) ---
     ik = ikinci_tur(q, hits, root=kok)
     ik_hits = ik["hits"]
+    lex_uyari = ik.get("lexical_uyari")
+    ik_ozet = {"ceviri": ik["ceviri"], "terimler": ik["terimler"],
+               "lexical_sayisi": ik["lexical_sayisi"], "kart_sayisi": ik["kart_sayisi"],
+               "rerank_ok": ik["rerank_ok"], "lexical_uyari": lex_uyari}
     best2 = float(ik_hits[0][1]) if ik_hits else 0.0
     if best2 >= esik:
         r = _native_uret(q, ik_hits, best2, ret_s, t0, fallback=True, tur=2,
                          ek_kartlar=ik["cards"], kaynak_turu=ik["kaynaklar"])
         r["ilk_rr"] = best_rr
-        r["ikinci_tur"] = {"ceviri": ik["ceviri"], "terimler": ik["terimler"],
-                           "lexical_sayisi": ik["lexical_sayisi"], "kart_sayisi": ik["kart_sayisi"],
-                           "rerank_ok": ik["rerank_ok"]}
+        r["ikinci_tur"] = dict(ik_ozet)
     else:
         txt = (f"Kaynaklarda yok. Bu soruya ilişkin yeterli kanıt bulunamadı "
                f"(ikinci arama turu sonrası en iyi skor {best2:.2f} < eşik {esik:g}).")
@@ -814,9 +853,10 @@ def ask_hibrit(q, motor=None, root=None):
              "sources_note": "Kaynak yetersiz: ikinci tur sonrası adaylar eşiğin altında; elenen adaylar kaynak olarak gösterilmez.",
              "fallback": True, "ret": True, "gecersiz_atif": [], "gecerli": False,
              "uyari": None, "hata": None, "tur": 2, "yol": "ret", "kaynak_turu": [],
-             "ikinci_tur": {"ceviri": ik["ceviri"], "terimler": ik["terimler"],
-                            "lexical_sayisi": ik["lexical_sayisi"], "kart_sayisi": ik["kart_sayisi"],
-                            "rerank_ok": ik["rerank_ok"]}}
+             "ikinci_tur": dict(ik_ozet)}
+    # lexical atlama uyarisi: ayri alanda kalir + `uyari` alanina birlesir (Uyari sutunu)
+    r["lexical_uyari"] = lex_uyari
+    r["uyari"] = _uyari_birlestir(r.get("uyari"), lex_uyari)
     if mod_uyari:
         r["motor_uyari"] = mod_uyari
     return r
@@ -827,9 +867,20 @@ def run_one(q, kisa=False, motor=None):
     r = ask_hibrit(q, motor=motor)
     govde = kisa_metin(r["text"]) if kisa else r["text"]
     print(f"\n{r['etiket']}\n\n{govde}")
-    for uy in (r.get("motor_uyari"), r.get("uyari")):
-        if uy:
+    if r.get("motor_uyari"):
+        print(r["motor_uyari"])
+    uy = r.get("uyari")
+    lex_uy = r.get("lexical_uyari")
+    if uy:
+        if lex_uy and lex_uy in uy:
+            # ask_hibrit lexical uyarisini uyari alanina da birlestirir; ayni metni iki kez basma
+            print(uy.replace(lex_uy, f"Lexical uyarı: {lex_uy}", 1))
+        else:
             print(uy)
+            if lex_uy:
+                print(f"Lexical uyarı: {lex_uy}")
+    elif lex_uy:
+        print(f"Lexical uyarı: {lex_uy}")
     print("[Kaynaklar]")
     if r["sources"]:
         for s in r["sources"]:

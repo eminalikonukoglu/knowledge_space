@@ -576,13 +576,106 @@ class TestH3IkinciTur(CevapTemel):
 
     def test_lexical_adaylar_db_uzerinden(self):
         self.hazirla()
-        lex = HA.lexical_adaylar(["phugoid"], k=5, root=self.tmp)
+        u = []
+        lex = HA.lexical_adaylar(["phugoid"], k=5, root=self.tmp, uyari=u)
         kitaplar = [_m["book"] for _m, _s in lex]
         self.assertIn("lexical-kitabi", kitaplar)
         self.assertIn(5, [_m["p0"] for _m, _s in lex])
         self.assertTrue(all(isinstance(sc, float) for _m, sc in lex))
+        self.assertEqual(u, [])                    # temiz db → uyarı yok
         self.assertEqual(HA.lexical_adaylar([], root=self.tmp), [])
         self.assertEqual(HA.lexical_adaylar(["zzzzzz"], root=self.tmp), [])
+
+    def test_lexical_adaylar_kurulamazsa_uyari_ve_bos(self):
+        """(a) gerekli_mi True + kur RuntimeError → uyarı listesi dolu, sonuç []; uyari yoksa sessiz []."""
+        self.hazirla()
+        u = []
+        with mock.patch.object(LX, "gerekli_mi", return_value=True), \
+                mock.patch.object(LX, "kur", side_effect=RuntimeError("disk dolu")):
+            lex = HA.lexical_adaylar(["phugoid"], k=5, root=self.tmp, uyari=u)
+        self.assertEqual(lex, [])
+        self.assertEqual(len(u), 1)
+        self.assertIn("lexical arama atlandı", u[0])
+        self.assertIn("RuntimeError", u[0])
+        self.assertIn("disk dolu", u[0])
+        # geriye uyumlu: uyari verilmezse istisna sızmaz, sessizce [] döner
+        with mock.patch.object(LX, "gerekli_mi", return_value=True), \
+                mock.patch.object(LX, "kur", side_effect=RuntimeError("disk dolu")):
+            self.assertEqual(HA.lexical_adaylar(["phugoid"], k=5, root=self.tmp), [])
+
+    def test_lexical_adaylar_db_yoksa_uyari(self):
+        """(a2) db yok, kurulacak meta da yok → uyarı 'lexical db yok' nedeniyle dolu, sonuç []."""
+        bos = self.tmp / "bos_lex"
+        bos.mkdir()
+        u = []
+        self.assertEqual(HA.lexical_adaylar(["phugoid"], k=5, root=bos, uyari=u), [])
+        self.assertEqual(len(u), 1)
+        self.assertIn("lexical arama atlandı", u[0])
+        self.assertIn("lexical db yok", u[0])
+        self.assertFalse((bos / "index" / "lexical.sqlite").exists())
+
+    def test_lexical_atlaninca_uyari_ikinci_tur_ask_hibrit_run_one_eval(self):
+        """(b) lexical atlanınca ikinci_tur/ask_hibrit lexical_uyari taşır; uyari'ya birleşir; run_one + eval görünür."""
+        self.hazirla()
+        # vektör adayı tek başına phugoid içerir → lexical atlansa da ikinci tur native'e ulaşır
+        zayif = [_hit("vektor-kitabi", 1, 1,
+                      "The phugoid mode is a long period longitudinal stability oscillation", 0.20)]
+        rr = SahteRR(lambda q, p: 0.80 if "phugoid" in p.lower() else 0.04)
+
+        def llm_fn(prompt):
+            if self._ceviri_mi(prompt):
+                return {"text": "phugoid, stability", "seconds": 0.3}
+            return {"text": "Phugoid uzun periyotlu bir moddur [K1].", "seconds": 1.0}
+
+        self.llm_yamala(llm_fn)
+        lr = mock.Mock(side_effect=AssertionError("LightRAG cagrilmamali"))
+        with mock.patch.object(LX, "gerekli_mi", return_value=True), \
+                mock.patch.object(LX, "kur", side_effect=RuntimeError("kur bozuk")), \
+                mock.patch.object(HA, "retrieve_kovan", return_value=(zayif, 0.2)), \
+                mock.patch.object(HA, "lightrag_cevap", lr), \
+                mock.patch.object(AK, "rerank_model", return_value=rr):
+            ik = HA.ikinci_tur("uçak kararlılığı nedir?", zayif, root=self.tmp)
+            r = HA.ask_hibrit("uçak kararlılığı nedir?")
+        self.assertEqual(ik["lexical_sayisi"], 0)
+        self.assertTrue(ik["lexical_uyari"])
+        self.assertIn("lexical arama atlandı", ik["lexical_uyari"])
+        self.assertEqual(r["motor"], "KOVAN-native")
+        self.assertEqual(r["tur"], 2)
+        self.assertTrue(r["fallback"])
+        self.assertEqual(r["lexical_uyari"], ik["lexical_uyari"])
+        self.assertIn("lexical arama atlandı", r["uyari"])           # uyari alanına birleşti
+        self.assertIn("lexical arama atlandı", r["ikinci_tur"]["lexical_uyari"])
+        self.assertEqual(r["sources"][0], "vektor-kitabi s.1-1 (rr=0.80)")  # lexical adayı yok
+        lr.assert_not_called()
+        # run_one çıktısında 'Lexical uyarı: ...' satırı
+        buf = io.StringIO()
+        with mock.patch.object(HA, "ask_hibrit", return_value=r), contextlib.redirect_stdout(buf):
+            HA.run_one("uçak kararlılığı nedir?")
+        cikti = buf.getvalue()
+        self.assertIn("Lexical uyarı: lexical arama atlandı", cikti)
+        self.assertEqual(cikti.count("lexical arama atlandı"), 1)    # birleşik uyarı iki kez basılmaz
+        # eval raporu: Uyarı sütununda ve ayrıntıda görünür
+        qy = self.yaz("eval_uyari.yaml", "- id: q1\n  soru: \"uçak kararlılığı nedir?\"\n")
+        md_out = self.tmp / "uyari_eval.md"
+        with mock.patch.object(HA, "ask_hibrit", return_value=r), contextlib.redirect_stdout(io.StringIO()):
+            rc = HA.main(["--eval", "--questions", str(qy), "--out", str(md_out)])
+        self.assertEqual(rc, 0)
+        md = md_out.read_text(encoding="utf-8")
+        satir = [ln for ln in md.splitlines() if ln.startswith("| [q1]")][0]
+        self.assertIn("lexical arama atlandı", satir)
+        self.assertIn("**Uyarı:**", md)
+        # geçersiz atıf + lexical uyarısı: ikisi de uyari alanında birleşir, lexical_uyari ayrı kalır
+        self.llm_yamala(lambda p: {"text": "phugoid", "seconds": 0.2} if self._ceviri_mi(p)
+                        else {"text": "Uydurma cevap [K9].", "seconds": 1.0})
+        with mock.patch.object(LX, "gerekli_mi", return_value=True), \
+                mock.patch.object(LX, "kur", side_effect=RuntimeError("kur bozuk")), \
+                mock.patch.object(HA, "retrieve_kovan", return_value=(zayif, 0.2)), \
+                mock.patch.object(AK, "rerank_model", return_value=rr):
+            r2 = HA.ask_hibrit("uçak kararlılığı nedir?")
+        self.assertIn("[K9]", r2["uyari"])
+        self.assertIn("lexical arama atlandı", r2["uyari"])
+        self.assertIn("lexical arama atlandı", r2["lexical_uyari"])
+        self.assertEqual(r2["gecersiz_atif"], ["[K9]"])
 
     def test_graf_komsu_kartlari_kaynak_kitaplariyla(self):
         self.hazirla()
@@ -636,7 +729,28 @@ class TestH3IkinciTur(CevapTemel):
         self.assertNotIn("Phugoid secret", cevap_cagri[0])
         self.assertGreaterEqual(r["ikinci_tur"]["kart_sayisi"], 2)
         self.assertTrue(r["ikinci_tur"]["rerank_ok"])
+        self.assertIsNone(r.get("lexical_uyari"))      # temiz db → lexical uyarısı yok
+        self.assertIsNone(r.get("uyari"))
+        self.assertIsNone(r["ikinci_tur"].get("lexical_uyari"))
         lr.assert_not_called()
+
+    def test_lexical_atlaninca_ret_sonucu_da_uyari_tasir(self):
+        """Lexical atlandığında ikinci tur eşiğin altında kalsa da (KOVAN-ret) uyarı sonuçta kalır."""
+        zayif = self.hazirla()
+        rr = SahteRR(lambda q, p: 0.04)
+        self.llm_yamala(lambda p: {"text": "phugoid", "seconds": 0.2})
+        with mock.patch.object(LX, "gerekli_mi", return_value=True), \
+                mock.patch.object(LX, "kur", side_effect=RuntimeError("kur bozuk")), \
+                mock.patch.object(HA, "retrieve_kovan", return_value=(zayif, 0.2)), \
+                mock.patch.object(AK, "rerank_model", return_value=rr):
+            r = HA.ask_hibrit("uçak kararlılığı nedir?")
+        self.assertEqual(r["motor"], "KOVAN-ret")
+        self.assertEqual(r["tur"], 2)
+        self.assertTrue(r["ret"])
+        self.assertTrue(r["lexical_uyari"])
+        self.assertIn("lexical arama atlandı", r["lexical_uyari"])
+        self.assertIn("lexical arama atlandı", r["uyari"])
+        self.assertEqual(r["ikinci_tur"]["lexical_uyari"], r["lexical_uyari"])
 
     def test_ceviri_hatasi_vektor_ve_orijinal_terimlerle_devam(self):
         zayif = self.hazirla()
