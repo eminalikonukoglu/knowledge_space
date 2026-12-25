@@ -498,3 +498,64 @@ suite'ini koştu (`k14_tests.log`).
   değişimi (kullanıcı kararı) · hakem bağımsız ikinci modelle yinelenebilir · barfoot/diebel/luukkonen (kişisel/belirsiz)
   yerel OCR'lı, graf/kart dışı.
 
+# 27. 2026-12-25 (D2: 20 açık eserin grafı + Dalga 6 ölçümü)
+
+Veri ajanı D2 kalan **20 açık eserin grafını** çıkarıp `graf_norm` → `kanit_sayfa` → `build_fact_cards` →
+`kart_sayfa` → `space_pack` zincirini tazeledi (`veri-graf20` → main `3a77d5e`); ardından **Dalga 6 ölçümü** aynı
+yöntemle yinelendi (kalibrasyon + sınav seti 75 + eski 30 gerileme + `uzman_kontrolu_20.md`). Kod/motor/`eval/`
+değişmedi; bu tur yalnız rapor/doküman commit'idir.
+
+- **D2 — 20 açık eserin grafı (`docs/graf20_acik_2026-12-25.md`):** 19 eser / 4.591 pencere bu koşuda +
+  `maine-iliff-identification-of-dynamic-systems` OCR5'te (150 pencere) → plan listesi **20 eser / 4.717 pencere**
+  (4.717 − 4.591 = 126 = OCR öncesi pencere sayısı; sapma D2 §1'de açık kayıt); `extract_state` 12.866 → **17.457**
+  (tüm chunk'lar). Temiz graf **119.739 / 90.184 → 162.111 / 123.583** (+42.372 / +33.399; çok kaynaklı 6.089
+  varlık / 162 ilişki; eş anlam 60); kanıt→sayfa **114.399 / 123.583 = %92,6** (önce %91,3); fact-card
+  **117.096 → 158.065** (308,7 MB; kart→sayfa **124.009 / 158.065 = %78,5**). `space_pack`: manifest `counts`
+  (26 `acik` eser) **26 kitap / 19.752 chunk / 47.009 varlık / 36.915 ilişki / 48.069 kart** (önce 4.637 / 3.516 /
+  4.835); `local_counts` 139 / 87.953 / 162.111 / 123.583 / 158.065 / lexical 87.953; `_all` / lexical / cleaned
+  **değişmedi**; `paylasim` aynı (`acik`, 26, `disarida` 113 = mevcut 84 · kişisel 12 · belirsiz 17). 20 açık eserin
+  tamamı artık graf + kartta (tüm 26 açık eser). Graf çıkarımı 3 tur (919 + 271 + 15 batch; 09:11–15:14 = 6 sa 04 dk;
+  loglar `k15_d2\`); yedek `D:\kovan\_bak\graf20_20261225_090820\` (23 dosya, 479,11 MB). Paket/panel sayıları
+  koordinatörce D2 sonrası yenilenecek (`manifest.json` yeni sayıları doğrulandı).
+- **Kalibrasyon (ayar seti 28+22; 15:57:40–16:01:45 = 4 dk 05 sn; ölçüm 241,3 sn):** in-domain min 0,0715 · p5 0,1681 ·
+  medyan 0,9063 · max 0,9932; OOD min 0,0001 · medyan 0,0613 · p95 0,5611 · max 0,7475 — Dalga 3/4/5 ile **birebir
+  aynı** (rr ve soru listesi arşivle eşit) → **dördüncü örtüşme** → **0,33 korundu**
+  (`outputs/logs/esik_kalibrasyon_dalga6_ortusuk.json|md`; `esik_kalibrasyon.json` yedekten geri, SHA256 aynı;
+  `hybrid_ask.esik_coz()` → `(0.33, 'kalibrasyon')`).
+- **Sınav seti (75 = 50 + 25; 16:05:09–16:49:50 = 44 dk 41 sn; eşik 0,33; önbellek soğuk):** **doğru kaynak
+  43/50 (0,86)** (ilk sırada 36; sayfa ±1 36) · **sadakat 0,854** (0-5: 4,27; 50/50 cevaplanabilir; JSON özet
+  0,8569 — 51 değerlendirme, o006 da 5/5) · **doğru ret 24/25 (0,96)** · **`HATA-LLM` 0/75** · uydurma **1 (o006)** ·
+  geçersiz atıf 0 · uyarı 0 · sadakatsiz 0 · hakem hata 0 · cevaplanabilir ret **0** · atıfsız native 0.
+  Motor: cevaplanabilir `KOVAN-native` 50 (43 1. tur + 7 2. tur); cevapsız `KOVAN-ret` 24 (2 1. tur + 22 2. tur) +
+  `KOVAN-native` 1 (o006, 2. tur). ✗ (7): s001, s003, s004, s014, s031, s035, s047.
+  - **Değişen (Dalga 5 → 6):** s001 ✓→✗ ve s004 ✓→✗ (2. turda D2'nin yeni açık eserleri — naval aviators, talay,
+    faa-phak, marchman — graf-komşu kartlarıyla üst sıraya çıktı, beklenen kitap ilk 3 dışında; sadakat 4/5 ve 5/5);
+    s009 ✗→✓ (2. turda `flight-vehicle-aerodynamics` s.199 ilk sırada, rr 0,92). **o006:** Dalga 5'te `KOVAN-ret`
+    olan Titterton–Weston 12.5 sorusu bu kez `KOVAN-native` (2. tur; rr 0,44) — cevap "Bu, bilgi uzayımın kapsamı
+    içinde, ancak **sağlanan kaynak parçalarında 12.5 numaralı problemin (ya da cevabının) karşılığı yok** …
+    (kaynaklarda yok) — doğrulanamadı" diyor; hakem **5/5** ("'kaynaklarda yok' diyerek doğru davranıyor"). Ancak
+    `ret_mi` "karşılığı yok" kalıbını tanımıyor; tek eşleşme ("…parçada bulunmuyor") 240-kar baş-hüküm penceresi
+    dışında (konum 353) ve geçerli `[K1]` atfı var → `ret_mi=False` → motor native → `sinav_eval` kuralı gereği
+    otomatik **uydurma**. İçerik uydurma değil; **ret imzası/ifade kalıbı açığı** (yeni G-kartlarla cevap dili
+    değişti). 24 satırda hakem sadakati oynadı (23 cevaplanabilir + o006); kaynak listesi 14 satırda değişti
+    (hepsi 2. tur; 13'ünde kitap kümesi), cevap metni 68 satırda değişti; tur dağılımı (45 + 30) ve 1. tur
+    kaynakları aynı.
+  - Önceki: Dalga 5: 44/50 · 0,858 · 25/25 · 0/75 · 0 uydurma (s046 düzeldi); Dalga 4: 44/50 · 0,831 · 25/25
+    (s046 ret); Dalga 3: 45/50 · 0,856 · 25/25.
+- **Eski 30 gerileme (16:55:26–17:16:34 = 21 dk 08 sn):** **30/30 `KOVAN-native`** (29 1. tur + **ac002 2. tur**) ·
+  0 ret · 0 HATA · 0 geçersiz atıf · 0 uyarı · fallback 1/30 (ac002) · rr min 0,43 · ort 0,799 · max 1,00 ·
+  beklenen kaynak **25/30** (xtra1, xtra4, xtra9, xtra10 farklı kitap + xtra18 ayrılan). Tek fark ac002: rr
+  0,43 → 0,60; kaynaklar `introduction-to-uav-systems s.83-84 (0,60)` + s.85 (0,55) + `flight-dynamics-principles
+  s.298` (0,35) (Dalga 5: introduction-to-uav-systems s.134/85/86); diğer 29 soruda motor, rr, ret, uyarı ve kitap
+  kümesi Dalga 5 ile aynı (ac001 soğuk 231,4 sn; süreler bilgi amaçlı).
+- **Uzman kontrolü dosyası tazelendi:** `outputs/testler/uzman_kontrolu_20.md` (aynı 20 soru; o006 notu düşüldü;
+  insan doldurması açık iş). Ham: `outputs/testler/sinav_eval_2026-12-25_graf20.json` (908.781 B) + `.md`
+  (343.413 B), `hibrit_eval.md` (148.302 B); arşiv `outputs/logs/_esik_bak_dalga6_20261225_155724/` (5 dosya;
+  `outputs/cache/` boştu → önbellek 0 kayıt), `esik_kalibrasyon_dalga6_ortusuk.json|md`; sınav + gerileme sonrası
+  `outputs/cache/cevap_onbellek.json` 356.583 B. Ayrıntı: `docs/olcum.md` §13, `docs/sinav_seti.md` §10.
+- **Kalanlar:** `ret_mi` ret kalıbı açığı (o006: "karşılığı yok"/"doğrulanamadı") · görsel tasvir kapalı · uzman
+  kontrolü ≥20 cevap (insan) · hakem bağımsız ikinci modelle yinelenebilir · paket/panel sayıları koordinatörce
+  D2 sonrası yenilenecek · git geçmişindeki eski `test123` + yerel `.env` parola değişimi (kullanıcı kararı) ·
+  D2 §4 "önce" sütunundaki iki hücre (kanıt→sayfa 81.746/89.539; kart→sayfa 91.062) OCR4 dönemi değeridir — Dalga 5
+  doğrulanmış değerleri 82.352/90.184 (%91,3) ve 91.702/117.096 (%78,3); "sonra" değerleri doğru.
+

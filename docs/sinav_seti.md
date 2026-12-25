@@ -204,3 +204,28 @@ düzeltmelerinden (`ret_mi` atıf+bağlam duyarlı) sonra sınav seti yenilendi
 - **Ham dosyalar:** `outputs/testler/sinav_eval_2026-12-24_ocr5.json` (903.607 B) · `.md` (336.700 B) ·
   `uzman_kontrolu_20.md` tazelendi. Ayrıntı: `docs/olcum.md` §12.
 
+## 10. Dalga 6 koşu sonucu (2026-12-25, D2: 20 açık eserin grafı + kart tazeleme sonrası)
+
+D2 (`docs/graf20_acik_2026-12-25.md`) ile 20 açık eserin grafı tamamlanıp (`extract_state` 17.457 = tüm chunk'lar;
+temiz graf **162.111 / 123.583**; kart **158.065**; `_all` / lexical / cleaned değişmedi: 87.953) sınav seti aynı
+yöntemle yenilendi (`sinav_eval.py --questions eval/sinav_seti.yaml --out outputs/testler/sinav_eval_2026-12-25_graf20.json --md ...md`;
+16:05:09–16:49:50 = **44 dk 41 sn**; eşik 0,33; önbellek soğuk; `--model harness-varsayilan-model`):
+
+| Puan | Dalga 6 (2026-12-25) | Dalga 5 (2026-12-24 akşam) | Dalga 4 | Dalga 3 |
+|---|---|---|---|---|
+| Doğru kaynak (50) | **43/50 = 0,86** (ilk sırada 36; sayfa ±1 36; ✗: s001, s003, s004, s014, s031, s035, s047) | 44/50 = 0,88 (36; 37; ✗: s003, s009, s014, s031, s035, s047) | 44/50 | 45/50 |
+| Sadakat (0-1 ort.; 0-5 ort.) | **0,854** (4,27; 50/50 cevaplanabilir; 3,5×1, 4×35, 5×14; JSON özet 0,8569 — 51 değerlendirme, o006 5/5) | 0,858 (4,29; 50/50) | 0,8306 (49/50) | 0,856 |
+| Doğru ret (25) | **24/25 = 0,96** (uydurma 1: o006 — cevap "kaynaklarda yok" diyor, hakem 5/5; `ret_mi` "karşılığı yok" kalıbını kaçırdı, motor `KOVAN-native`) | 25/25 = 1,00 | 25/25 | 25/25 |
+| `HATA-LLM` / uydurma / geçersiz atıf / uyarı | **0/75** / 1 / 0 / 0 | 0/75 / 0 / 0 / 0 | 0/75 / 0 / 0 / 0 | 0/75 / 0 / 0 / 0 |
+| Motor (cevaplanabilir) | `KOVAN-native` 50 (43 1. tur + 7 2. tur) — ret 0 | native 50 — ret 0 | native 49 + `KOVAN-ret` 1 (s046) | native 50 |
+| Motor (cevapsız) | `KOVAN-ret` 24 (2 1. tur + 22 2. tur) + `KOVAN-native` 1 (o006, 2. tur) | `KOVAN-ret` 25 (2 1. tur + 23 2. tur) | aynı | aynı |
+
+- **Değişen:** doğru kaynak 3 soru — s001 ✓→✗, s004 ✓→✗ (2. turda D2'nin yeni açık eserleri naval aviators / talay /
+  faa-phak / marchman üst sıraya çıktı), s009 ✗→✓ (`flight-vehicle-aerodynamics` s.199 ilk sırada). o006 `KOVAN-ret`→
+  `KOVAN-native` (otomatik "uydurma"; hakem 5/5 — cevap "karşılığı yok / doğrulanamadı" diyor). 24 satırda hakem
+  sadakati oynadı (23 cevaplanabilir + o006); kaynak listesi 14 satırda değişti (hepsi 2. tur). 1. tur kaynakları,
+  tur dağılımı (45 + 30) ve cevaplanabilir ret 0 korundu. Ayrıntı: `docs/olcum.md` §13.
+- **Ham dosyalar:** `outputs/testler/sinav_eval_2026-12-25_graf20.json` (908.781 B) · `.md` (343.413 B) ·
+  `uzman_kontrolu_20.md` tazelendi (aynı 20 soru; o006 notu düşüldü). Önceki dosyalar (`sinav_eval_2026-12-23.*`,
+  `sinav_eval_2026-12-24.*`, `sinav_eval_2026-12-24_ocr5.*`) korunuyor.
+

@@ -323,3 +323,15 @@ aynı**. Güvenli aralık yok, öneri `null` → **0,33 korundu** (üçüncü ö
 [0.2584, 0.4289]); `hybrid_ask.etkin_esik()` → 0,33 (`kalibrasyon`). Sınav seti bu eşikle koşuldu
 (`docs/olcum.md` §12).
 
+## Dalga 6 ayar seti denemesi (2026-12-25, Ajan 5 — D2: 20 açık eserin grafı + kart tazeleme sonrası)
+
+Veri değişmedi (`_all` 87.953 chunk; cleaned/lexical aynı; D2 yalnız graf + kanıt→sayfa + kart + `space_pack`:
+temiz graf 119.739/90.184 → **162.111/123.583**, kart 117.096 → **158.065**, `extract_state` **17.457**) ve ayar
+seti (28+22) tekrar koşuldu (15:57:40–16:01:45 = 4 dk 05 sn; ölçüm 241,3 sn): in-domain min **0,0715** · p5 0,1681 ·
+medyan 0,9063 · max 0,9932; OOD min 0,0001 · medyan 0,0613 · p95 0,5611 · max **0,7475** — Dalga 3, 4 ve 5 ile
+**birebir aynı** (28+22 rr ve soru listesi Dalga 5 arşiviyle birebir eşit). Güvenli aralık yok, öneri `null` →
+**0,33 korundu** (dördüncü örtüşme). Örtüşen deneme `outputs/logs/esik_kalibrasyon_dalga6_ortusuk.json|md`;
+`outputs/logs/esik_kalibrasyon.json` yedekten geri yüklendi (17.903 B, SHA256 `AA23D602…C807B`; `onerilen_esik 0.33`,
+aralık [0.2584, 0.4289]); `hybrid_ask.esik_coz()` → `(0.33, 'kalibrasyon')`. Sınav seti bu eşikle koşuldu
+(`docs/olcum.md` §13).
+

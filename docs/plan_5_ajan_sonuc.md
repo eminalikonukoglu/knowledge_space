@@ -18,6 +18,7 @@
 | **Dalga 1 — kod** | 5 ajan: kimlik (H1), indirici, cevap hattı (H2/H3/H5/H9/H10/H13/H15/H17), graf/indeks (H7/H8/H12/H16/H18), kurulum/güvenlik/ölçüm (H4/H11/H14/H6) | `kimlik.py`, `kimlik_tasi.py`, yeni `pdf_bul_ve_indir.py` + `kaynak_listesi.csv`, `hybrid_ask.py` ikinci arama turu, `graf_norm.py` kaynak birleştirme + karantina, `sinav_eval.py`, `hakem_puanla.py`, `eval/ayar_seti.yaml`, `eval/sinav_seti.yaml`, panel güvenliği, CI |
 | **Dalga 2 — veri** | 16 eser gerçek adına taşındı, 6 eser `sources/ayrilan/`'a, 5 OCR kitabı kalite kapısından geçti, 55 yeni eser (26 açık + 29 kişisel/belirsiz) işlendi; vektör, lexical, graf, kart, paket yenilendi; `makine-ogrenmesi` yeniden indekslendi | **139 eser** · `_all` **86.835**×1024 · lexical **86.835** chunk / 137,2 MB · temiz graf **116.758** varlık / **87.984** ilişki (88 eser) · **114.179** kart · paylaşılan paket **110 kitap** / 68.453 chunk · `makine-ogrenmesi` **276** chunk / 905 kart (`docs/veri_guncelleme_2026-12-23.md`) |
 | **Dalga 3 — ölçüm** | Yalnız ayar setiyle kalibrasyon denemesi (örtüştü → 0,33 korundu), sınav seti 75 soru gerçek LLM + hakem ile koşuldu, eski 30 soru gerileme koşusu, uzman kontrolü dosyası, dokümanlar | **Doğru kaynak 45/50 (0,90) · sadakat 0-1 ort. 0,856 (0-5: 4,28) · doğru ret 25/25 (1,00) · HATA-LLM 0/75** · gerileme: 30/30 native, 0 ret/hata, beklenen kitap 25/30 (+1 ayrılan) · `docs/olcum.md` |
+| **Dalga 4–6 — ölçüm tazeleme** | D1 OCR4 → Q1–Q3 + OCR5 → D2 (20 açık eserin grafı + kart) sonrası kalibrasyon + sınav 75 + gerileme 30 yinelendi; üç denemede de kalibrasyon örtüştü → 0,33 | **Dalga 6 (D2, 2026-12-25): doğru kaynak 43/50 (0,86) · sadakat 0,854 (4,27) · doğru ret 24/25 (o006, dürüst ret; `ret_mi` kalıbı) · HATA-LLM 0/75 · cevaplanabilir ret 0** · gerileme 30/30 native (ac002 2. tur), beklenen kaynak 25/30 · graf **162.111/123.583**, kart **158.065** (`docs/olcum.md` §11–§13, `docs/graf20_acik_2026-12-25.md`) |
 
 ## 2. H1–H18 durum tablosu
 
@@ -29,9 +30,9 @@
 | **H4** | `requirements.txt` kurulamıyor (`torch+cu126` PyPI'da yok; eksik ofis/medya paketleri) | ✅ **kapandı (dry-run düzeyinde)** | `--extra-index-url https://download.pytorch.org/whl/cu126` + 202 tam pin (8. tur ekleri + 4 geçişli pin); `kur_kovan.py --kur/--kuru` + `requirements_denetle`; boş venv dry-run **Resolved 202** (Windows), Linux cu126 **217**, Linux CPU **202**; mevcut venv `Would make no changes`; `tests/test_kurulum.py` 11 test; `.github/workflows/ci.yml` | **Temiz venv'de tam kurulum 2026-12-24'te yapıldı** (CPython 3.11 `uv venv` + `uv pip install`: **202 paket**, 300 sn; `uv pip check` uyumlu; importlar OK — `docs/gece_raporu.md` §24); CI GitHub'da uzak koşulmadı (YAML + yerel çözümleme doğrulandı) |
 | **H5** | CLI cevabı 900 karakterde kesiyor | ✅ **kapandı** | `ask_kovan.py` / `hybrid_ask.py` tam cevap; `--kisa` isteğe bağlı (kesildi notu); `docs/cevap_hatti.md` | — |
 | **H6** | Eval döngüsel (eşik + fallback + ölçüm aynı 30 soru) | ✅ **kapandı (hakem kısmi, uzman açık)** | Ayar seti (28+22) ↔ sınav seti (50+25) ayrı; `esik_kalibrasyon.py` varsayılanı `eval/ayar_seti.yaml` (sınav setini reddeder); `sinav_eval.py` üç puan + `hakem_puanla.py`; **Dalga 3:** kalibrasyon ayar setiyle denendi → dağılımlar örtüştü (`max_ood 0,7475 ≥ min_native 0,0715`), **0,33 korundu**; sınav: doğru kaynak **45/50**, sadakat **0,856** (0-5 4,28), doğru ret **25/25**, HATA-LLM **0/75**, geçersiz atıf 0; eski 30 gerileme: 30/30 native, 0 ret/hata, beklenen kitap 25/30 (+xtra18 ayrılan); `docs/olcum.md`, `docs/sinav_seti.md` | **Uzman kontrolü ≥20 cevap yapılmadı** (`uzman_kontrolu_20.md` hazır); hakem bağımsız ikinci model değil (aynı gateway, ayrı oturum + hakem istemi); ayar setiyle güvenli eşik aralığı çıkmadı |
-| **H7** | Graf temizliği kitaplar arası bağı siliyor; TR/EN eş anlam ayrı | ✅ **kapandı** | `graf_norm.py`: kaynak listesi birleştirme (`kaynaklar`, `kitaplar`, `ek_aciklamalar`), `scripts/es_anlam.json` elle onaylı (55 kayıt birleşti), kartlarda `kaynaklar`/`kaynak_kitaplar`; Dalga 2: **3.727 çok kaynaklı varlık / 60 ilişki**; `Uçak` kartı **34 kaynak kitap**; `space_explore card "Aircraft"` aynı kart; `tests/test_graf_norm.py` (`docs/graf_butunlugu.md`, `docs/veri_guncelleme_2026-12-23.md` §7) | 22 açık eserin grafı yok (aşağıda); otomatik eş anlam yok (elle tablo) |
+| **H7** | Graf temizliği kitaplar arası bağı siliyor; TR/EN eş anlam ayrı | ✅ **kapandı** | `graf_norm.py`: kaynak listesi birleştirme (`kaynaklar`, `kitaplar`, `ek_aciklamalar`), `scripts/es_anlam.json` elle onaylı (55 kayıt birleşti), kartlarda `kaynaklar`/`kaynak_kitaplar`; Dalga 2: **3.727 çok kaynaklı varlık / 60 ilişki**; `Uçak` kartı **34 kaynak kitap**; `space_explore card "Aircraft"` aynı kart; `tests/test_graf_norm.py` (`docs/graf_butunlugu.md`, `docs/veri_guncelleme_2026-12-23.md` §7) | 20 açık eserin grafı **D2 ile tamamlandı** (2026-12-25: 162.111 varlık / 123.583 ilişki; 6.089 çok kaynaklı varlık / 162 ilişki; eş anlam 60); otomatik eş anlam yok (elle tablo) |
 | **H8** | İkinci petek eski indeks (83 chunk, 500-kar kesik) | ✅ **kapandı** | Stamp `chunk_surum=v2` + `model=bge-m3`; tazelik kararı 5 adım; `makine-ogrenmesi` yeniden gömüldü: **276 chunk** (83 → 276), 926 varlık / 868 ilişki, **905 kart**, lexical 0,5 MB; `tests/test_vektor_meta.py` | — |
-| **H9** | Ana yolda ret ve atıf denetimi yok | ✅ **kapandı** | `hybrid_ask.ret_mi` (ret imzaları + "Kaynaklarda yok" kalıbı; ilk 500 karakter), `ask_kovan.atif_denetle` ([K#]/[G#] aralık denetimi, `gecersiz_atif`, uyarı etiketi); `KOVAN-ret` motoru; `tests/test_cevap_hatti.py` | Canlı: sınav 75'te geçersiz atıf 0, 25/25 cevapsız dürüst ret; gerileme 0 uyarı |
+| **H9** | Ana yolda ret ve atıf denetimi yok | ✅ **kapandı** | `hybrid_ask.ret_mi` (ret imzaları + "Kaynaklarda yok" kalıbı; ilk 500 karakter), `ask_kovan.atif_denetle` ([K#]/[G#] aralık denetimi, `gecersiz_atif`, uyarı etiketi); `KOVAN-ret` motoru; `tests/test_cevap_hatti.py` | Canlı: sınav 75'te geçersiz atıf 0; cevapsız dürüst ret Dalga 5'te 25/25, Dalga 6'da 24/25 — o006'nın dürüst ret metni ("karşılığı yok / kaynaklarda yok — doğrulanamadı") `ret_mi` kalıbına takılmadı → `KOVAN-native`/otomatik uydurma (hakem 5/5); gerileme 0 uyarı |
 | **H10** | Yedek cevapta yanlış kaynak listesi | ✅ **kapandı** | Kaynak listesi cevabı üreten motordan: K blokları prompt'a giren `hit_idx`'ten (`kovan_cevap` meta); 2. turda ikinci tur hit'leri; LightRAG dalında `sources=[]` + açık not ("sayfa kanıtı vermiyor; elenen adaylar kaynak olarak gösterilmez") | — |
 | **H11** | Panel yabancı origin'den yükleme kabul ediyor; yarım yükleme "başarılı"; boyut sınırı yok | ✅ **kapandı** | `scripts/kovan_panel.py`: Host/Origin/Sec-Fetch-Site denetimi (403), oturum anahtarı (rastgele/`--anahtar`; HTML'e gömülü; `X-Kovan-Anahtar`/`?anahtar=`/çerez; yoksa 401), 200 MB sınır (`--max-boyut`; 413), yarım yükleme 400 + geçici dosya silinir, eksik/chunked CL 411, dosya adı sertleştirme (`.env` gizli kalır, `CON` → `_CON`); `tests/test_panel.py` **29 test**; `docs/panel.md` | — (panel eski süreçle ayaktaysa yeni kod merge sonrası yeniden başlatılmalı) |
 | **H12** | Bir kitap başarısız olsa da çıkış kodu 0; eski indeks ezilebiliyor | ✅ **kapandı** | `build_vector_index.py`: `hatalar` listesi, per-book dosyalar yalnız başarılı encode sonrası atomik, `_all` yalnız hatasız yazılır, hata varsa çıkış 1 + `HATA: ... hatali eserler` (`docs/graf_butunlugu.md` H12; `tests/test_vektor_meta.py`) | — |
@@ -40,7 +41,7 @@
 | **H15** | `config.yaml` ayarları okunmuyor | ✅ **kapandı** | `ask_kovan.ayarlar`: `engine`, `reranker.top_k_after` (1-20), `query.context_budget_tokens`, `query.hard_cap_tokens`, `query.cache`; şablon yalnız etkili anahtarlar (`templates/config.template.yaml`); canlı `config.yaml`: `top_k_after: 3`, `cache: true` — ikisi de ölçümde etkiliydi (3 kaynak/cevap; önbellek dosyası oluştu); `tests/test_cevap_hatti.py` | — |
 | **H16** | Ham grafta 892 bozuk satır; 316 ontoloji dışı ilişki | ✅ **kapandı** | `graf_norm.py`: karantina `graph_bozuk.jsonl` **892 kayıt / 439 benzersiz hash**; 379'u yeniden çıkarıldı (state'ten düşürme + idempotent işaret); ontoloji dışı **31** ilişki `graph_edges_ontoloji_disi.jsonl`'de (316'nın 280'i kanonik tipe eşlendi); temiz grafta yalnız 6 kanonik ilişki tipi (KOSULLAR 20.799 … ETKILER 11.658); `graph_norm_raporu.json`; `tests/test_graf_norm.py` | Ontoloji dışı entity tipleri ayrılmadı (kapsam dışı) |
 | **H17** | Argümansız `hybrid_ask.py` çöküyor | ✅ **kapandı** | `hybrid_ask.py` / `ask_kovan.py`: argümansız → `usage` + `hata: soru gerekli ...`, çıkış **2** (traceback yok); `--help` 0; `tests/test_cevap_hatti.py` | — |
-| **H18** | Kalite kapısının reddettiği 5 OCR kitabı aramada; yeniden OCR sürüyordu | ✅ **kapandı** | 5 kitap `marker_dilimli` ile yeniden OCR edildi; 4'ü cleaned'da (`jpl-85-29-…`, `aeroelasticity`, `agard-cp-470-…`, `davis-nonlinear-…`), `optimal-state-estimation` **ayrıldı** (Lewis kopyası: `optimal-estimation-frank-lewis` kaldı); state kapsaması eksik 0; `kimlikler.json` filtresi: **29 eser (12 kişisel + 17 belirsiz) graf/kart/paket/cevap dışı** (`batch_extract`, `graf_norm`, `build_fact_cards`, `space_pack`, `ask_kovan`/`hybrid_ask`) | Yeni 55 eserin **7 bozuk-OCR/sessiz-yiğin PDF'i** yeniden OCR edilmedi (native metinle alındı, `kalite.uygun=false` notu); yeni açık 26 eserden **22'sinin grafı** çıkarılmadı (4.938 pencere ≈ 6,2 saat) |
+| **H18** | Kalite kapısının reddettiği 5 OCR kitabı aramada; yeniden OCR sürüyordu | ✅ **kapandı** | 5 kitap `marker_dilimli` ile yeniden OCR edildi; 4'ü cleaned'da (`jpl-85-29-…`, `aeroelasticity`, `agard-cp-470-…`, `davis-nonlinear-…`), `optimal-state-estimation` **ayrıldı** (Lewis kopyası: `optimal-estimation-frank-lewis` kaldı); state kapsaması eksik 0; `kimlikler.json` filtresi: **29 eser (12 kişisel + 17 belirsiz) graf/kart/paket/cevap dışı** (`batch_extract`, `graf_norm`, `build_fact_cards`, `space_pack`, `ask_kovan`/`hybrid_ask`) | Yeni 55 eserin **7 bozuk-OCR/sessiz-yiğin PDF'i** yeniden OCR edilmedi (native metinle alındı, `kalite.uygun=false` notu); ~~20 açık eserin grafı çıkarılmadı~~ → **D2 ile kapandı** (2026-12-25: 19 eser / 4.591 pencere + OCR5 maine-ident 150; `extract_state` 17.457 = tüm chunk'lar; `docs/graf20_acik_2026-12-25.md`) |
 
 **Dalga 4 kapanış notu (2026-12-24):**
 - **H1 — kimlik:** 11 `insan-baksin` elle incelendi → **139/139 `dogrulandi`** (kalan 0; `docs/kimlik.md` "Elle inceleme (2026-12-24)").
@@ -57,16 +58,16 @@
 | **`requirements.txt` temiz bir ortamda kuruluyor ve bütün testler geçiyor.** | ✅ **Sağlandı** (CI uzak koşusu dahil: `44cd49f`, 25 Aralık 2026 — `kurulum-cozumleme` 12 sn · `testler` 1 dk 18 sn succeeded) | **Temiz venv'de tam kurulum 2026-12-24'te yapıldı:** CPython 3.11 `uv venv` + `uv pip install` → rc=0, **202 paket** (300 sn), `uv pip check` uyumlu, importlar OK (`docs/gece_raporu.md` §24). Çözümleme: dry-run 202 (Windows), Linux cu126 217 / CPU 202. Testler: **1002 test OK** (2026-12-24, 541 sn; 1 skip). GitHub CI uzak koşusu hâlâ yapılmadı (YAML statik + yerel çözümleme doğrulandı). |
 | **Eval, eşik ayarında kullanılmamış sorularla ölçülmüş ve sonuç README'ye yazılmış.** | ⚠️ **Kısmen (hakem + uzman kısmi)** | Sınav seti (50 cevaplanabilir + 25 cevapsız) eşik ayarında **kullanılmadı** (kodla zorlanır) ve gerçek LLM ile iki kez ölçüldü — Dalga 4 (2026-12-24, OCR4 verisi): **doğru kaynak 44/50 · sadakat 0,8306 (0-5: 4,15; 49/50) · doğru ret 25/25 · HATA-LLM 0/75** (önceki 2026-12-23: 45/50 · 0,856 · 25/25); sonuç README'ye ve `docs/olcum.md`'ye yazıldı; ham cevaplar `sinav_eval_2026-12-24.json|.md` (önceki `sinav_eval_2026-12-23.*` korunuyor). **Hakem** aynı modelin ayrı oturumu + hakem istemidir (bağımsız ikinci sağlayıcı değil); **uzman kontrolü ≥20 cevap** insan işi olarak açık (`uzman_kontrolu_20.md` taze). Eşik ayarı ayar setiyle iki kez örtüştü → **0,33** korundu (sınav seti eşikte kullanılmadı). |
 
-## 4. Kalan açıklar (2026-12-24 günceli)
+## 4. Kalan açıklar (2026-12-25 günceli)
 
-1. **20 açık eserin grafı yok** — D1 4 kitabı (duke, heffley, nguyen, maine) ekledi (381 pencere);
-   kalan **20 açık eserin 4.717 penceresi** (4000-kar; listesi `docs/ocr4_acik_2026-12-24.md` §5)
-   graf/kart/paket dışı. Komutlar: `python scripts\batch_extract.py` (öncelik 1 açık eserler önce;
-   `--book <slug>` veya toplu) → `graf_norm.py` → `kanit_sayfa.py` → `build_fact_cards.py` →
-   `kart_sayfa.py` → `space_pack.py` (→ gerekirse `tasinabilir_paket.py` paketleri yenile).
-   `kisisel`/`belirsiz` 29 eser (4.518 pencere) H18 gereği otomatik atlanır.
-2. **Uzman kontrolü ≥20 cevap** (insan) — `outputs\testler\uzman_kontrolu_20.md` Dalga 5 cevaplarıyla
-   tazelendi (15 cevaplanabilir + 5 cevapsız; 15 farklı eser); doldurulmadı.
+1. ~~**20 açık eserin grafı yok**~~ → **D2 ile kapandı (2026-12-25; `docs/graf20_acik_2026-12-25.md`):** 19 eser /
+   4.591 pencere bu koşuda + OCR5 maine-ident (150 pencere); plan listesi 20 eser / 4.717 pencere (4.717 − 4.591 =
+   126 = OCR öncesi pencere). `extract_state` **17.457** (tüm chunk'lar); temiz graf **162.111 / 123.583**;
+   kanıt→sayfa **114.399 = %92,6**; kart **158.065** (kart→sayfa 124.009 = %78,5); `space_pack` counts 26 / 19.752 /
+   47.009 / 36.915 / 48.069; `local_counts` 139 / 87.953 / 162.111 / 123.583 / 158.065 / 87.953. Paket/panel
+   dosyaları koordinatörce yenilenecek. `kisisel`/`belirsiz` 29 eser graf/kart dışı kalır.
+2. **Uzman kontrolü ≥20 cevap** (insan) — `outputs\testler\uzman_kontrolu_20.md` Dalga 6 cevaplarıyla
+   tazelendi (2026-12-25; aynı 20 soru; o006 notu düşüldü; 15 cevaplanabilir + 5 cevapsız); doldurulmadı.
 3. **Bozuk-OCR kalmadı** — 2026-12-24'te 8 kitap yeniden OCR edildi (OCR4: duke, heffley, nguyen, maine;
    OCR5: `maine-iliff-identification-of-dynamic-systems` [açık; graf/kart dahil] + `barfoot-state-estimation-for-robotics`,
    `diebel-representing-attitude`, `luukkonen-modelling-and-control-of-quadcopter` [kişisel/belirsiz; yalnız yerel
@@ -77,8 +78,9 @@
    duyarlı; Dalga 5'te s046 (sınav) ve ac002 (gerileme) yeniden `KOVAN-native` oldu; atıfsız native cevaba
    `UYARI: cevapta kaynak atfı yok ([K#]/[G#] bulunamadı)` eklendi (`docs/duzeltme_denetim_2026-12-24.md`,
    `docs/olcum.md` §12).
-6. **Eşik kalibrasyonu:** ayar seti üç kez (2026-12-23, 2026-12-24 ×2) örtüştü → 0,33 korundu. Ayar
-   setinin zayıf in-domain (a018, a022, a011, a020) ve yüksek OOD'ları (Rafale 0,7475; dizel BMEP
+6. **Eşik kalibrasyonu:** ayar seti dört kez (2026-12-23, 2026-12-24 ×2, 2026-12-25; Dalga 4/5/6)
+   örtüştü → 0,33 korundu (`esik_kalibrasyon_dalga6_ortusuk.json|md`; dördüncü örtüşme). Ayar
+   setinin zayıf in-domain (a018 0,0715, a022 0,1635, a011 0,1765, a020 0,3150) ve yüksek OOD'ları (Rafale 0,7475; dizel BMEP
    0,5717; Leishman alıştırması 0,3594) gözden geçirilirse **sınav seti kullanılmadan** yinelenebilir.
 7. **Hakem bağımsızlığı:** aynı modelin ayrı oturumu + hakem istemi; `KOVAN_HAKEM_URL` ile farklı bir
    model verilip yalnız hakem puanı yeniden koşulabilir (~10-15 dk; cevaplar JSON'da).
@@ -89,8 +91,9 @@
 9. **Eski 30 soru (`eval/questions.yaml`)**: `kaynak_yer` insan onayı hâlâ boş; xtra18 ayrılan
    `optimal-state-estimation`'a işaret ediyor (dosya değiştirilmedi; "kaynak ayrıldı" notuyla ayrı
    sayıldı); xtra1/xtra4/xtra9/xtra10 beklenen kitap dışından cevaplandı. Bu dosya artık yalnız
-   gerileme testidir. (Dalga 5 gerileme: 30/30 `KOVAN-native` [ac002 2. tur]; 0 ret/hata. Dalga 4: 29 native
-   + 1 `KOVAN-ret` [ac002].)
+   gerileme testidir. (Dalga 6 gerileme: 30/30 `KOVAN-native` [29 1. tur + ac002 2. tur; ac002 rr 0,43→0,60];
+   0 ret/hata; beklenen kaynak 25/30; rr min 0,43 ort 0,799 max 1,00. Dalga 5: 30/30 `KOVAN-native` [ac002 2. tur].
+   Dalga 4: 29 native + 1 `KOVAN-ret` [ac002].)
 10. **Doküman borcu (Ajan 4 notu):** `docs/grinder.md`, `docs/space_paketi.md`,
     `templates/SPACE_GUIDE.template.md` güncellemeleri yapılmadı.
 11. **LightRAG:** verisi `index/lightrag` altında duruyor (silinmedi); yalnız `--motor lightrag` ile
@@ -166,4 +169,48 @@
 - **Test:** güncel ağaçta **1035 test** — Windows tam suite (main `7a07d84`, koordinatör, `k14_tests.log`):
   `Ran 1035 tests in 703.1s` → OK (skipped=1); Linux CI konteynerinde (Q2 dalı) 1021 OK / 21 skip.
   **Paketler:** `acik` / `acik-cuda` / `yerel` koordinatörce yeni sayılarla (v3) yeniden üretilip doğrulandı.
+
+**Dalga 6 kapanış notu (2026-12-25):**
+- **D2 kapandı** (veri-graf20 → main `3a77d5e`; `docs/graf20_acik_2026-12-25.md`): 20 açık eserin grafı tamamlandı
+  (19 eser / 4.591 pencere + OCR5 maine-ident 150; `extract_state` **17.457** = tüm chunk'lar); temiz graf
+  **162.111 / 123.583** (çok kaynaklı 6.089/162; eş anlam 60); kanıt→sayfa **114.399 = %92,6**; kart **158.065**
+  (308,7 MB; kart→sayfa 124.009 = %78,5); `space_pack` counts **26 / 19.752 / 47.009 / 36.915 / 48.069**;
+  `local_counts` 139 / 87.953 / 162.111 / 123.583 / 158.065 / 87.953; `_all`/lexical/cleaned değişmedi;
+  `paylasim` aynı (acik 26, dışarıda 113).
+- **H6 — Dalga 6 ölçümü (kod/motor değişmedi):** kalibrasyon yine örtüştü → **0,33 korundu** (dördüncü örtüşme;
+  `esik_kalibrasyon_dalga6_ortusuk.json|md`); sınav seti 75: **doğru kaynak 43/50 (0,86) · sadakat 0,854**
+  (0-5: 4,27; 50/50 cevaplanabilir; JSON özet 0,8569 — 51 değerlendirme) **· doğru ret 24/25 (0,96) · `HATA-LLM`
+  0/75 · uydurma 1 (o006) · geçersiz atıf 0 · uyarı 0 · cevaplanabilir ret 0**. Değişen: s001 ✓→✗, s004 ✓→✗, s009 ✗→✓;
+  o006 `KOVAN-ret`→`KOVAN-native` (cevap "karşılığı yok / kaynaklarda yok — doğrulanamadı" diyor, hakem 5/5; `ret_mi`
+  "karşılığı yok" kalıbını tanımıyor, tek eşleşme 240-kar baş-hüküm penceresi dışında → otomatik "uydurma").
+  Eski 30 gerileme: **30/30 `KOVAN-native`** (ac002 2. tur; rr 0,43→0,60), 0 ret/hata, beklenen kaynak 25/30.
+  `uzman_kontrolu_20.md` tazelendi (aynı 20 soru; o006 notu). Ayrıntı: `docs/olcum.md` §13.
+- **Bitiş ölçütleri (güncel):** 1 (kimlik) ✅ 139/139; 2 (hata/atıf görünür) ✅ — `ret_mi` kalıbı doğal ret
+  ifadelerinde genişletilmeli (o006 açığı); 3 (kurulum+testler) ✅ temiz venv 202 paket + Linux CI 1021 OK + Windows
+  tam suite 1035 OK / 1 skip + GitHub CI uzak koşusu `44cd49f` başarılı; 4 (bağımsız eval README'de) ⚠️ kısmi —
+  sınav seti 4 kez ölçüldü (Dalga 6: 43/50 · 0,854 · 24/25 · HATA 0/75 · o006 notu), hakem aynı modelin ayrı oturumu,
+  **uzman kontrolü ≥20 cevap insan işi olarak açık**.
+
+## 8. Dalga 6 sayıları (2026-12-25; ayrıntı `docs/olcum.md` §13)
+
+- **Veri (D2):** 20 açık eserin grafı tamam (19 eser / 4.591 pencere + maine-ident 150; plan 4.717 pencere) →
+  `extract_state` **17.457**; temiz graf **162.111 / 123.583**; kanıt→sayfa **%92,6** (114.399); kart **158.065**
+  (kart→sayfa 124.009 = %78,5); manifest `counts` **26 kitap / 19.752 chunk / 47.009 varlık / 36.915 ilişki / 48.069 kart**;
+  `local_counts` 139 / 87.953 / 162.111 / 123.583 / 158.065 / 87.953; `_all` / lexical / cleaned değişmedi.
+- **Kalibrasyon (ayar seti 28+22; 4 dk 05 sn; ölçüm 241,3 sn):** min 0,0715 · p5 0,1681 · medyan 0,9063 · max
+  0,9932; OOD min 0,0001 · medyan 0,0613 · p95 0,5611 · max 0,7475 — Dalga 3/4/5 ile birebir aynı → dördüncü
+  örtüşme; **0,33 korundu** (`esik_kalibrasyon_dalga6_ortusuk.json|md`).
+- **Sınav seti (75 = 50 + 25; 44 dk 41 sn; eşik 0,33; önbellek soğuk):** **doğru kaynak 43/50 (0,86)** (ilk sırada
+  36; sayfa ±1 36; ✗: s001, s003, s004, s014, s031, s035, s047) · **sadakat 0,854** (0-5: 4,27; 50/50 cevaplanabilir;
+  JSON özet 0,8569 — 51 değerlendirme) · **doğru ret 24/25 (0,96)** (uydurma 1: o006) · **`HATA-LLM` 0/75** ·
+  geçersiz atıf 0 · uyarı 0 · sadakatsiz 0 · cevaplanabilir ret **0** · atıfsız native 0. Motor: cevaplanabilir
+  `KOVAN-native` 50 (43 1. tur + 7 2. tur); cevapsız `KOVAN-ret` 24 (2 1. tur + 22 2. tur) + `KOVAN-native` 1
+  (o006, 2. tur). Değişen: s001 ✓→✗, s004 ✓→✗, s009 ✗→✓; o006 `KOVAN-ret`→`KOVAN-native` (dürüst ret metni;
+  hakem 5/5; `ret_mi` kalıbı kaçırdı). 24 satırda hakem sadakati oynadı; kaynak listesi 14 satırda değişti (hepsi
+  2. tur); 1. tur kaynakları ve tur dağılımı (45 + 30) aynı. Önceki: Dalga 5: 44/50 · 0,858 · 25/25 · 0 uydurma;
+  Dalga 4: 44/50 · 0,831 · 25/25 (s046 ret); Dalga 3: 45/50 · 0,856 · 25/25.
+- **Eski 30 gerileme (21 dk 08 sn):** **30/30 `KOVAN-native`** (29 1. tur + ac002 2. tur) · 0 ret · 0 HATA ·
+  0 geçersiz atıf · 0 uyarı · fallback 1/30 (ac002) · rr min 0,43 · ort 0,799 · max 1,00 · beklenen kaynak **25/30**
+  (xtra1, xtra4, xtra9, xtra10 farklı kitap + xtra18 ayrılan). Tek fark ac002: rr 0,43→0,60, kaynaklar
+  `introduction-to-uav-systems s.83-84, s.85` + `flight-dynamics-principles s.298`.
 
