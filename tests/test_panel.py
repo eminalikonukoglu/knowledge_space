@@ -905,6 +905,27 @@ class KorpusHttpTestleri(unittest.TestCase):
         kod, _h, govde = self._istek("/api/korpus/uret?ad=olmayan-petek", yontem="POST")
         self.assertEqual(kod, 404)
 
+    def test_yenile_bayatsa_tiklar(self):
+        kod, _h, _g = self._istek("/api/korpus/indir?ad=aero-test")
+        self.assertEqual(kod, 200)
+        zip_p = self.sp / "outputs" / "korpus" / "aero-test-korpus.zip"
+        ilk = zip_p.read_bytes()
+        # kaynak manifest değişsin → durum "eski"
+        m = json.loads((self.sp / "manifest.json").read_text(encoding="utf-8"))
+        m["generated_at"] = "2026-12-25T12:00:00"
+        (self.sp / "manifest.json").write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
+        kod, _h, govde = self._istek("/api/korpuslar")
+        k = [x for x in json.loads(govde.decode("utf-8"))["korpuslar"] if x["slug"] == "aero-test"][0]
+        self.assertEqual(k["durum"], "eski")
+        # yenile=1 → yeniden üretir, zip tazelenir, durum hazır
+        kod, _h, govde = self._istek("/api/korpus/indir?ad=aero-test&yenile=1")
+        self.assertEqual(kod, 200, govde[:200])
+        self.assertTrue(govde[:2] == b"PK")
+        self.assertNotEqual(zip_p.read_bytes(), ilk)
+        kod, _h, govde = self._istek("/api/korpuslar")
+        k = [x for x in json.loads(govde.decode("utf-8"))["korpuslar"] if x["slug"] == "aero-test"][0]
+        self.assertEqual(k["durum"], "hazir")
+
     def test_arayuzde_korpus_bolumu(self):
         kod, _h, govde = self._istek("/")
         self.assertEqual(kod, 200)

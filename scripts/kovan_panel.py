@@ -1698,9 +1698,14 @@ function korpuslariCiz(list){
 }
 async function korpusIndir(slug, btn){
   const dur = $('korpusDurum'); const eski = btn.textContent; btn.disabled = true; btn.textContent = 'Hazırlanıyor…';
-  dur.textContent = 'Korpus hazırlanıyor (' + slug + ')… ilk üretim ~1 dk sürebilir…';
+  // kaynak petek değiştiyse (durum: eski) indirmeden önce otomatik tazele
+  const kayit = ((sonVeri && sonVeri.korpuslar) || []).find(k => k.slug === slug);
+  const bayat = !!(kayit && kayit.durum === 'eski');
+  const url = '/api/korpus/indir?ad=' + encodeURIComponent(slug) + (bayat ? '&yenile=1' : '');
+  dur.textContent = bayat ? ('Korpus güncelleniyor (' + slug + ' — kaynak petek değişti)… ~1 dk')
+                          : ('Korpus hazırlanıyor (' + slug + ')… ilk üretim ~1 dk sürebilir…');
   try {
-    const r = await fetch('/api/korpus/indir?ad=' + encodeURIComponent(slug), {cache:'no-store', headers: apiBaslik()});
+    const r = await fetch(url, {cache:'no-store', headers: apiBaslik()});
     const ct = r.headers.get('Content-Type') || '';
     if (!r.ok || ct.indexOf('application/zip') < 0){
       let j = null; try { j = await r.json(); } catch(e) { j = {hata: 'HTTP ' + r.status}; }
