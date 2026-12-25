@@ -492,3 +492,25 @@ hata sonrası devam).
 
 Q1 (2026-12-24) koşu sonuçları: `test_tasinabilir_paket.py` **45 OK** (~66-76 sn),
 `test_portability.py` **15 OK**, `test_kovan_llm.py` **17 OK**.
+
+## v4 (2026-12-25 akşam) — D2 graf/kartları + `ret_mi` düzeltmesiyle son paketler
+
+`D:\kovan\tasinabilir\` (kanonik adlar; eski 24 Aralık paketleri `_arsiv_20261224\` altında):
+
+| Paket | Kapsam | runtime | Eser | Chunk | Kart | Varlık / İlişki | Süre | Boyut (veri + model + python = toplam) | `--dogrula` |
+|---|---|---|---:|---:|---:|---|---:|---|---|
+| `aero-control-acik-20261225` | acik | cpu | 26 | 19.752 | 45.494 | 47.009 / 36.915 | 626 sn | 319,2 + 4.376,0 + 1.539,1 = **6.234,3 MB (6,1 GB)** | TAMAM (23 kontrol) |
+| `aero-control-acik-cuda-20261225` | acik | cuda | 26 | 19.752 | 45.494 | 47.009 / 36.915 | 918 sn | 319,2 + 4.376,0 + 5.116,8 = **9.811,9 MB (9,6 GB)** | TAMAM (23 kontrol) |
+| `aero-control-yerel-20261225` | yerel | cpu | 139 | 87.953 | 158.065 | 162.111 / 123.583 | 693 sn | 1.229,9 + 4.376,0 + 1.539,1 = **7.145,0 MB (7,0 GB)** | TAMAM (22 kontrol) |
+
+- Lexical: acik 19.752 chunk / 32,3 MB · yerel 87.953 chunk / 139,1 MB. Python: cpu `torch 2.7.1+cpu`, cuda `torch 2.7.1+cu126`
+  (`cuda=True`), transformers 5.24.1, sentence-transformers 6.3.0, FTS5 var, **VC++ DLL 9/9** (üç pakette de `python/` içinde,
+  `msvc_runtime` manifestte 9). Üretim logları paket dışında: `D:\kovan\tasinabilir\<paket>.kurulum.log`.
+- Bağımsız doğrulama (koordinatör): `_sifre_iz_tara` üçünde **0**, `__pycache__` 0, paket içi `*.log` 0, `cleaned` 26 / 26 / 139,
+  `cards.jsonl` satırı 45.494 / 45.494 / 158.065, `graph_entities_clean.jsonl` 47.009 / 47.009 / 162.111, `manifest.counts`
+  beklendiği gibi. `BASLAT.bat` (`echo :q|`) başlığı: acik → "Eser: 26 · Chunk: 19.752 · **Mod: CPU hızlı mod**";
+  cuda → "Eser: 26 · Chunk: 19.752 · **Mod: GPU (CUDA)**"; LLM anahtarı yokken "yalnız arama".
+- İçerik farkı (v3 24 Aralık → v4): D2'nin eklediği 19 açık eserin graf/kartları (temiz graf 119.739/90.184 → **162.111/123.583**,
+  kart 117.096 → **158.065**; açık kapsamda 4.637/3.516/4.835 → **47.009/36.915/48.069**, paket kart filtresiyle 45.494) +
+  `hybrid_ask.ret_mi` ondalık-nokta düzeltmesi (`ac59048`). `_all.meta` / cleaned / lexical chunk sayıları değişmedi (26 eser 19.752;
+  yerel 139 / 87.953). Ölçüm: `docs/olcum.md` §13–§14.
