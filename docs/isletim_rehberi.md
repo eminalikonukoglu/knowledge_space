@@ -53,7 +53,7 @@ scripts\sistem_durumu.py           ÔåÆ outputs\raporlar\sistem_durumu.md
 scripts\migrate_faz_b.py --apply
 ```
 
-## Faz Durumu (guncel - 2026-12-25: D2 20 acik eserin grafi + Dalga 6 olcum)
+## Faz Durumu (guncel - 2026-12-25 aksam: ret_mi ondalik-nokta duzeltmesi + Dalga 7 olcum)
 
 - [x] Faz 0: iskelet, venv, sablonlar, kalibrasyon scripti
 - [x] Petek #1: `spaces\aero-control` (ucus kontrol & dinamigi) - config+ontoloji+persona+eval hazir
@@ -67,11 +67,12 @@ scripts\migrate_faz_b.py --apply
 - [x] Cevap hatti: `ask_kovan.py` / `hybrid_ask.py` - KOVAN native + ikinci arama turu (ceviri + FTS5 + graf kartlari + rerank); LightRAG varsayilan degil; KOVAN-ret / HATA-LLM / gecersiz atif / atifsiz uyari gorunur; Q2 ret baglam duzeltmesi (`docs\cevap_hatti.md`)
 - [x] Hafif panel (`scripts\kovan_panel.py`): H11 guvenligi (Host/Origin 403, oturum anahtari 401, 200 MB 413, yarim yukleme 400+sil) - 29 test (`docs\panel.md`)
 - [x] Tasinabilir paket turu + Q1/Q2 duzeltmeleri (2026-12-24): `acik` / `acik-cuda` / `yerel` paketleri (yeni sayilarla yeniden uretildi; sizinti taramasi temiz, 9 MSVC runtime DLL gomulu); P1 tazelik, P2 CPU hizli mod + harici LLM, Q1 sifre/hijyen + zayif uyari + TR sozluk 253 terim, Q2 atifsiz uyari + ret baglami + paylasim filtresi (`docs\tasinabilir_paket.md`, `docs\duzeltme_paket_2026-12-24.md`, `docs\duzeltme_denetim_2026-12-24.md`)
-- [x] Test: güncel ağaçta **1035 test** — Windows tam suite (main `7a07d84`, koordinatör, `k14_tests.log`) 1035 OK / 1 skip; Linux CI konteynerinde (Q2 dalı) 1021 OK / 21 skip
+- [x] Test: güncel ağaçta **1035 test** — Windows tam suite (main `7a07d84`, koordinatör, `k14_tests.log`) 1035 OK / 1 skip; Linux CI konteynerinde (Q2 dalı) 1021 OK / 21 skip; **`ret_mi` ondalık-nokta düzeltmesi (`ac59048`) + testleri: `test_ret_kalite + test_cevap_hatti + test_sinav` 121 test OK**
 - [x] 5 ajanli plan - Dalga 3/4 (2026-12-23/24): esik 0,33 korundu (kalibrasyonlar ortustu); sinav seti 75: Dalga 3 45/50 - 0,856 - 25/25; Dalga 4 44/50 - 0,831 - 25/25 (s046 yanlis ret); gerileme: 30/30 native -> 29 native + 1 ret (ac002)
 - [x] 5 ajanli plan - Dalga 5 (2026-12-24 aksam, OCR5 + Q2 ret duzeltmesi): kalibrasyon yine ortustu -> 0,33; sinav seti 75: **dogru kaynak 44/50 (0,88), sadakat 0,858 (0-5: 4,29; 50/50), dogru ret 25/25, HATA-LLM 0/75, cevaplanabilir ret 0** (s046 `KOVAN-native`); gerileme: **30/30 native (ac002 2. tur), 0 ret/hata, beklenen kaynak 25/30**; `uzman_kontrolu_20.md` tazelendi (`docs\olcum.md` §12)
 - [x] 5 ajanli plan - Dalga 6 (2026-12-25, D2 graf+kart tazeleme sonrasi): kalibrasyon yine ortustu -> **0,33** (`esik_kalibrasyon_dalga6_ortusuk.json|md`); sinav seti 75: **dogru kaynak 43/50 (0,86), sadakat 0,854 (0-5: 4,27; 50/50; JSON ozet 0,8569), dogru ret 24/25 (0,96), HATA-LLM 0/75, cevaplanabilir ret 0**; o006 `KOVAN-ret` -> `KOVAN-native` (cevap "kaynaklarda yok" diyor, hakem 5/5; `ret_mi` "karsiligi yok" kalibini kacirdi -> otomatik "uydurma"); s001, s004 ✓->✗; s009 ✗->✓; gerileme: **30/30 native (ac002 2. tur), 0 ret/hata, rr min 0,43 ort 0,799 max 1,00, beklenen kaynak 25/30**; `uzman_kontrolu_20.md` tazelendi (`docs\olcum.md` §13)
-- [ ] Kalan aciklar: gorsel tasvir kapali - uzman kontrolu >=20 cevap (insan; `uzman_kontrolu_20.md`) - `ret_mi` ret kalibi acigi (o006: "karsiligi yok"/"dogrulanamadi") - git gecmisindeki eski sabit parola + yerel `.env` parola degisimi (kullanici karari)
+- [x] 5 ajanli plan - Dalga 7 (2026-12-25 aksam, `ret_mi` ondalik-nokta duzeltmesi `ac59048` sonrasi; veri degismedi): kalibrasyon yine ortustu -> **0,33** (`esik_kalibrasyon_dalga7_ortusuk.json|md`); sinav seti 75: **dogru kaynak 44/50 (0,88), sadakat 0,83 (0-5: 4,15; 50/50; JSON ozet 0,8275), dogru ret 24/25 (0,96), HATA-LLM 0/75, uydurma 1 (o009), cevaplanabilir ret 0**; **o006 `KOVAN-ret` ✓** (duzeltme calisti); o009 `KOVAN-ret` -> `KOVAN-native` (2. tur rr 0,107->0,371 oynakligi; cevap "kaynaklarda yok" diyor, hakem 3,5/5); s001, s004 ✗->✓; s005 ✓->✗; gerileme: **30/30 native (ac002 2. tur; rr 0,60->0,57), 0 ret/hata, rr min 0,43 ort 0,798 max 1,00, beklenen kaynak 25/30**; `uzman_kontrolu_20.md` tazelendi (`docs\olcum.md` §14)
+- [ ] Kalan aciklar: gorsel tasvir kapali - uzman kontrolu >=20 cevap (insan; `uzman_kontrolu_20.md`) - `ret_mi` ikinci ifade kalibi acigi (o009: "bilgi uzayimin kapsami disinda" + 240-kar sonrasi "kaynaklarda yok"/"bilgi icermiyor") - 2. tur rr oynakligi (o009 0,107->0,371; 30 satirin 26'sinda rr degisiyor) - git gecmisindeki eski sabit parola + yerel `.env` parola degisimi (kullanici karari)
 
 ## Script Envanteri
 
