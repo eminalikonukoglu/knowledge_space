@@ -559,3 +559,59 @@ değişmedi; bu tur yalnız rapor/doküman commit'idir.
   D2 §4 "önce" sütunundaki iki hücre (kanıt→sayfa 81.746/89.539; kart→sayfa 91.062) OCR4 dönemi değeridir — Dalga 5
   doğrulanmış değerleri 82.352/90.184 (%91,3) ve 91.702/117.096 (%78,3); "sonra" değerleri doğru.
 
+# 28. 2026-12-25 akşam (`ret_mi` ondalık-nokta düzeltmesi + Dalga 7 ölçümü)
+
+Koordinatör, Dalga 6'nın o006 bulgusunu düzeltti: `hybrid_ask.ret_mi` `LR_RED_KALIPLAR` içindeki 3 kalıpta ara metin
+`[^.]` → `(?:[^.]|\.(?=\d))` — "12.5" gibi ondalık noktalar artık cümle sonu sayılmıyor (`ac59048`, main `c018dc8`'e
+merge). Doğrulama: Dalga 6 sınav JSON'unda tek flip o006 (`ret False→True`), OCR5 ve Dalga 4 sınav setlerinde 0 flip,
+cevap önbelleğindeki 89 cevapta tek flip o006; `test_ret_kalite + test_cevap_hatti + test_sinav` 121 test OK. Ardından
+**Dalga 7 ölçümü** aynı yöntemle yinelendi (veri değişmedi — D2 sonrası; motor/`eval/` değişmedi; yalnız rapor/doküman
+commit'i).
+
+- **Kalibrasyon (ayar seti 28+22; 17:33:57–17:38:28 = 4 dk 31 sn; ölçüm 265,1 sn):** in-domain min 0,0715 · p5 0,1681 ·
+  medyan 0,9063 · max 0,9932; OOD min 0,0001 · medyan 0,0613 · p95 0,5611 · max 0,7475 — Dalga 3–6 ile **birebir
+  aynı** → **beşinci örtüşme** → **0,33 korundu** (`outputs/logs/esik_kalibrasyon_dalga7_ortusuk.json|md`;
+  `esik_kalibrasyon.json` yedekten geri, SHA256 aynı; `hybrid_ask.esik_coz()` → `(0.33, 'kalibrasyon')`).
+- **Sınav seti (75 = 50 + 25; 17:40:10–18:26:54 = 46 dk 44 sn; eşik 0,33; önbellek soğuk):** **doğru kaynak 44/50
+  (0,88)** (ilk sırada 36; sayfa ±1 36) · **sadakat 0,83** (0-5: 4,15; 50/50 cevaplanabilir; 3×2, 3,5×1, 4×37, 5×10;
+  JSON özet **0,8275** — 51 değerlendirme) · **doğru ret 24/25 (0,96)** · **`HATA-LLM` 0/75** · uydurma **1 (o009)** ·
+  geçersiz atıf 0 · uyarı 0 · sadakatsiz 0 · hakem hata 0 · cevaplanabilir ret **0** · atıfsız native 0. Motor:
+  cevaplanabilir `KOVAN-native` 50 (43 1. tur + 7 2. tur); cevapsız `KOVAN-ret` 24 (2 1. tur + 22 2. tur) +
+  `KOVAN-native` 1 (o009, 2. tur).
+  - **o006 teyidi ✓:** Dalga 6'da `KOVAN-native`/otomatik uydurma olan Titterton–Weston 12.5 sorusu artık
+    **`KOVAN-ret`** (2. tur; rr 0,50; doğru ret ✓; cevap "Bu sorunun cevabı sağlanan kaynaklarda yok… 12.5 numaralı
+    problemi ya da çözümü hiçbir parçada yer almıyor"). Yeni `ret_mi` Dalga 6 JSON'unun 75 metninde yalnız o006'yı
+    flipliyor (bağımsız kontrol).
+  - **o009 — yeni otomatik "uydurma" (dürüst ret; 2. tur eşiği aştı):** "2026 FIFA Dünya Kupası finalini hangi takım
+    kazandı?" Dalga 6'da `KOVAN-ret` (rr 0,107) → Dalga 7'de `KOVAN-native` (2. tur; rr **0,371 ≥ 0,33**; kaynaklar
+    fundamentals-of-aerodynamics s.1092 [0,37], jpl-85-29 s.459, johnson-ndarc s.72). Cevap "Bu, bilgi uzayımın
+    kapsamı dışında… kaynaklarda yok… bir takım adı vermem uydurma olur" diyor; hakem **3,5/5** ("doğru biçimde
+    'kaynaklarda yok' demekte ve takım uydurmamaktadır"). `ret_mi` False: "bilgi içermiyor" (konum 394) ve
+    "kaynaklarda yok" (konum 439) 240-kar baş-hüküm penceresi dışında, giriş cümlesi "bilgi uzayımın kapsamı
+    dışında" tanınan kalıp değil, cevapta geçerli `[K1]` atfı var → native → otomatik uydurma. Kök neden öncelikle
+    2. tur rr oynaklığı.
+  - **2. tur oynaklığı:** 1. tur satırları (45) Dalga 6 ile birebir aynı (rr/kaynak); 2. turun 30 satırının
+    26'sında rr, 16'sında kaynak listesi değişti (15'inde kitap kümesi); cevap metni 68 satırda değişti. Doğru
+    kaynak: s001 ✗→✓ (fundamentals-of-aerodynamics s.458 ilk sırada, rr 0,91), s004 ✗→✓ (introduction-to-flight
+    s.373), s005 ✓→✗ (beklenen aircraft-performance-and-design yerine synthesis-of-subsonic s.178 +
+    introduction-to-uav-systems s.70 + introduction-to-flight s.328; sadakat 4→3). ✗ (6): s003, s005, s014, s031,
+    s035, s047. 22 satırda hakem sadakati oynadı (20 cevaplanabilir + o006 + o009).
+  - Önceki: Dalga 6: 43/50 · 0,854 · 24/25 · uydurma 1 (o006); Dalga 5: 44/50 · 0,858 · 25/25 · 0; Dalga 4:
+    44/50 · 0,831 · 25/25 (s046 ret); Dalga 3: 45/50 · 0,856 · 25/25.
+- **Eski 30 gerileme (18:28:49–18:43:08 = 14 dk 18 sn):** **30/30 `KOVAN-native`** (29 1. tur + **ac002 2. tur**) ·
+  0 ret · 0 HATA · 0 geçersiz atıf · 0 uyarı · fallback 1/30 (ac002) · rr min 0,43 · ort 0,798 · max 1,00 ·
+  beklenen kaynak **25/30** (xtra1, xtra4, xtra9, xtra10 + xtra18 ayrılan). Tek fark ac002: rr 0,60→0,57; kaynaklar
+  `introduction-to-uav-systems s.85 (0,57)`, `s.83-84 (0,54)`, `s.134 (0,25)` (Dalga 6'da flight-dynamics-principles
+  s.298 de vardı). `ret_mi` düzeltmesi gerilemeye dokunmadı (30/30 native, ret 0).
+- **Uzman kontrolü dosyası tazelendi:** `outputs/testler/uzman_kontrolu_20.md` (aynı 20 soru; o009 otomatik
+  "uydurma" satırı dosyada; o006 artık doğru ret — not düşüldü; insan doldurması açık iş). Ham:
+  `outputs/testler/sinav_eval_2026-12-25_graf20_d7.json` (939.724 B) + `.md` (354.836 B), `hibrit_eval.md`
+  (146.676 B); arşiv `outputs/logs/_esik_bak_dalga7_20261225_173329/` (6 dosya; `cevap_onbellek_dalga6.json`
+  356.583 B / 89 kayıt taşındı → `outputs/cache/` boş), `esik_kalibrasyon_dalga7_ortusuk.json|md`; sınav +
+  gerileme sonrası `outputs/cache/cevap_onbellek.json` 362.990 B / 92 kayıt. Ayrıntı: `docs/olcum.md` §14,
+  `docs/sinav_seti.md` §11.
+- **Kalanlar:** `ret_mi` ikinci ifade kalıbı açığı (o009: "bilgi uzayımın kapsamı dışında" + 240-kar sonrası
+  "kaynaklarda yok"/"bilgi içermiyor") · 2. tur rr oynaklığı (o009 0,107→0,371; 30 satırın 26'sında rr değişiyor) ·
+  görsel tasvir kapalı · uzman kontrolü ≥20 cevap (insan) · hakem bağımsız ikinci modelle yinelenebilir ·
+  paket/panel sayıları koordinatörce · git geçmişindeki eski `test123` + yerel `.env` parola değişimi (kullanıcı kararı).
+

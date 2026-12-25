@@ -229,3 +229,30 @@ yöntemle yenilendi (`sinav_eval.py --questions eval/sinav_seti.yaml --out outpu
   `uzman_kontrolu_20.md` tazelendi (aynı 20 soru; o006 notu düşüldü). Önceki dosyalar (`sinav_eval_2026-12-23.*`,
   `sinav_eval_2026-12-24.*`, `sinav_eval_2026-12-24_ocr5.*`) korunuyor.
 
+## 11. Dalga 7 koşu sonucu (2026-12-25 akşam, `ret_mi` ondalık-nokta düzeltmesi sonrası)
+
+`hybrid_ask.ret_mi` düzeltmesi (`ac59048`: 3 kalıpta `[^.]` → `(?:[^.]|\.(?=\d))`; "12.5" cümle sonu sayılmaz; Dalga 6'nın
+o006 bulgusu) sonrası veri değişmeden (D2 sonrası: `_all` 87.953; temiz graf 162.111 / 123.583; kart 158.065) sınav seti
+aynı yöntemle yenilendi (`sinav_eval.py --questions eval/sinav_seti.yaml --out outputs/testler/sinav_eval_2026-12-25_graf20_d7.json --md ...md`;
+17:40:10–18:26:54 = **46 dk 44 sn**; eşik 0,33; önbellek soğuk; `--model harness-varsayilan-model`):
+
+| Puan | Dalga 7 (2026-12-25 akşam) | Dalga 6 (2026-12-25) | Dalga 5 (2026-12-24 akşam) |
+|---|---|---|---|
+| Doğru kaynak (50) | **44/50 = 0,88** (ilk sırada 36; sayfa ±1 36; ✗: s003, s005, s014, s031, s035, s047) | 43/50 = 0,86 (✗: s001, s003, s004, s014, s031, s035, s047) | 44/50 = 0,88 |
+| Sadakat (0-1 ort.; 0-5 ort.) | **0,83** (4,15; 50/50 cevaplanabilir; 3×2, 3,5×1, 4×37, 5×10; JSON özet 0,8275 — 51 değerlendirme, o009 3,5/5) | 0,854 (4,27; 50/50; JSON özet 0,8569) | 0,858 (4,29; 50/50) |
+| Doğru ret (25) | **24/25 = 0,96** (uydurma 1: **o009** — cevap "kaynaklarda yok" diyor, hakem 3,5/5; 2. tur rr 0,107→0,371 ≥ 0,33; `ret_mi` 240-kar penceresi dışındaki "kaynaklarda yok"/"bilgi içermiyor"u ret saymıyor) | 24/25 = 0,96 (uydurma 1: o006) | 25/25 = 1,00 |
+| `HATA-LLM` / uydurma / geçersiz atıf / uyarı | **0/75** / 1 / 0 / 0 | 0/75 / 1 / 0 / 0 | 0/75 / 0 / 0 / 0 |
+| Motor (cevaplanabilir) | `KOVAN-native` 50 (43 1. tur + 7 2. tur) — ret 0 | aynı | aynı |
+| Motor (cevapsız) | `KOVAN-ret` 24 (2 1. tur + 22 2. tur) + `KOVAN-native` 1 (o009, 2. tur) | `KOVAN-ret` 24 + `KOVAN-native` 1 (o006, 2. tur) | `KOVAN-ret` 25 (2 + 23) |
+
+- **o006 teyidi:** Dalga 6'da otomatik "uydurma" sayılan Titterton–Weston 12.5 sorusu artık **`KOVAN-ret`** (2. tur, doğru
+  ret ✓); yeni `ret_mi` Dalga 6 sınav JSON'unun 75 metninde yalnız o006'yı flipliyor.
+- **Değişen (Dalga 6 → Dalga 7):** doğru kaynak 3 soru — s001 ✗→✓, s004 ✗→✓, s005 ✓→✗ (net 43→44);
+  o006 `KOVAN-native`→`KOVAN-ret` (ret_mi düzeltmesi ✓); o009 `KOVAN-ret`→`KOVAN-native` (2. tur rr oynaklığı;
+  otomatik uydurma). 22 satırda hakem sadakati oynadı (20 cevaplanabilir + o006 + o009); kaynak listesi 16 satırda
+  değişti (hepsi 2. tur; 15'inde kitap kümesi), cevap metni 68 satırda. 1. tur satırlarında (45) rr/kaynak aynı.
+  Ayrıntı: `docs/olcum.md` §14.
+- **Ham dosyalar:** `outputs/testler/sinav_eval_2026-12-25_graf20_d7.json` (939.724 B) · `.md` (354.836 B) ·
+  `uzman_kontrolu_20.md` tazelendi (aynı 20 soru; o009 uydurma satırı dosyada; o006 notu). Önceki dosyalar
+  (`sinav_eval_2026-12-23.*`, `2026-12-24.*`, `2026-12-24_ocr5.*`, `2026-12-25_graf20.*`) korunuyor.
+

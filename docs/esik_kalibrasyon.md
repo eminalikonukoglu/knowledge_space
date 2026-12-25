@@ -335,3 +335,14 @@ medyan 0,9063 · max 0,9932; OOD min 0,0001 · medyan 0,0613 · p95 0,5611 · ma
 aralık [0.2584, 0.4289]); `hybrid_ask.esik_coz()` → `(0.33, 'kalibrasyon')`. Sınav seti bu eşikle koşuldu
 (`docs/olcum.md` §13).
 
+## Dalga 7 ayar seti denemesi (2026-12-25 akşam, Ajan 5 — `ret_mi` ondalık-nokta düzeltmesi sonrası)
+
+Veri değişmedi (D2 sonrası: manifest 26 / 19.752 / 47.009 / 36.915 / 48.069; `local_counts` 139 / 87.953 / 162.111 /
+123.583 / 158.065; `extract_state` 17.457); kod düzeltmesi `ret_mi` (retrieval-only kalibrasyonu etkilemez) sonrası
+ayar seti (28+22) tekrar koşuldu (17:33:57–17:38:28 = 4 dk 31 sn; ölçüm 265,1 sn): in-domain min **0,0715** · p5 0,1681 ·
+medyan 0,9063 · max 0,9932; OOD min 0,0001 · medyan 0,0613 · p95 0,5611 · max **0,7475** — Dalga 3–6 ile **birebir
+aynı** (28+22 rr ve soru listeleri Dalga 6 arşiviyle eşit). Güvenli aralık yok, öneri `null` → **0,33 korundu**
+(beşinci örtüşme). Örtüşen deneme `outputs/logs/esik_kalibrasyon_dalga7_ortusuk.json|md`; `outputs/logs/esik_kalibrasyon.json`
+yedekten geri yüklendi (17.903 B, SHA256 `AA23D602…C807B`; `onerilen_esik 0.33`, aralık [0.2584, 0.4289]);
+`hybrid_ask.esik_coz()` → `(0.33, 'kalibrasyon')`. Sınav seti bu eşikle koşuldu (`docs/olcum.md` §14).
+
