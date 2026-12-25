@@ -53,7 +53,7 @@ scripts\sistem_durumu.py           ÔåÆ outputs\raporlar\sistem_durumu.md
 scripts\migrate_faz_b.py --apply
 ```
 
-## Faz Durumu (guncel - 2026-12-24 aksam: denetim duzeltmeleri Q1-Q3 + Dalga 5 olcum)
+## Faz Durumu (guncel - 2026-12-25: D2 20 acik eserin grafi + Dalga 6 olcum)
 
 - [x] Faz 0: iskelet, venv, sablonlar, kalibrasyon scripti
 - [x] Petek #1: `spaces\aero-control` (ucus kontrol & dinamigi) - config+ontoloji+persona+eval hazir
@@ -61,8 +61,8 @@ scripts\migrate_faz_b.py --apply
 - [x] Korpus: **139 eser** (84 mevcut + 55 yeni; 16 ad duzeltme + 6 ayrilan `sources/ayrilan/`; **139/139 dogrulandi**); **paylasilabilir 26 acik eser / 19.752 chunk**; 113 eser paylasim disi (84 mevcut + 12 kisisel + 17 belirsiz; `space_pack` filtresi yalniz `acik`; `manifest.paylasim` blogu)
 - [x] OCR4 + OCR5 (2026-12-24): 8 bozuk-OCR kitabi yeniden OCR edildi -> **bozuk-OCR kalmadi**; barfoot/diebel/luukkonen (kisisel/belirsiz) yalniz yerel OCR'li, graf/kart disi
 - [x] Vektor indeks: **87.953 chunk x 1024** (`_all` 343,6 MB; chunk v2); lexical FTS5 `index/lexical.sqlite` **87.953 chunk / 139,1 MB**
-- [x] Bilgi grafigi: **119.739 varlik / 90.184 iliski** (cok kaynakli 3.876/65; es anlam 56; 892 bozuk satir karantinada; 20 acik eserin 4.717 penceresi graf disi) + **117.096 kart** (float16; kart->sayfa %78,3; kanit->sayfa 82.352/90.184 = %91,3)
-- [x] Paylasilan paket (`manifest.counts`, yalniz acik): **26 kitap / 19.752 chunk** (4.637 varlik / 3.516 iliski / 4.835 kart); `local_counts`: 139 eser / 87.953 / 119.739 / 90.184 / 117.096 / 87.953
+- [x] Bilgi grafigi (D2, 2026-12-25 — `docs\graf20_acik_2026-12-25.md`): **162.111 varlik / 123.583 iliski** (cok kaynakli 6.089/162; es anlam 60; 892 bozuk satir karantinada; **20 acik eserin grafi tamam** — 19 eser / 4.591 pencere + OCR5 maine-ident 150; `extract_state` **17.457** = tum chunk'lar) + **158.065 kart** (float16, 308,7 MB; kart->sayfa 124.009 = %78,5; kanit->sayfa 114.399/123.583 = %92,6)
+- [x] Paylasilan paket (`manifest.counts`, yalniz acik): **26 kitap / 19.752 chunk** (**47.009 varlik / 36.915 iliski / 48.069 kart** — D2 sonrasi `manifest.json`; paket dosyalari koordinatorce yenilenecek); `local_counts`: 139 eser / 87.953 / 162.111 / 123.583 / 158.065 / 87.953
 - [x] LLM kanali: ivmeX harness uzerinden (cost 0; KovanLLM otomatik gateway kesfi) veya `KOVAN_LLM_API_URL` ile harici OpenAI-uyumlu uc - `docs\api_kesif.md`, `docs\tasinabilirlik_cpu_llm.md`
 - [x] Cevap hatti: `ask_kovan.py` / `hybrid_ask.py` - KOVAN native + ikinci arama turu (ceviri + FTS5 + graf kartlari + rerank); LightRAG varsayilan degil; KOVAN-ret / HATA-LLM / gecersiz atif / atifsiz uyari gorunur; Q2 ret baglam duzeltmesi (`docs\cevap_hatti.md`)
 - [x] Hafif panel (`scripts\kovan_panel.py`): H11 guvenligi (Host/Origin 403, oturum anahtari 401, 200 MB 413, yarim yukleme 400+sil) - 29 test (`docs\panel.md`)
@@ -70,7 +70,8 @@ scripts\migrate_faz_b.py --apply
 - [x] Test: güncel ağaçta **1035 test** — Windows tam suite (main `7a07d84`, koordinatör, `k14_tests.log`) 1035 OK / 1 skip; Linux CI konteynerinde (Q2 dalı) 1021 OK / 21 skip
 - [x] 5 ajanli plan - Dalga 3/4 (2026-12-23/24): esik 0,33 korundu (kalibrasyonlar ortustu); sinav seti 75: Dalga 3 45/50 - 0,856 - 25/25; Dalga 4 44/50 - 0,831 - 25/25 (s046 yanlis ret); gerileme: 30/30 native -> 29 native + 1 ret (ac002)
 - [x] 5 ajanli plan - Dalga 5 (2026-12-24 aksam, OCR5 + Q2 ret duzeltmesi): kalibrasyon yine ortustu -> 0,33; sinav seti 75: **dogru kaynak 44/50 (0,88), sadakat 0,858 (0-5: 4,29; 50/50), dogru ret 25/25, HATA-LLM 0/75, cevaplanabilir ret 0** (s046 `KOVAN-native`); gerileme: **30/30 native (ac002 2. tur), 0 ret/hata, beklenen kaynak 25/30**; `uzman_kontrolu_20.md` tazelendi (`docs\olcum.md` §12)
-- [ ] Kalan aciklar: 20 acik eserin grafi (4.717 pencere) - gorsel tasvir kapali - uzman kontrolu >=20 cevap (insan; `uzman_kontrolu_20.md`) - GitHub CI ilk gercek uzak kosusu ✅ (44cd49f: iki is de succeeded) - git gecmisindeki eski sabit parola + yerel `.env` parola degisimi (kullanici karari)
+- [x] 5 ajanli plan - Dalga 6 (2026-12-25, D2 graf+kart tazeleme sonrasi): kalibrasyon yine ortustu -> **0,33** (`esik_kalibrasyon_dalga6_ortusuk.json|md`); sinav seti 75: **dogru kaynak 43/50 (0,86), sadakat 0,854 (0-5: 4,27; 50/50; JSON ozet 0,8569), dogru ret 24/25 (0,96), HATA-LLM 0/75, cevaplanabilir ret 0**; o006 `KOVAN-ret` -> `KOVAN-native` (cevap "kaynaklarda yok" diyor, hakem 5/5; `ret_mi` "karsiligi yok" kalibini kacirdi -> otomatik "uydurma"); s001, s004 ✓->✗; s009 ✗->✓; gerileme: **30/30 native (ac002 2. tur), 0 ret/hata, rr min 0,43 ort 0,799 max 1,00, beklenen kaynak 25/30**; `uzman_kontrolu_20.md` tazelendi (`docs\olcum.md` §13)
+- [ ] Kalan aciklar: gorsel tasvir kapali - uzman kontrolu >=20 cevap (insan; `uzman_kontrolu_20.md`) - `ret_mi` ret kalibi acigi (o006: "karsiligi yok"/"dogrulanamadi") - git gecmisindeki eski sabit parola + yerel `.env` parola degisimi (kullanici karari)
 
 ## Script Envanteri
 
