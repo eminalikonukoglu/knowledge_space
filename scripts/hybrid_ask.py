@@ -204,15 +204,17 @@ LR_RED_KALIPLAR = (
     # "sorunun cevabi baglamda bulunmamaktadir / cevap bulunamadi"
     r"\bcevap\w*\s+(?:bulunmamakta\w*|bulunmuyor\w*|bulunamiyor\w*|bulunamadi\w*|yok(?:tur)?\b|mevcut degil\w*)",
     # "saglanan baglam/kaynaklar ... icermemektedir / yer almamaktadir / bahsedilmemektedir"
-    r"\b" + _BAGLAM_AD + r"\b[^.]{0,80}?\b(?:icermemekte\w*|icermiyor\w*|bulunmamakta\w*|bulunmuyor\w*"
+    # Ara metin cümle sonu noktasından geçemez AMA ondalık nokta ("12.5", "3.14") cümle sonu sayılmaz
+    # (D6 o006 düzeltmesi 2026-12-25: "kaynak parçalarında 12.5 numaralı problemin ... karşılığı yok").
+    r"\b" + _BAGLAM_AD + r"\b(?:[^.]|\.(?=\d)){0,80}?\b(?:icermemekte\w*|icermiyor\w*|bulunmamakta\w*|bulunmuyor\w*"
     r"|yer almamakta\w*|yer almiyor\w*|yer verilmemekte\w*|yer verilmiyor\w*"
     r"|bahsedilmemekte\w*|bahsedilmiyor\w*|deginilmemekte\w*|deginilmiyor\w*"
     r"|soz edilmemekte\w*|soz edilmiyor\w*)",
     # H9: "kaynaklarda yok / kaynaklarda yoktur / baglamda mevcut degil" (sistem istemindeki kalip)
-    r"\b" + _BAGLAM_AD + r"\b[^.]{0,80}?\b(?:yok(?:tur|tu|mus|mudur)?\b|mevcut degil\w*)",
+    r"\b" + _BAGLAM_AD + r"\b(?:[^.]|\.(?=\d)){0,80}?\b(?:yok(?:tur|tu|mus|mudur)?\b|mevcut degil\w*)",
     # "kaynaklarda bilgi yok" zaten yukarida; "bu bilgi kaynaklarda yok" da ayni kaliba girer
     # "saglanan bilgiler bu soruyu yanitlamak icin yeterli degildir"
-    r"\b(?:bilgi\w*|veri\w*|kaynak\w*|baglam\w*|icerik\w*)\b[^.]{0,60}?\b(?:yeterli|yeterince)\s+degil\w*",
+    r"\b(?:bilgi\w*|veri\w*|kaynak\w*|baglam\w*|icerik\w*)\b(?:[^.]|\.(?=\d)){0,60}?\b(?:yeterli|yeterince)\s+degil\w*",
     # "yanitlayamiyorum / cevaplayamiyorum / yanit veremem / cevap veremiyorum ..."
     r"\b(?:yanitlayamiyorum|yanitlayamam|yanitlayamadim|yanitlayamayacagim|yanitlayamayiz|yanitlayamiyoruz"
     r"|cevaplayamiyorum|cevaplayamam|cevaplayamadim|cevaplayamayacagim|cevaplayamayiz|cevaplayamiyoruz)\b",

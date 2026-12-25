@@ -330,6 +330,23 @@ class TestRetBaglamDuyarli(unittest.TestCase):
         # geriye uyumlu tek arguman: sinir yok -> [K1] gecerli atif sayilir, aciklamanin parcasi ret degil
         self.assertFalse(ha.ret_mi(onek + "Bu ayrıntı kaynaklarda yoktur [K1]."))
 
+    def test_ondalik_nokta_cumle_sonu_sayilmaz_o006(self):
+        # D6 o006 (2026-12-25): dürüst ret, "12.5" ondalık noktası yüzünden kalıba takılmıyordu.
+        txt = ("Bu, bilgi uzayımın kapsamı içinde, ancak **sağlanan kaynak parçalarında 12.5 numaralı "
+               "problemin (ya da cevabının) karşılığı yok.**\n\n**Neden yok**\n\n"
+               "- [K1] yalnızca bir kaynakça satırı içeriyor [K1]. Bölüm 12'ye ait metin parçada bulunmuyor.\n")
+        self.assertTrue(ha.ret_mi(txt, 3, 8))
+        self.assertTrue(ha.ret_mi(txt))
+        # ondalık nokta geçen kaynak cümleleri de kalıba girer
+        self.assertTrue(ha.ret_mi("Sağlanan kaynaklar 3.14 değerini içermiyor [K1]."))
+        self.assertTrue(ha.ret_mi("Bu bilgi kaynaklarda 2.5 saatlik uçuş için yoktur [K1]."))
+        # karşıtlık bağlamı yine ret sayılmaz
+        self.assertFalse(ha.ret_mi("Kaynaklarda 12.5 için karşılığı yok demek doğru olmaz; değer 3.2'dir [K1]."))
+        # cümle sonu noktası hâlâ sınır: ayrı cümledeki 'yok' bu kalıpla birleşmez
+        self.assertFalse(ha.ret_mi(
+            "Phugoid uzun periyotlu bir salınımdır ve 2.5 Hz civarındadır [K1]. " + "x " * 140 +
+            "Ayrıntı kaynaklarda yoktur [K1]."))
+
 
 class TestHafifImport(unittest.TestCase):
     def test_import_hybrid_ask_agir_bagimlilik_yuklemez(self):

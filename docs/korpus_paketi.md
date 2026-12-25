@@ -88,11 +88,14 @@ python scripts/korpus_paketi.py --space D:\kovan\spaces\aero-control --kapsam ye
 
 | Petek | Kapsam | Eser | Chunk | Kart | Varlık / İlişki | Zip | Süre | Klasör (cleaned / index / outputs) |
 |---|---|---:|---:|---:|---|---:|---:|---|
-| `aero-control` | `acik` (26 / 139; dışarıda 113 = mevcut 84 · kisisel 12 · belirsiz 17) | 26 | 19.752 | 4.525 | 4.637 / 3.516 | **25,98 MB** (69 dosya) | 49,3 sn | 19,3 / 57,6 / 4,0 MB |
+| `aero-control` (D2 sonrası, 15:57) | `acik` (26 / 139; dışarıda 113 = mevcut 84 · kisisel 12 · belirsiz 17) | 26 | 19.752 | 45.494 | 47.009 / 36.915 | **37,82 MB** | 95,6 sn | 19,3 / 93,7 / 39,9 MB |
 | `makine-ogrenmesi` | `filtre-yok` (kimlikler.json yok → uyarılı; 6 eser) | 6 | 276 | 905 | 926 / 868 | **0,68 MB** | 17,2 sn | 0,3 / 1,6 / 0,9 MB |
 
-> Kart sayısı (4.525) petek manifestindeki `counts.cards` (4.835) ile farklıdır: paket/korpus filtresi karışık kaynaklı veya
-> kaynağı belirsiz kartları düşürür (portatif paketle aynı kural; bkz. `docs/duzeltme_denetim_2026-12-24.md`).
+> İlk üretim (D2 öncesi, 11:43): aero-control 26 / 19.752 / 4.525 kart / 4.637 varlık / 3.516 ilişki → 25,98 MB, 49,3 sn.
+> D2 graf+kart tazelemesinden (`docs/graf20_acik_2026-12-25.md`) sonra panel "güncel değil — Yenile" gösterdi; korpus
+> yeniden üretildi (15:57) ve panel "hazir" oldu. Kart sayısı (45.494) petek manifestindeki `counts.cards` (48.069) ile
+> farklıdır: korpus filtresi karışık kaynaklı veya kaynağı belirsiz kartları düşürür (portatif paketle aynı kural; bkz.
+> `docs/duzeltme_denetim_2026-12-24.md`).
 
 ## 3. Doğrulama (her üretimde zorunlu; `--dogrula` ayrıca yazdırır)
 
