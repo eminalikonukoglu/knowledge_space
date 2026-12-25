@@ -177,13 +177,22 @@ python scripts/space_explore.py spaces/aero-control symbol "chunk_book"   # veya
 python scripts/space_explore.py spaces/aero-control repo <repo> --tree
 python scripts/space_explore.py spaces/aero-control search "phugoid mode" --kind book
 
-# 9) Panel — hafif yerel arayüz (kuyruk + kaynaklar + çıktılar + her tür yükleme; stdlib HTTP)
+# 9) Panel — hafif yerel arayüz (kuyruk + kaynaklar + çıktılar + korpuslar + her tür yükleme; stdlib HTTP)
 python scripts/kovan_panel.py --space spaces/aero-control --port 8090   # http://127.0.0.1:8090/
-#    H11: yalnız 127.0.0.1/localhost Host+Origin (yabancı → 403); /api/* oturum anahtarı ister (HTML'e
-#    gömülü; X-Kovan-Anahtar başlığı / ?anahtar= / çerez; yoksa 401); varsayılan 200 MB yükleme sınırı
-#    (--max-boyut MB / KOVAN_PANEL_MAX_BOYUT_MB → 413); yarım gelen yükleme 400 + dosya silinir (docs/panel.md)
+#    H11: yalnız 127.0.0.1/localhost Host+Origin (yabancı → 403); ŞİMDİLİK şifresiz (araç modu): oturum anahtarı
+#    denetimi KAPALI (SIFRE_DENETIMI_ACIK = False; açmak: KOVAN_PANEL_SIFRE=1 → eski 401 davranışı); varsayılan
+#    200 MB yükleme sınırı (--max-boyut MB / KOVAN_PANEL_MAX_BOYUT_MB → 413); yarım gelen yükleme 400 + dosya silinir
+#    Kaynaklar: CPU % · RAM % + GB · sanal bellek (commit) % + GB · GPU % + VRAM · süreç başına RAM / CPU sn / anlık CPU %
+#    + kaynak geçmişi (outputs/logs/kaynak_gecmisi.jsonl; 20 sn'de bir örnek; son 60 dk özeti) (docs/panel.md)
 
-# 10) Taşınabilir paket — tek komutla başka PC'de (Python/kurulum/internet gerekmeden) çalışan klasör
+# 10) Korpus indirme — ajan/RAG için bir md (SKILL.md) + bir klasör (<slug>-korpus/) → tek zip
+python scripts/korpus_paketi.py --space spaces/aero-control --dogrula   # → <petek>/outputs/korpus/aero-control-korpus.zip (~26 MB)
+#    Panelde "Korpuslar" bölümü: İndir / Yenile düğmeleri (GET /api/korpus/indir?ad=<slug>, POST /api/korpus/uret?ad=<slug>)
+#    kapsam: oto → kimlikler.json varsa yalnız "acik" eserler (aero-control: 26; dışarıda 113), yoksa tümü (uyarılı);
+#    zip kökü: SKILL.md (skill: ne var, nasıl aranır/okunur, nasıl atıf verilir, gerçek örnek oturum) + <slug>-korpus/
+#    (cleaned, lexical.sqlite, kartlar, graf, arac/space_explore.py) — her şey içinde; Python 3 stdlib yeterli (docs/korpus_paketi.md)
+
+# 11) Taşınabilir paket — tek komutla başka PC'de (Python/kurulum/internet gerekmeden) çalışan klasör
 python scripts/tasinabilir_paket.py --kaynak spaces/aero-control --hedef D:\kovan\tasinabilir\aero-control \
     --kapsam acik --runtime cpu --model-kaynak D:\kovan\models\hf --dogrula
 #    kapsam: acik (VARSAYILAN; yalnız "acik" lisanslı 26 eser — paylaşım için güvenli) | yerel (139 eser; kendi PC'niz)
@@ -243,7 +252,8 @@ knowledge_space/
 │   ├── ram_analizi.py    # sistem RAM anlık görüntüsü + kaynak bazlı dağılım (psutil)
 │   ├── space_pack.py     # space paketi v2 (manifest kovan-space/2, harita, TOC, varlık indeksi, rehber)
 │   ├── space_explore.py  # GPU'suz agent gezgini (overview/search/read/card/entity/table/slide/symbol/repo…)
-│   ├── kovan_panel.py    # hafif yerel arayüz (stdlib HTTP: kuyruk + kaynaklar + çıktılar + yükleme; H11 güvenlik)
+│   ├── kovan_panel.py    # hafif yerel arayüz (stdlib HTTP: kuyruk + kaynaklar + çıktılar + korpuslar + yükleme; H11 denetimleri; şifre denetimi şimdilik kapalı)
+│   ├── korpus_paketi.py  # indirilebilir ajan korpusu: SKILL.md + <slug>-korpus/ → .zip (kapsam filtresi, doğrulama, bayatlık imzası)
 │   ├── sinav_eval.py     # H6 sınav seti ölçücüsü: doğru kaynak + sadakat + doğru ret (ham cevaplarla JSON/MD)
 │   └── hakem_puanla.py   # H6 hakem (ikinci model/istem) sadakat puanı 0-5
 ├── eval/           # ayar_seti.yaml (eşik ayarı) · sinav_seti.yaml (ölçüm; Dalga 3) · questions.yaml (eski 30, gerileme)
@@ -289,6 +299,7 @@ knowledge_space/
 | [`docs/grinder.md`](docs/grinder.md) | Öğütücü (`kovan_grind.py`): aşamalar, çoklu format, gizlilik/makro kontrolleri, repo intake, kilit, `--watch`, hata izolasyonu; **8. tur + C2 + C2-ek:** `.tar/.tar.gz/.tgz/.tar.bz2/.tbz2/.tbz/.tar.xz/.txz/.gz/.bz2/.xz/.7z/.rar` + iç içe 3 seviye + arşiv içi belge yönlendirme (`sources/raw/<slug>__…`) + medya adımı |
 | [`docs/space_paketi.md`](docs/space_paketi.md) | Space paketi v2 + agent gezgini: şemalar, taşıma, token bütçesi, `table/slide/symbol/repo` komutları; **8. tur:** `read --parca N`, `books` tam tür adı, `stats` lexical satırı |
 | [`docs/panel.md`](docs/panel.md) | **KOVAN Panel** (`scripts/kovan_panel.py`): hafif yerel arayüz — kuyruk, kaynaklar, çıktılar, her tür yükleme; **H11 güvenlik:** Host/Origin denetimi (403), oturum anahtarı (401; HTML'e gömülü `X-Kovan-Anahtar`), 200 MB boyut sınırı (413), yarım yükleme reddi (400 + sil), dosya adı sertleştirme |
+| [`docs/korpus_paketi.md`](docs/korpus_paketi.md) | **İndirilebilir ajan korpusu** (`scripts/korpus_paketi.py`, panel "Korpuslar"): `SKILL.md` + `<slug>-korpus/` → zip; kapsam (oto→acik/tümü, yerel), doğrulama (kapsam sızıntısı + şifre/yerel iz), bayatlık imzası (`kaynak_imza`), panel uçları, gerçek üretim (aero-control 26 eser · 25,98 MB · 49 sn) |
 | [`docs/olcum.md`](docs/olcum.md) | **H6 ölçüm düzeni + Dalga 3/4/5 sonuçları:** ayar seti ↔ sınav seti ayrımı, üç puan, hakem, `sinav_eval.py` / `hakem_puanla.py`, kalibrasyon (üç kez örtüşme → 0,33 korundu), **Dalga 5 (OCR5 + ret düzeltmesi): 44/50 · 0,858 · 25/25 · HATA-LLM 0/75, cevaplanabilir ret 0** (Dalga 4: 44/50 · 0,831 · 25/25; Dalga 3: 45/50 · 0,856), eski 30 gerileme (30/30 native), CI, uzman kontrolü (≥20 — açık iş), H4/H11/H14/H6 kabul çıktıları |
 | [`docs/sinav_seti.md`](docs/sinav_seti.md) | **Sınav seti (`eval/sinav_seti.yaml`):** 50 cevaplanabilir + 25 cevapsiz, 32 eser, kalıcı slug kuralı, nasıl üretildi, sayılar, **Dalga 3 koşu sonucu**; **ayar seti (`eval/ayar_seti.yaml`)** 28 + 22 |
 | [`docs/plan_5_ajan_sonuc.md`](docs/plan_5_ajan_sonuc.md) | **5 ajanlı plan kapanışı:** H1–H18 durum tablosu (kanıt dosya/test/çıktı), planın bitiş ölçütleri (dürüst kısmi/✅), kalan açıklar ve komutlar |
@@ -348,6 +359,7 @@ knowledge_space/
 - [x] **Taşınabilir paket turu (2026-12-24):** P1 tazelik (lexical içerik imzası, mtime bağımsız) · P2 CPU hızlı mod + harici OpenAI-uyumlu LLM · P3 `tasinabilir_paket.py` + `tasinabilir_ara.py` + `BASLAT.bat` · paketler: `acik` 26 eser (6,0 GB CPU), `yerel` 139 eser (6,9 GB), `acik-cuda` (9,5 GB) · **temiz venv'de tam kurulum: 202 paket, `uv pip check` uyumlu** · **1002 test** (`docs/tasinabilir_paket.md`, `docs/gece_raporu.md` §24)
 - [x] **D1 OCR4 + Dalga 4 ölçüm tazeleme (2026-12-24):** 4 açık bozuk-OCR kitabı yeniden OCR (duke, heffley, nguyen, maine; 620 sayfa, 47,6 dk) → `_all` **87.241** (86.835→87.241) · lexical 87.241 chunk / 138,5 MB · graf **118.923 / 89.539** · **116.293 kart** · paylaşılan paket **110 kitap / 68.859 chunk** · `kimlikler.json` **139/139 dogrulandi** (11 `insan-baksin` elle doğrulandı) · kalibrasyon yine örtüştü → 0,33 korundu · sınav seti 75: **doğru kaynak 44/50 · sadakat 0,831 · doğru ret 25/25 · HATA-LLM 0/75** (önceki: 45/50 · 0,856 · 25/25) · eski 30 gerileme: 29 native + 1 ret (ac002, yanlış ret), 0 hata, beklenen kitap 25/30 (`docs/ocr4_acik_2026-12-24.md`, `docs/olcum.md` §11)
 - [x] **Denetim düzeltmeleri (Q1–Q3) + Dalga 5 (2026-12-24 akşam):** Q1 şifre/sızıntı taraması (repo çalışma ağacında eski sabit parola yok; git geçmişindeki eski kayıt + yerel `.env` parola değişimi kullanıcı kararı) + 9 MSVC runtime DLL + zayıf sonuç uyarısı + TR→EN sözlük 253 terim/morfoloji · Q2 atıfsız cevap uyarısı + `ret_mi` bağlam düzeltmesi (s046 ve ac002 yeniden `KOVAN-native`) + paylaşım filtresi **yalnız `acik`** (26 eser / 19.752 chunk; 113 eser dışarıda) + Linux CI konteynerinde **1021 test OK (21 skip)** (Q2 dalı; Q1'in +14 testi sonrası güncel ağaçta Windows tam suite **1035 test OK / 1 skip**) · Q3 kalan 4 bozuk-OCR kitabı yeniden OCR (maine-ident + barfoot + diebel + luukkonen; 778 sayfa) → `_all` **87.953** · lexical 139,1 MB · graf **119.739 / 90.184** · **117.096 kart** · kalibrasyon yine örtüştü → 0,33 · sınav seti 75: **44/50 · 0,858 · 25/25 · HATA-LLM 0/75** (ret 0) · gerileme 30/30 native, 0 ret/hata, beklenen kitap 25/30 (`docs/ocr5_kalan_4_2026-12-24.md`, `docs/duzeltme_paket_2026-12-24.md`, `docs/duzeltme_denetim_2026-12-24.md`, `docs/olcum.md` §12)
+- [x] **Panel araç modu + korpus indirme + kaynak geçmişi (2026-12-25):** şifre/oturum anahtarı denetimi şimdilik KAPALI (`SIFRE_DENETIMI_ACIK = False`; `KOVAN_PANEL_SIFRE=1` ile eski 401 döner) · RAM "undefined" hatası düzeltildi; RAM ve sanal bellek (commit) **yüzde + GB + bar** · süreç başına anlık CPU % · `kaynak_gecmisi.jsonl` (20 sn'de bir; son 60 dk özeti: CPU/RAM/sanal/GPU ort–max + süreç başına RAM ort/max, CPU %, CPU süresi, RAM·dk) · **Korpuslar**: `korpus_paketi.py` + panel bölümü → `SKILL.md` + `<slug>-korpus/` zip (aero-control açık 26 eser/19.752 chunk/4.525 kart → 25,98 MB; makine-ogrenmesi 6 eser → 0,68 MB) · testler: test_panel 38 OK + test_korpus_paketi 8 OK (`docs/korpus_paketi.md`, `docs/panel.md`)
 - [ ] **Kalan açıklar:** 20 açık eserin grafı (4.717 pencere) · görsel tasvir kapalı (8.169 görsel) · uzman kontrolü ≥20 cevap (insan; `uzman_kontrolu_20.md` hazır) · GitHub CI ilk gerçek uzak koşusu ✅ (44cd49f: kurulum-cozumleme 12 sn · testler 1 dk 18 sn succeeded; Linux konteynerinde 1021 test OK / 21 skip; Windows tam suite güncel ağaçta 1035 OK / 1 skip) · git geçmişindeki eski sabit parola + yerel `.env` parola değişimi (kullanıcı kararı) · barfoot/diebel/luukkonen (kişisel/belirsiz) yerel OCR'lı, graf/kart dışı · hakem bağımsız ikinci modelle yinelenebilir
 - [x] **Naval OCR tamamlandı:** `marker_dilimli.py` (dilimli OCR) → 420 sayfa, 944 KB md, **362 chunk**; graf 2.333 varlık / 2.365 ilişki (`docs/naval_ocr.md`)
 - [ ] *(ertelendi — karar günlüğü D17-D20)* Kaldıraç 2/4, GraphRAG yarışı, LightRAG külliyat genişletme

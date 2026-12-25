@@ -1,0 +1,286 @@
+# -*- coding: utf-8 -*-
+"""korpus_paketi (indirilebilir ajan korpusu) testleri — sentetik mini petek, GPU/LLM yok."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+KOK = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(KOK / "scripts"))
+import korpus_paketi as kk  # noqa: E402
+import lexical_indeks as lx  # noqa: E402
+
+
+def _yaz(p: Path, metin: str):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(metin, encoding="utf-8")
+
+
+def _sentetik_petek(kok: Path) -> Path:
+    """3 eserli mini petek: kitap-a / kitap-b (acik), gizli-kitap (kisisel)."""
+    sp = kok / "aero-test"
+    _yaz(sp / "cleaned" / "kitap-a" / "kitap-a.md",
+        "# Kitap A\n\n<!-- s.1 -->\nUçak kararlılığı ve kontrol yüzeyleri. Stability and control of aircraft.\n"
+        "<!-- s.2 -->\nBir sonraki sayfa: otorotasyon ve dönüş.\n")
+    _yaz(sp / "cleaned" / "kitap-a" / "_meta.json", '{"kind":"book","kaynak":"pypdf"}')
+    _yaz(sp / "cleaned" / "kitap-b" / "kitap-b.md",
+        "# Kitap B\n\n<!-- s.1 -->\nTürbülans ve kararlılık (stability) üzerine notlar.\n")
+    _yaz(sp / "cleaned" / "gizli-kitap" / "gizli-kitap.md",
+        "# Gizli\n\n<!-- s.1 -->\nBu kisisel eser paylaşılabilir korpusa GİRMEMELİ.\n")
+    _yaz(sp / "kimlikler.json", json.dumps({"eserler": {
+        "kitap-a": {"kullanim": "acik", "durum": "dogrulandi"},
+        "kitap-b": {"kullanim": "acik", "durum": "dogrulandi"},
+        "gizli-kitap": {"kullanim": "kisisel", "durum": "dogrulandi"},
+    }}, ensure_ascii=False))
+    _yaz(sp / "config.yaml", 'slug: aero-test\ntitle: "Aero Test — Uçuş"\n')
+    _yaz(sp / "manifest.json", json.dumps({
+        "format_version": "kovan-space/2", "slug": "aero-test", "title": "Aero Test — Uçuş",
+        "generated_at": "2026-12-25T09:00:00", "generator": "space_pack.py",
+        "counts": {"books": 2, "chunks": 3, "entities": 2, "relations": 1, "cards": 2,
+                   "symbols": 0, "tables": 0, "slides": 0, "repos": 0, "code_files": 0, "code_lines": 0},
+        "local_counts": {"books": 3, "chunks": 4, "entities": 3, "relations": 2, "cards": 3},
+        "paylasim": {"kapsam": "acik", "paylasilabilir_eser": 2, "disarida": 1,
+                     "disarida_neden": {"kisisel": 1}},
+        "books": [{"slug": "kitap-a", "kind": "book", "chunks": 2, "pages": 2},
+                  {"slug": "kitap-b", "kind": "book", "chunks": 1, "pages": 1}],
+    }, ensure_ascii=False))
+    meta = [
+        {"book": "kitap-a", "p0": 1, "p1": 1, "text": "Uçak kararlılığı ve kontrol yüzeyleri. Stability and control of aircraft.", "kind": "book", "loc": "s.1"},
+        {"book": "kitap-a", "p0": 2, "p1": 2, "text": "Bir sonraki sayfa: otorotasyon ve dönüş.", "kind": "book", "loc": "s.2"},
+        {"book": "kitap-b", "p0": 1, "p1": 1, "text": "Türbülans ve kararlılık (stability) üzerine notlar.", "kind": "book", "loc": "s.1"},
+        {"book": "gizli-kitap", "p0": 1, "p1": 1, "text": "Bu kisisel eser paylaşılabilir korpusa GİRMEMELİ.", "kind": "book", "loc": "s.1"},
+    ]
+    _yaz(sp / "index" / "vector" / "_all.meta.jsonl", "\n".join(json.dumps(m, ensure_ascii=False) for m in meta) + "\n")
+    kartlar = [
+        {"name": "Kararlılık", "type": "KAVRAM", "text": "Uçağın dengeye dönme eğilimi.", "books": ["kitap-a"], "deg": 1},
+        {"name": "Karışık kart", "type": "KAVRAM", "text": "İki kaynaklı kart.", "books": ["kitap-a", "gizli-kitap"], "deg": 1},
+        {"name": "Gizli kart", "type": "KAVRAM", "text": "Yalnız gizli eser.", "books": ["gizli-kitap"], "deg": 1},
+    ]
+    _yaz(sp / "index" / "fact_cards" / "cards.jsonl", "\n".join(json.dumps(k, ensure_ascii=False) for k in kartlar) + "\n")
+    _yaz(sp / "index" / "fact_cards" / "cards.pages.tsv",
+        "name\ttype\tpages\nKararlılık\tKAVRAM\tkitap-a:1\nGizli kart\tKAVRAM\tgizli-kitap:1\n")
+    ents = [
+        {"h": "e1", "file": "kitap-a", "name": "Uçak", "type": "KAVRAM", "desc": "Hava aracı."},
+        {"h": "e2", "file": "kitap-b", "name": "Türbülans", "type": "KAVRAM", "desc": "Akış düzensizliği."},
+        {"h": "e3", "file": "gizli-kitap", "name": "GizliVarlık", "type": "KAVRAM", "desc": "Olmamalı."},
+    ]
+    edges = [
+        {"h": "r1", "file": "kitap-a", "from": "Uçak", "to": "Kararlılık", "type": "İLGİLİ", "evidence": "stability"},
+        {"h": "r2", "file": "gizli-kitap", "from": "GizliVarlık", "to": "Uçak", "type": "İLGİLİ", "evidence": "x"},
+    ]
+    _yaz(sp / "outputs" / "logs" / "graph_entities_clean.jsonl", "\n".join(json.dumps(e, ensure_ascii=False) for e in ents) + "\n")
+    _yaz(sp / "outputs" / "logs" / "graph_edges_clean.jsonl", "\n".join(json.dumps(e, ensure_ascii=False) for e in edges) + "\n")
+    return sp
+
+
+def _fts5_var() -> bool:
+    return bool(lx.fts5_destekli())
+
+
+class KorpusPaketiTestleri(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.kok = Path(self._tmp.name)
+        self.sp = _sentetik_petek(self.kok)
+        self.hedef = self.kok / "korpus_cikti"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_kapsam_plani_varsayilan_acik(self):
+        plan = kk.kapsam_plani(self.sp, "oto")
+        self.assertEqual(plan["kapsam"], "acik")
+        self.assertEqual(plan["kapsam_set"], {"kitap-a", "kitap-b"})
+        self.assertEqual(plan["paylasim"]["disarida"], 1)
+        self.assertEqual(plan["paylasim"]["disarida_neden"], {"kisisel": 1})
+        yerel = kk.kapsam_plani(self.sp, "yerel")
+        self.assertEqual(yerel["kapsam"], "yerel")
+        self.assertEqual(yerel["kapsam_set"], {"kitap-a", "kitap-b", "gizli-kitap"})
+        self.assertTrue(yerel["uyarilar"])
+        tumu = kk.kapsam_plani(self.sp, "tumu")
+        self.assertEqual(tumu["kapsam"], "filtre-yok")
+        self.assertTrue(tumu["uyarilar"])
+        # geçersiz kapsam
+        with self.assertRaises(kk.KorpusHatasi):
+            kk.kapsam_plani(self.sp, "hepsi")
+        # kimlikler.json yokken oto → tumu (filtre-yok uyarısıyla)
+        (self.sp / "kimlikler.json").unlink()
+        plan2 = kk.kapsam_plani(self.sp, "oto")
+        self.assertEqual(plan2["kapsam"], "filtre-yok")
+        self.assertIn("gizli-kitap", plan2["kapsam_set"])
+        self.assertTrue(any("kimlikler.json yok" in u for u in plan2["uyarilar"]))
+
+    def test_uretim_zip_skill_ve_kapsam(self):
+        if not _fts5_var():
+            self.skipTest("sqlite FTS5 yok")
+        rapor = kk.korpus_uret(self.sp, hedef=self.hedef, sessiz=True)
+        self.assertTrue(rapor["tamam"])
+        self.assertEqual(rapor["kapsam"], "acik")
+        self.assertEqual(rapor["eser_sayisi"], 2)
+        self.assertEqual(rapor["counts"]["books"], 2)
+        self.assertEqual(rapor["counts"]["chunks"], 3)
+        self.assertEqual(rapor["counts"]["cards"], 1)     # yalnız kitap-a kartı (karışık + gizli düştü)
+        self.assertEqual(rapor["counts"]["entities"], 2)
+        self.assertEqual(rapor["counts"]["relations"], 1)
+        klasor = self.hedef / "aero-test-korpus"
+        zip_p = self.hedef / "aero-test-korpus.zip"
+        self.assertTrue(klasor.is_dir() and zip_p.is_file())
+        self.assertGreater(rapor["zip_boyut_mb"], 0)
+        self.assertTrue(rapor["dogrulama"]["tamam"], rapor["dogrulama"]["sorunlar"])
+        self.assertTrue(all(k["ok"] for k in rapor["dogrulama"]["kontroller"].values()))
+
+        # zip: kökte SKILL.md + tek klasör aero-test-korpus/
+        with zipfile.ZipFile(zip_p) as zf:
+            adlar = zf.namelist()
+            ustler = {a.split("/", 1)[0] for a in adlar}
+            self.assertEqual(ustler, {"SKILL.md", "aero-test-korpus"})
+            self.assertIn("aero-test-korpus/manifest.json", adlar)
+            self.assertIn("aero-test-korpus/index/lexical.sqlite", adlar)
+            self.assertIn("aero-test-korpus/arac/space_explore.py", adlar)
+            self.assertIn("aero-test-korpus/arac/lexical_indeks.py", adlar)
+            self.assertIn("aero-test-korpus/cleaned/kitap-a/kitap-a.md", adlar)
+            self.assertTrue(any(a.startswith("aero-test-korpus/outputs/logs/graph_entities_clean.jsonl") for a in adlar))
+            self.assertFalse(any("gizli" in a.lower() for a in adlar), "kapsam dışı eser zip adlarında")
+            skill = zf.read("SKILL.md").decode("utf-8")
+            self.assertEqual(skill.count("@@"), 0, "doldurulmamış yer tutucu")
+            self.assertIn("Aero Test — Uçuş", skill)
+            self.assertIn("kitap-a", skill)
+            self.assertIn("Korpus Skill", skill)
+            self.assertIn("aero-test-korpus/arac/space_explore.py", skill)
+            # kapsam dışı slug hiçbir metin dosyasında geçmez
+            for a in adlar:
+                if a.endswith((".md", ".json", ".jsonl", ".tsv", ".py", ".yaml", ".txt")):
+                    metin = zf.read(a).decode("utf-8", errors="replace")
+                    self.assertNotIn("gizli-kitap", metin, a)
+                    self.assertNotIn("GizliVarlık", metin, a)
+                    self.assertNotIn("Gizli kart", metin, a)
+        # klasör: yapı ve lexical
+        self.assertTrue((klasor / "cleaned" / "kitap-a").is_dir())
+        self.assertFalse((klasor / "cleaned" / "gizli-kitap").exists())
+        self.assertTrue(lx.db_hazir_mi(klasor))
+        man = json.loads((klasor / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(man["korpus"]["format"], kk.FORMAT)
+        self.assertEqual(man["korpus"]["kapsam"], "acik")
+        self.assertEqual(man["paylasim"]["kapsam"], "acik")
+        self.assertEqual(man["paylasim"]["disarida"], 1)
+        self.assertIn("kaynak_imza", man["korpus"])
+        # pycache yok
+        self.assertEqual(list(klasor.rglob("__pycache__")), [])
+        self.assertEqual(list(klasor.rglob("*.pyc")), [])
+
+    def test_cikarilan_korpus_araci_calisir(self):
+        """Zip'i başka bir klasöre (boşluklu/Türkçe adlı) çıkar → space_explore search/read/overview çalışır."""
+        if not _fts5_var():
+            self.skipTest("sqlite FTS5 yok")
+        rapor = kk.korpus_uret(self.sp, hedef=self.hedef, sessiz=True)
+        self.assertTrue(rapor["tamam"])
+        cikar = self.kok / "çıkar boşluk"
+        with zipfile.ZipFile(self.hedef / "aero-test-korpus.zip") as zf:
+            zf.extractall(cikar)
+        kfolder = cikar / "aero-test-korpus"
+        arac = kfolder / "arac" / "space_explore.py"
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
+        r = subprocess.run([sys.executable, str(arac), str(kfolder), "overview"], capture_output=True,
+                           text=True, encoding="utf-8", errors="replace", env=env, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("aero-test", r.stdout)
+        r = subprocess.run([sys.executable, str(arac), str(kfolder), "search", "kararlılık stability", "--k", "3"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("kitap-a", r.stdout)
+        self.assertNotIn("gizli", r.stdout.lower())
+        r = subprocess.run([sys.executable, str(arac), str(kfolder), "read", "kitap-a", "1"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("kararlılığı", r.stdout)
+
+    def test_durum_ve_bayatlik(self):
+        if not _fts5_var():
+            self.skipTest("sqlite FTS5 yok")
+        d0 = kk.korpus_durum(self.sp)
+        self.assertEqual(d0["durum"], "yok")
+        self.assertFalse(d0["zip"])
+        self.assertEqual(d0["kapsam"], "acik")
+        self.assertEqual(d0["eser"], 2)
+        kk.korpus_uret(self.sp, sessiz=True)  # varsayılan çıktı yeri: <petek>/outputs/korpus
+        self.assertTrue((self.sp / "outputs" / "korpus" / "aero-test-korpus.zip").is_file())
+        d1 = kk.korpus_durum(self.sp)
+        self.assertEqual(d1["durum"], "hazir", d1.get("hata"))
+        self.assertTrue(d1["zip"] and d1["guncel"])
+        self.assertEqual(d1["eser"], 2)
+        self.assertEqual(d1["chunk"], 3)
+        self.assertEqual(d1["kart"], 1)
+        self.assertGreater(d1["zip_boyut_mb"], 0)
+        # kaynak manifest değişince bayat
+        m = json.loads((self.sp / "manifest.json").read_text(encoding="utf-8"))
+        m["generated_at"] = "2026-12-25T10:00:00"
+        _yaz(self.sp / "manifest.json", json.dumps(m, ensure_ascii=False))
+        d2 = kk.korpus_durum(self.sp)
+        self.assertEqual(d2["durum"], "eski")
+        self.assertFalse(d2["guncel"])
+        self.assertTrue(d2["zip"])  # eski zip indirilebilir kalır
+
+    def test_sizinti_engellenir_ve_eski_korpus_korunur(self):
+        if not _fts5_var():
+            self.skipTest("sqlite FTS5 yok")
+        ilk = kk.korpus_uret(self.sp, hedef=self.hedef, sessiz=True)
+        zip_p = Path(ilk["zip"])
+        ilk_bayt = zip_p.read_bytes()
+        # açık eserin metnine şifre sızıntısı koy → üretim reddedilmeli
+        md = self.sp / "cleaned" / "kitap-a" / "kitap-a.md"
+        md.write_text(md.read_text(encoding="utf-8") + "\nşifre: test123\n", encoding="utf-8")
+        with self.assertRaises(kk.KorpusHatasi) as cm:
+            kk.korpus_uret(self.sp, hedef=self.hedef, sessiz=True)
+        self.assertIn("doğrulama", str(cm.exception))
+        # eski zip dokunulmadan kaldı; geçici klasör artığı yok
+        self.assertEqual(zip_p.read_bytes(), ilk_bayt)
+        self.assertEqual([p.name for p in self.hedef.iterdir() if p.name.startswith(".tmp")], [])
+        self.assertEqual([p.name for p in self.hedef.iterdir() if p.name.startswith(".eski")], [])
+
+    def test_yerel_kapsam_tumunu_alir(self):
+        if not _fts5_var():
+            self.skipTest("sqlite FTS5 yok")
+        rapor = kk.korpus_uret(self.sp, kapsam="yerel", hedef=self.hedef, sessiz=True)
+        self.assertTrue(rapor["tamam"])
+        self.assertEqual(rapor["kapsam"], "yerel")
+        self.assertEqual(rapor["eser_sayisi"], 3)
+        self.assertIn("gizli-kitap", rapor["eserler"])
+        self.assertTrue(any("yerel kapsam" in u for u in rapor["uyarilar"]))
+        self.assertTrue((self.hedef / "aero-test-korpus" / "cleaned" / "gizli-kitap").is_dir())
+
+    def test_liste_ve_petek_bul(self):
+        # aynı üst klasörde ikinci petek
+        sp2 = self.kok / "ikinci-petek"
+        (sp2 / "cleaned" / "x").mkdir(parents=True)
+        _yaz(sp2 / "cleaned" / "x" / "x.md", "# X\n\n<!-- s.1 -->\nmetin\n")
+        _yaz(sp2 / "manifest.json", '{"format_version":"kovan-space/2","slug":"ikinci-petek","title":"İkinci"}')
+        l = kk.korpus_listesi(self.sp)
+        sluglar = [k["slug"] for k in l]
+        self.assertIn("aero-test", sluglar)
+        self.assertIn("ikinci-petek", sluglar)
+        self.assertEqual(kk.petek_bul(self.sp, "ikinci-petek"), sp2.resolve())
+        self.assertEqual(kk.petek_bul(self.sp, "aero-test"), self.sp.resolve())
+        self.assertIsNone(kk.petek_bul(self.sp, "olmayan"))
+        self.assertEqual(kk.petek_bul(self.sp, ""), self.sp.resolve())
+
+    def test_sizinti_tarayici_yerel_izleri_yakalar(self):
+        d = self.kok / "sizinti"
+        _yaz(d / "a.md", "D:\\kovan\\spaces\\aero-control yolu")
+        _yaz(d / "b.json", '{"password": "supersecret123"}')
+        sorunlar = kk._sizinti_tara(d, "SKILL: test123 ve C:\\Users\\x")
+        self.assertTrue(any("a.md" in s for s in sorunlar))
+        self.assertTrue(any("b.json" in s for s in sorunlar))
+        self.assertTrue(any(s.startswith("SKILL.md") for s in sorunlar))
+        # temiz metin → sorun yok
+        temiz = self.kok / "temiz"
+        _yaz(temiz / "a.md", "Uçak kararlılığı. Stability and control.")
+        self.assertEqual(kk._sizinti_tara(temiz, "temiz skill"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

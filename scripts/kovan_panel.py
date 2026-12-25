@@ -40,6 +40,7 @@ Kullanım
 from __future__ import annotations
 
 import argparse
+import ctypes
 import html as _html
 import json
 import os
@@ -67,6 +68,17 @@ MAX_BOYUT_ENV = "KOVAN_PANEL_MAX_BOYUT_MB"
 IZINLI_HOST_ENV = "KOVAN_PANEL_IZINLI_HOST"
 MAX_BOYUT_VARSAYILAN = 200 * 1024 * 1024  # 200 MB
 IZINLI_HOST_VARSAYILAN = ("127.0.0.1", "localhost")
+
+# --------------------------------------------------------------------------- #
+# Şifre (oturum anahtarı) denetimi — ŞİMDİLİK KAPALI (kullanıcı isteği, 2026-12-25)
+# --------------------------------------------------------------------------- #
+# Panel bir "araç" gibi anahtarsız çalışsın: /api/* istekleri oturum anahtarı istemez.
+# İleride şifreli hâle döndürmek için aşağıdaki satırı True yapın (ya da KOVAN_PANEL_SIFRE=1).
+# Eski davranış (SIFRE_DENETIMI_ACIK = True): HTML'e gömülü anahtar X-Kovan-Anahtar başlığı,
+# ?anahtar= sorgusu veya kovan_panel_anahtar çereziyle gelmezse /api/* → 401.
+SIFRE_DENETIMI_ACIK = False
+SIFRE_ENV = "KOVAN_PANEL_SIFRE"
+_KORPUS_KILIT = threading.Lock()
 
 
 class YarimYukleme(Exception):
@@ -225,8 +237,10 @@ def _gpu_bilgi(ttl: float = 4.0) -> dict:
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             if r.returncode == 0 and r.stdout.strip():
                 par = [x.strip() for x in r.stdout.strip().splitlines()[0].split(",")]
+                vram, vtop = float(par[1]), float(par[2])
                 deger = {"var": True, "kullanim_yuzde": float(par[0]),
-                         "vram_mb": float(par[1]), "vram_toplam_mb": float(par[2])}
+                         "vram_mb": vram, "vram_toplam_mb": vtop,
+                         "vram_yuzde": round(100.0 * vram / vtop, 1) if vtop > 0 else 0.0}
         except Exception:
             deger = {"var": False}
     _GPU["zaman"] = simdi
@@ -241,8 +255,104 @@ def _script_etiketi(cmd) -> str:
     return " ".join(cmd[-2:])[:60] if cmd else "python"
 
 
+_SUrec_CPU: dict = {}  # pid → (son_örnek_zamanı, cpu_sn) — süreç başına anlık CPU % için
+
+
+def _surec_listesi(psutil_mod=None) -> list:
+    """KOVAN Python süreçleri (script adına göre tek kayıt: en yüksek RAM'li süreç).
+
+    Dönen: [{"pid","script","ram_mb","cpu_sn"}...] — RAM'e göre azalan.
+    venv başlatıcı stub'ı ile gerçek yorumlayıcı aynı script için iki kez görünür → tekrarları gizle.
+    """
+    if psutil_mod is None:
+        import psutil as psutil_mod
+    tek: dict = {}
+    bizim_scriptler = {x.name for x in Path(__file__).resolve().parent.glob("*.py")}
+    # Önce yalnız (pid, ad) gez (hızlı); cmdline/memory/cpu_times yalnız python süreçleri için çağrılır.
+    for p in psutil_mod.process_iter(["pid", "name"]):
+        try:
+            ad = (p.info.get("name") or "").lower()
+            if "python" not in ad:
+                continue
+            cmd = p.cmdline() or []
+            etiket = _script_etiketi(cmd)
+            if etiket not in bizim_scriptler:
+                continue
+            mi = p.memory_info()
+            ct = p.cpu_times()
+            kayit = {"pid": p.info["pid"], "script": etiket,
+                     "ram_mb": round((mi.rss if mi else 0) / 1048576, 0),
+                     "cpu_sn": round((ct.user + ct.system) if ct else 0, 1)}
+            eski = tek.get(etiket)
+            if eski is None or kayit["ram_mb"] > eski["ram_mb"]:
+                tek[etiket] = kayit
+        except Exception:
+            continue
+    return sorted(tek.values(), key=lambda x: -x["ram_mb"])
+
+
+def _surec_cpu_yuzde(surecler: list, simdi: float) -> None:
+    """Her süreç için önceki örneğe göre anlık CPU % (1 çekirdek = %100) ekler; _SUrec_CPU'yu günceller."""
+    for s in surecler:
+        pid, csn = s.get("pid"), float(s.get("cpu_sn") or 0.0)
+        eski = _SUrec_CPU.get(pid)
+        s["cpu_yuzde"] = None
+        if eski is not None:
+            dt = simdi - eski[0]
+            if 0.2 <= dt <= 900:
+                s["cpu_yuzde"] = round(max(0.0, 100.0 * (csn - eski[1]) / dt), 1)
+        _SUrec_CPU[pid] = (simdi, csn)
+    gorulen = {s.get("pid") for s in surecler}
+    for pid in list(_SUrec_CPU.keys()):
+        if pid not in gorulen:
+            _SUrec_CPU.pop(pid, None)
+
+
+def _ram_ozet(vm) -> dict:
+    return {"kullanilan_gb": round((vm.total - vm.available) / 1073741824, 2),
+            "toplam_gb": round(vm.total / 1073741824, 2), "yuzde": round(float(vm.percent), 1)}
+
+
+class _MEMORYSTATUSEX(ctypes.Structure):
+    _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+
+def _sanal_bilgi() -> dict | None:
+    """Sanal bellek (commit / sayfa dosyası) kullanımı — Windows'ta GlobalMemoryStatusEx (anında).
+
+    NOT: psutil.swap_memory() bu makinede çok yavaş/askıda kalabildiği için Windows'ta kullanılmaz;
+    commit sınırı = fiziksel RAM + sayfa dosyası (Görev Yöneticisi 'Committed' ile aynı mantık).
+    Diğer platformlarda psutil.swap_memory() kullanılır.
+    """
+    if os.name == "nt":
+        try:
+            st = _MEMORYSTATUSEX()
+            st.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+                toplam_b = int(st.ullTotalPageFile)
+                kullanilan_b = max(0, toplam_b - int(st.ullAvailPageFile))
+                return {"kullanilan_gb": round(kullanilan_b / 1073741824, 2),
+                        "toplam_gb": round(toplam_b / 1073741824, 2),
+                        "yuzde": round(100.0 * kullanilan_b / toplam_b, 1) if toplam_b > 0 else 0.0,
+                        "kaynak": "commit"}
+        except Exception:
+            return None
+    try:
+        import psutil
+        sm = psutil.swap_memory()
+        toplam = round(sm.total / 1073741824, 2)
+        return {"kullanilan_gb": round(sm.used / 1073741824, 2), "toplam_gb": toplam,
+                "yuzde": round(float(sm.percent), 1) if toplam > 0 else 0.0, "kaynak": "swap"}
+    except Exception:
+        return None
+
+
 def _kaynaklar(space: Path) -> dict:
-    bilgi = {"psutil": False, "cpu_yuzde": None, "ram": None, "disk": None,
+    bilgi = {"psutil": False, "cpu_yuzde": None, "ram": None, "sanal": None, "disk": None,
              "gpu": _gpu_bilgi(), "surecler": []}
     try:
         import psutil
@@ -254,9 +364,11 @@ def _kaynaklar(space: Path) -> dict:
     except Exception:
         pass
     try:
-        vm = psutil.virtual_memory()
-        bilgi["ram"] = {"kullanilan_gb": round((vm.total - vm.available) / 1073741824, 2),
-                        "toplam_gb": round(vm.total / 1073741824, 2), "yuzde": round(float(vm.percent), 1)}
+        bilgi["ram"] = _ram_ozet(psutil.virtual_memory())
+    except Exception:
+        pass
+    try:
+        bilgi["sanal"] = _sanal_bilgi()
     except Exception:
         pass
     try:
@@ -266,37 +378,234 @@ def _kaynaklar(space: Path) -> dict:
                          "kullanilan_yuzde": round(float(du.percent), 1)}
     except Exception:
         pass
-    surecler = []
-    tek: dict = {}
-    bizim_scriptler = {x.name for x in Path(__file__).resolve().parent.glob("*.py")}
     try:
-        for p in psutil.process_iter(["pid", "name", "cmdline", "memory_info", "cpu_times"]):
-            try:
-                ad = (p.info.get("name") or "").lower()
-                if "python" not in ad:
-                    continue
-                cmd = p.info.get("cmdline") or []
-                etiket = _script_etiketi(cmd)
-                if etiket not in bizim_scriptler:
-                    continue
-                mi = p.info.get("memory_info")
-                ct = p.info.get("cpu_times")
-                kayit = {"pid": p.info["pid"], "script": etiket,
-                         "ram_mb": round((mi.rss if mi else 0) / 1048576, 0),
-                         "cpu_sn": round((ct.user + ct.system) if ct else 0, 0)}
-                # venv başlatıcı stub'ı ile gerçek yorumlayıcı aynı script için iki kez görünür:
-                # her script adı için en yüksek RAM'li süreci tut (tekrarları gizle)
-                anahtar = etiket
-                eski = tek.get(anahtar)
-                if eski is None or kayit["ram_mb"] > eski["ram_mb"]:
-                    tek[anahtar] = kayit
-            except Exception:
-                continue
+        surecler = _surec_listesi(psutil)
+        _surec_cpu_yuzde(surecler, time.time())
+        bilgi["surecler"] = surecler[:8]
     except Exception:
         pass
-    surecler = sorted(tek.values(), key=lambda x: -x["ram_mb"])
-    bilgi["surecler"] = surecler[:8]
     return bilgi
+
+
+# --------------------------------------------------------------------------- #
+# Kaynak geçmişi — outputs/logs/kaynak_gecmisi.jsonl (panel arka planında kaydeder)
+# --------------------------------------------------------------------------- #
+GECMIS_DOSYA = "kaynak_gecmisi.jsonl"
+GECMIS_ARALIK_SN = 20          # örnekleme aralığı (KOVAN_PANEL_GECMIS_SN ile ezilir; 0 = kapalı)
+GECMIS_MAX_SATIR = 4320        # ~24 saat (20 sn) — kırpınca korunan son satır sayısı
+GECMIS_KIRP_BAYT = 2 * 1024 * 1024
+GECMIS_PENCERE_DK = 60
+_GECMIS_CACHE: dict = {}
+
+
+def gecmis_yolu(space) -> Path:
+    return Path(space) / "outputs" / "logs" / GECMIS_DOSYA
+
+
+def _gecmis_kirp(yol: Path) -> None:
+    """Dosya büyüyünce son GECMIS_MAX_SATIR kaydı tut (atomik: tmp + os.replace)."""
+    try:
+        with open(yol, encoding="utf-8", errors="replace") as f:
+            satirlar = [ln for ln in f if ln.strip()]
+        if len(satirlar) <= GECMIS_MAX_SATIR:
+            return
+        tmp = yol.with_name(yol.name + f".tmp{os.getpid()}")
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.writelines(satirlar[-GECMIS_MAX_SATIR:])
+        os.replace(tmp, yol)
+    except OSError:
+        pass
+
+
+def gecmis_ornek_al(space) -> dict:
+    """Tek kaynak örneği alır (CPU / RAM / sanal bellek / GPU / disk + KOVAN süreçleri) ve JSONL'e ekler."""
+    simdi = time.time()
+    kayit = {"t": round(simdi, 1), "zaman": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "psutil": False}
+    try:
+        import psutil
+    except Exception:
+        psutil = None
+    if psutil is not None:
+        kayit["psutil"] = True
+        try:
+            kayit["cpu_yuzde"] = round(float(psutil.cpu_percent(interval=0.15)), 1)
+        except Exception:
+            kayit["cpu_yuzde"] = None
+        try:
+            kayit["ram"] = _ram_ozet(psutil.virtual_memory())
+        except Exception:
+            kayit["ram"] = None
+        try:
+            kayit["sanal"] = _sanal_bilgi()
+        except Exception:
+            kayit["sanal"] = None
+        try:
+            du = psutil.disk_usage(str(Path(space)))
+            kayit["disk"] = {"bos_gb": round(du.free / 1073741824, 1),
+                             "toplam_gb": round(du.total / 1073741824, 1),
+                             "kullanilan_yuzde": round(float(du.percent), 1)}
+        except Exception:
+            kayit["disk"] = None
+        try:
+            kayit["surecler"] = _surec_listesi(psutil)
+        except Exception:
+            kayit["surecler"] = []
+    g = _gpu_bilgi()
+    kayit["gpu"] = ({"kullanim_yuzde": g.get("kullanim_yuzde"), "vram_mb": g.get("vram_mb"),
+                     "vram_toplam_mb": g.get("vram_toplam_mb"), "vram_yuzde": g.get("vram_yuzde")}
+                    if g.get("var") else None)
+    yol = gecmis_yolu(space)
+    try:
+        yol.parent.mkdir(parents=True, exist_ok=True)
+        with open(yol, "a", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps(kayit, ensure_ascii=False) + "\n")
+        try:
+            if yol.stat().st_size > GECMIS_KIRP_BAYT:
+                _gecmis_kirp(yol)
+        except OSError:
+            pass
+    except OSError:
+        pass
+    return kayit
+
+
+def _gecmis_dongusu(space, aralik: float | None = None) -> None:
+    """Arka plan örnekleyicisi (daemon iş parçacığı; main() başlatır). Hata döngüyü durdurmaz."""
+    try:
+        aralik = float(aralik if aralik is not None else (os.environ.get("KOVAN_PANEL_GECMIS_SN") or GECMIS_ARALIK_SN))
+    except ValueError:
+        aralik = float(GECMIS_ARALIK_SN)
+    if aralik <= 0:
+        return
+    while True:
+        try:
+            gecmis_ornek_al(space)
+        except Exception:
+            pass
+        time.sleep(aralik)
+
+
+def _sayi_ort(xs):
+    return round(sum(xs) / len(xs), 1) if xs else None
+
+
+def _sayi_max(xs):
+    return round(max(xs), 1) if xs else None
+
+
+def gecmis_ozet(space, dakika: float = GECMIS_PENCERE_DK) -> dict:
+    """Son `dakika` dakikanın kaynak geçmişi özeti (panel için; dosya değişmedikçe önbellekten)."""
+    yol = gecmis_yolu(space)
+    bos = {"dosya": GECMIS_DOSYA, "yol": str(yol), "var": False, "pencere_dk": dakika,
+           "toplam_kayit": 0, "ornek_sayisi": 0, "ilk": None, "son": None,
+           "cpu": None, "ram": None, "sanal": None, "gpu": None, "surecler": []}
+    try:
+        st = yol.stat()
+    except OSError:
+        return bos
+    anahtar = (str(yol), st.st_mtime_ns, st.st_size, dakika)
+    with _CACHE_KILIT:
+        if _GECMIS_CACHE.get("anahtar") == anahtar:
+            return _GECMIS_CACHE["deger"]
+    kayitlar = []
+    try:
+        with open(yol, encoding="utf-8", errors="replace") as f:
+            for ln in f:
+                ln = ln.strip()
+                if not ln:
+                    continue
+                try:
+                    r = json.loads(ln)
+                except Exception:
+                    continue
+                if isinstance(r, dict) and isinstance(r.get("t"), (int, float)):
+                    kayitlar.append(r)
+    except OSError:
+        return bos
+    toplam = len(kayitlar)
+    if not kayitlar:
+        return bos
+    son_t = kayitlar[-1]["t"]
+    pencere = [r for r in kayitlar if son_t - r["t"] <= dakika * 60.0]
+    if not pencere:
+        bos["toplam_kayit"] = toplam
+        return bos
+    ilk_t = pencere[0]["t"]
+    sure_sn = max(0.0, son_t - ilk_t)
+
+    def _zaman(r):
+        z = r.get("zaman") or ""
+        return z[11:19] if len(z) >= 19 else z
+
+    cpu = [float(r["cpu_yuzde"]) for r in pencere if isinstance(r.get("cpu_yuzde"), (int, float))]
+    ramlar = [r["ram"] for r in pencere if isinstance(r.get("ram"), dict)]
+    sanallar = [r["sanal"] for r in pencere if isinstance(r.get("sanal"), dict)]
+    gpular = [r["gpu"] for r in pencere if isinstance(r.get("gpu"), dict)]
+    ozet = {
+        "dosya": GECMIS_DOSYA, "yol": str(yol), "var": True, "pencere_dk": dakika,
+        "toplam_kayit": toplam, "ornek_sayisi": len(pencere),
+        "aralik_sn": round(sure_sn / max(1, len(pencere) - 1), 1) if len(pencere) > 1 else None,
+        "ilk": _zaman(pencere[0]), "son": _zaman(pencere[-1]),
+        "cpu": {"ort": _sayi_ort(cpu), "max": _sayi_max(cpu)} if cpu else None,
+        "ram": ({"ort_yuzde": _sayi_ort([float(x.get("yuzde") or 0) for x in ramlar]),
+                 "max_yuzde": _sayi_max([float(x.get("yuzde") or 0) for x in ramlar]),
+                 "ort_gb": _sayi_ort([float(x.get("kullanilan_gb") or 0) for x in ramlar]),
+                 "max_gb": _sayi_max([float(x.get("kullanilan_gb") or 0) for x in ramlar]),
+                 "toplam_gb": ramlar[-1].get("toplam_gb")} if ramlar else None),
+        "sanal": ({"ort_yuzde": _sayi_ort([float(x.get("yuzde") or 0) for x in sanallar]),
+                   "max_yuzde": _sayi_max([float(x.get("yuzde") or 0) for x in sanallar]),
+                   "ort_gb": _sayi_ort([float(x.get("kullanilan_gb") or 0) for x in sanallar]),
+                   "max_gb": _sayi_max([float(x.get("kullanilan_gb") or 0) for x in sanallar]),
+                   "toplam_gb": sanallar[-1].get("toplam_gb")} if sanallar else None),
+        "gpu": ({"ort": _sayi_ort([float(x.get("kullanim_yuzde") or 0) for x in gpular]),
+                 "max": _sayi_max([float(x.get("kullanim_yuzde") or 0) for x in gpular]),
+                 "vram_max_mb": _sayi_max([float(x.get("vram_mb") or 0) for x in gpular]),
+                 "vram_toplam_mb": gpular[-1].get("vram_toplam_mb")} if gpular else None),
+    }
+    # süreçler: script başına RAM ort/max, CPU ort/max (ardışık örnek farkından), CPU süresi, RAM·dk
+    surec: dict = {}
+    for r in pencere:
+        t = float(r["t"])
+        for s in (r.get("surecler") or []):
+            if not isinstance(s, dict):
+                continue
+            ad = str(s.get("script") or "?")
+            k = surec.setdefault(ad, {"ornekler": [], "ram": [], "cpu_seri": [], "pid_cpu": {}})
+            ram_mb = float(s.get("ram_mb") or 0)
+            cpu_sn = float(s.get("cpu_sn") or 0)
+            pid = s.get("pid")
+            k["ornekler"].append(t)
+            k["ram"].append(ram_mb)
+            k["cpu_seri"].append((t, pid, cpu_sn))
+            gecmis = k["pid_cpu"].get(pid)
+            if gecmis is not None:
+                dt = t - gecmis[0]
+                if dt >= 0.5:
+                    k.setdefault("cpu_yuzde", []).append(max(0.0, 100.0 * (cpu_sn - gecmis[1]) / dt))
+            k["pid_cpu"][pid] = (t, cpu_sn)
+    surecler = []
+    for ad, k in surec.items():
+        ram_gb = [x / 1024.0 for x in k["ram"]]
+        pid_toplam = {}
+        for _t, pid, csn in k["cpu_seri"]:
+            aralik = pid_toplam.setdefault(pid, [csn, csn])
+            aralik[1] = csn
+        cpu_sn = round(sum(max(0.0, b - a) for a, b in pid_toplam.values()), 1)
+        ram_ort = sum(ram_gb) / len(ram_gb) if ram_gb else 0.0
+        cpu_y = k.get("cpu_yuzde") or []
+        ornek_sn = sure_sn if len(k["ornekler"]) > 1 else 0.0
+        surecler.append({
+            "script": ad, "ornek": len(k["ornekler"]),
+            "ram_ort_gb": round(ram_ort, 2), "ram_max_gb": round(max(ram_gb), 2),
+            "cpu_ort": _sayi_ort(cpu_y), "cpu_max": _sayi_max(cpu_y),
+            "cpu_sn": cpu_sn, "ram_gb_dk": round(ram_ort * ornek_sn / 60.0, 1),
+        })
+    surecler.sort(key=lambda x: (-(x["ram_gb_dk"] or 0), -(x["cpu_sn"] or 0), x["script"]))
+    ozet["surecler"] = surecler[:8]
+    with _CACHE_KILIT:
+        _GECMIS_CACHE["anahtar"] = anahtar
+        _GECMIS_CACHE["deger"] = ozet
+    return ozet
 
 
 # --------------------------------------------------------------------------- #
@@ -536,8 +845,17 @@ def _ciktilar(space: Path) -> dict:
     }
 
 
+def _korpuslar(space) -> list:
+    """Panelin 'Korpuslar' listesi (korpus_paketi.korpus_listesi; hata panelı düşürmez → [])."""
+    try:
+        import korpus_paketi as kk
+        return kk.korpus_listesi(space)
+    except Exception:
+        return []
+
+
 def durum_topla(space) -> dict:
-    """Panelin tek JSON yanıtı: space + kuyruk + çıktılar + kaynaklar."""
+    """Panelin tek JSON yanıtı: space + kuyruk + çıktılar + kaynaklar + korpuslar."""
     space = Path(space)
     return {
         "zaman": _simdi(),
@@ -546,6 +864,8 @@ def durum_topla(space) -> dict:
         "kuyruk": _kuyruk(space),
         "ciktilar": _ciktilar(space),
         "kaynaklar": _kaynaklar(space),
+        "gecmis": gecmis_ozet(space),
+        "korpuslar": _korpuslar(space),
     }
 
 
@@ -776,7 +1096,14 @@ class PanelHandler(BaseHTTPRequestHandler):
         return True
 
     def _anahtar_denetimi(self) -> bool:
-        """Oturum anahtarı: X-Kovan-Anahtar başlığı | ?anahtar= | kovan_panel_anahtar çerezi."""
+        """Oturum anahtarı: X-Kovan-Anahtar başlığı | ?anahtar= | kovan_panel_anahtar çerezi.
+
+        ŞİMDİLİK KAPALI (SIFRE_DENETIMI_ACIK = False; kullanıcı isteği 2026-12-25): panel anahtarsız,
+        araç gibi çalışır. Açmak için kovan_panel.py içinde SIFRE_DENETIMI_ACIK = True ya da
+        KOVAN_PANEL_SIFRE=1 — aşağıdaki eski denetim aynen çalışır (yorumda değil, bayrağa bağlı).
+        """
+        if not getattr(self.server, "sifre_gerekli", sifre_denetimi_acik()):
+            return True
         _izinli, anahtar, _max = self._sunucu_ayar()
         verilen = self.headers.get(ANAHTAR_BASLIK)
         if not verilen:
@@ -793,6 +1120,79 @@ class PanelHandler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _dosya_gonder(self, yol: Path, indirme_adi: str) -> None:
+        """Dosyayı akış halinde indirmeye sunar (Content-Disposition: attachment)."""
+        try:
+            st = yol.stat()
+            f = open(yol, "rb")
+        except OSError as e:
+            self._json_gonder(404, {"ok": False, "hata": f"dosya yok: {e}"})
+            return
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Length", str(st.st_size))
+            self.send_header("Content-Disposition", f'attachment; filename="{indirme_adi}"')
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            while True:
+                parca = f.read(1024 * 1024)
+                if not parca:
+                    break
+                self.wfile.write(parca)
+        except OSError:
+            pass
+        finally:
+            try:
+                f.close()
+            except OSError:
+                pass
+
+    def _korpus_indir(self, u) -> None:
+        """GET /api/korpus/indir?ad=<slug>[&yenile=1] — korpus zip'ini indirir (yoksa/bayatsa isteğe bağlı üretir)."""
+        qs = parse_qs(u.query)
+        ad = (qs.get("ad") or [""])[0].strip()
+        yenile = (qs.get("yenile") or ["0"])[0].strip().lower() in ("1", "true", "evet", "yes")
+        try:
+            import korpus_paketi as kk
+            petek = kk.petek_bul(self.server.space, ad or None)
+            if petek is None:
+                self._json_gonder(404, {"ok": False, "hata": f"korpus bulunamadı: {ad or '(varsayılan)'}"})
+                return
+            slug = kk.tp._petek_slug(petek)
+            zip_y = kk.korpus_zip_yolu(petek)
+            if yenile or not zip_y.is_file():
+                with _KORPUS_KILIT:
+                    if yenile or not zip_y.is_file():
+                        kk.korpus_uret(petek, kapsam="oto", sessiz=True)
+                zip_y = kk.korpus_zip_yolu(petek)
+            if not zip_y.is_file():
+                self._json_gonder(404, {"ok": False, "hata": "korpus zip üretilemedi"})
+                return
+            self._dosya_gonder(zip_y, f"{slug}-korpus.zip")
+        except Exception as e:
+            self._json_gonder(500, {"ok": False, "hata": f"{type(e).__name__}: {e}"}, kapat=True)
+
+    def _korpus_uret(self, u) -> None:
+        """POST /api/korpus/uret?ad=<slug> — korpusu yeniden üretir (SKILL.md + klasör + zip)."""
+        qs = parse_qs(u.query)
+        ad = (qs.get("ad") or [""])[0].strip()
+        try:
+            import korpus_paketi as kk
+            petek = kk.petek_bul(self.server.space, ad or None)
+            if petek is None:
+                self._json_gonder(404, {"ok": False, "hata": f"korpus bulunamadı: {ad or '(varsayılan)'}"})
+                return
+            with _KORPUS_KILIT:
+                rapor = kk.korpus_uret(petek, kapsam="oto", sessiz=True)
+            ozet = {k: rapor.get(k) for k in ("slug", "baslik", "kapsam", "eser_sayisi", "zip_boyut_mb",
+                                              "sure_sn", "counts", "uyarilar", "fts5")}
+            ozet["zip"] = Path(rapor["zip"]).name
+            self._json_gonder(200, {"ok": True, "korpus": ozet, "korpuslar": _korpuslar(self.server.space)})
+        except Exception as e:
+            self._json_gonder(500, {"ok": False, "hata": f"{type(e).__name__}: {e}"})
+
     def do_GET(self):
         if not self._kaynak_denetimi():
             return
@@ -800,6 +1200,16 @@ class PanelHandler(BaseHTTPRequestHandler):
         if u.path in ("/", "/index.html"):
             _izinli, anahtar, _max = self._sunucu_ayar()
             self._gonder(200, sayfa_html_uret(anahtar).encode("utf-8"), "text/html; charset=utf-8")
+            return
+        if u.path == "/api/korpuslar":
+            if not self._anahtar_denetimi():
+                return
+            self._json_gonder(200, {"korpuslar": _korpuslar(self.server.space)})
+            return
+        if u.path == "/api/korpus/indir":
+            if not self._anahtar_denetimi():
+                return
+            self._korpus_indir(u)
             return
         if u.path in ("/api/durum", "/api/saglik"):
             if not self._anahtar_denetimi():
@@ -818,6 +1228,11 @@ class PanelHandler(BaseHTTPRequestHandler):
         if not self._kaynak_denetimi():
             return
         u = urlparse(self.path)
+        if u.path == "/api/korpus/uret":
+            if not self._anahtar_denetimi():
+                return
+            self._korpus_uret(u)
+            return
         if u.path != "/api/yukle":
             self._json_gonder(404, {"hata": "bulunamadi"})
             return
@@ -882,6 +1297,22 @@ def anahtar_uret() -> str:
     return secrets.token_urlsafe(24)
 
 
+def sifre_denetimi_acik(deger=None) -> bool:
+    """Şifre (oturum anahtarı) denetimi açık mı? Parametre > KOVAN_PANEL_SIFRE env > SIFRE_DENETIMI_ACIK.
+
+    Varsayılan: KAPALI (SIFRE_DENETIMI_ACIK = False — panel araç modu). KOVAN_PANEL_SIFRE=1/true/evet
+    ya da sunucu_kur(..., sifre_gerekli=True) ile eski 401 davranışı etkinleşir.
+    """
+    if deger is not None:
+        return bool(deger)
+    ham = os.environ.get(SIFRE_ENV, "").strip().lower()
+    if ham in ("1", "true", "evet", "acik", "açık", "yes", "on"):
+        return True
+    if ham in ("0", "false", "hayir", "hayır", "kapali", "kapalı", "no", "off"):
+        return False
+    return bool(SIFRE_DENETIMI_ACIK)
+
+
 def max_boyut_env() -> int:
     """KOVAN_PANEL_MAX_BOYUT_MB (MB; ondalık kabul) → bayt; yoksa/geçersizse 200 MB."""
     ham = os.environ.get(MAX_BOYUT_ENV, "").strip()
@@ -900,24 +1331,27 @@ class PanelSunucu(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, adres, handler, space, anahtar=None, max_boyut=None, izinli_hostlar=None):
+    def __init__(self, adres, handler, space, anahtar=None, max_boyut=None, izinli_hostlar=None,
+                 sifre_gerekli=None):
         self.space = Path(space)
         self.anahtar = str(anahtar) if anahtar else anahtar_uret()
         self.max_boyut = int(max_boyut) if max_boyut is not None else max_boyut_env()
         self.izinli_hostlar = (set(x.lower() for x in izinli_hostlar) if izinli_hostlar is not None
                                else izinli_hostlar_coz(adres[0]))
+        self.sifre_gerekli = sifre_denetimi_acik(sifre_gerekli)  # varsayılan: KAPALI (araç modu)
         super().__init__(adres, handler)
 
 
 def sunucu_kur(space, host: str = "127.0.0.1", port: int = 8090, anahtar=None,
-               max_boyut=None, izinli_hostlar=None) -> PanelSunucu:
+               max_boyut=None, izinli_hostlar=None, sifre_gerekli=None) -> PanelSunucu:
     """Panel sunucusu kurar. anahtar boşsa KOVAN_PANEL_ANAHTAR ya da rastgele üretilir;
-    max_boyut bayt (boşsa KOVAN_PANEL_MAX_BOYUT_MB / 200 MB); izinli_hostlar ek adlar."""
+    max_boyut bayt (boşsa KOVAN_PANEL_MAX_BOYUT_MB / 200 MB); izinli_hostlar ek adlar;
+    sifre_gerekli: None → KOVAN_PANEL_SIFRE / SIFRE_DENETIMI_ACIK (varsayılan KAPALI — araç modu)."""
     if anahtar is None:
         anahtar = os.environ.get(ANAHTAR_ENV, "").strip() or None
     izinli = izinli_hostlar_coz(host, izinli_hostlar)
     return PanelSunucu((host, int(port)), PanelHandler, space, anahtar=anahtar,
-                       max_boyut=max_boyut, izinli_hostlar=izinli)
+                       max_boyut=max_boyut, izinli_hostlar=izinli, sifre_gerekli=sifre_gerekli)
 
 
 def main(argv=None) -> int:
@@ -950,8 +1384,21 @@ def main(argv=None) -> int:
     srv = sunucu_kur(space, args.host, args.port, anahtar=args.anahtar, max_boyut=max_boyut,
                      izinli_hostlar=args.izinli_host)
     print(f"KOVAN Panel: http://{args.host}:{args.port}/  ·  space: {space}", flush=True)
-    print(f"Oturum anahtarı: {srv.anahtar}  (HTML sayfasına gömülü; API istekleri {ANAHTAR_BASLIK} "
-          f"başlığı ya da ?anahtar= ister)", flush=True)
+    if srv.sifre_gerekli:
+        print(f"Oturum anahtarı: {srv.anahtar}  (HTML sayfasına gömülü; API istekleri {ANAHTAR_BASLIK} "
+              f"başlığı ya da ?anahtar= ister)", flush=True)
+    else:
+        print("Şifre denetimi: KAPALI (araç modu — API anahtarsız). Açmak için: KOVAN_PANEL_SIFRE=1 "
+              "ya da kovan_panel.py içinde SIFRE_DENETIMI_ACIK = True", flush=True)
+    # Kaynak geçmişi kaydı (outputs/logs/kaynak_gecmisi.jsonl; 20 sn'de bir örnek; KOVAN_PANEL_GECMIS_SN=0 kapatır)
+    try:
+        _gec_sn = float(os.environ.get("KOVAN_PANEL_GECMIS_SN") or GECMIS_ARALIK_SN)
+    except ValueError:
+        _gec_sn = float(GECMIS_ARALIK_SN)
+    if _gec_sn > 0:
+        threading.Thread(target=_gecmis_dongusu, args=(space, _gec_sn), daemon=True,
+                         name="kovan-kaynak-gecmisi").start()
+        print(f"Kaynak geçmişi: {GECMIS_DOSYA} ({_gec_sn:g} sn'de bir; son {GECMIS_PENCERE_DK} dk özeti panelde)", flush=True)
     print("Durdurmak için Ctrl+C", flush=True)
     try:
         srv.serve_forever(poll_interval=0.3)
@@ -1078,11 +1525,14 @@ SAYFA_HTML = r"""<!doctype html>
       <h2>Kaynaklar</h2>
       <div class="kaynak-grid">
         <div><div class="k-et">CPU</div><div class="k-deger" id="cpu">—</div><div class="bar kucuk-bar"><div class="bar-ic" id="cpuBar"></div></div></div>
-        <div><div class="k-et">RAM</div><div class="k-deger" id="ram">—</div><div class="bar kucuk-bar"><div class="bar-ic" id="ramBar"></div></div></div>
+        <div><div class="k-et">RAM (fiziksel)</div><div class="k-deger" id="ram">—</div><div class="bar kucuk-bar"><div class="bar-ic" id="ramBar"></div></div></div>
+        <div><div class="k-et">Sanal bellek (pagefile)</div><div class="k-deger" id="sanal">—</div><div class="bar kucuk-bar"><div class="bar-ic" id="sanalBar"></div></div></div>
         <div><div class="k-et">GPU</div><div class="k-deger" id="gpu">—</div><div class="bar kucuk-bar"><div class="bar-ic" id="gpuBar"></div></div></div>
         <div><div class="k-et">Disk (boş)</div><div class="k-deger" id="disk">—</div><div class="bar kucuk-bar"><div class="bar-ic" id="diskBar"></div></div></div>
       </div>
-      <table class="tbl" id="surecTbl"><thead><tr><th>KOVAN süreci</th><th>PID</th><th>RAM</th><th>CPU</th></tr></thead><tbody></tbody></table>
+      <table class="tbl" id="surecTbl"><thead><tr><th>KOVAN süreci</th><th>PID</th><th>RAM</th><th>CPU (toplam)</th><th>CPU % (anlık)</th></tr></thead><tbody></tbody></table>
+      <div class="alt" id="gecmisOzet" style="margin-top:10px"></div>
+      <table class="tbl" id="gecmisTbl" style="margin-top:6px"><thead><tr><th>Süreç — son 60 dk (kayıt: outputs/logs/kaynak_gecmisi.jsonl)</th><th>Örnek</th><th>RAM ort / max</th><th>CPU % ort / max</th><th>CPU süresi</th><th>RAM·dk</th></tr></thead><tbody></tbody></table>
     </section>
   </div>
 
@@ -1091,6 +1541,16 @@ SAYFA_HTML = r"""<!doctype html>
     <div class="kpi-grid" id="kpi"></div>
     <div class="alt" id="ciktiAlt" style="margin-top:10px"></div>
     <div id="boyutlar" class="cipler"></div>
+  </section>
+
+  <section class="kart">
+    <h2>Korpuslar <span class="kucuk">— ajan / RAG için indirilebilir korpus: SKILL.md + klasör (.zip)</span></h2>
+    <div class="scroll"><table class="tbl" id="korpusTbl">
+      <thead><tr><th>Korpus</th><th>Kapsam</th><th>Eser</th><th>Chunk</th><th>Kart</th><th>Zip</th><th>Durum</th><th>İndir</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+    <div class="alt" style="margin-top:8px">Zip içeriği: <b>SKILL.md</b> (ajan kılavuzu — bu korpusta ne var, nasıl aranır, nasıl okunur, nasıl atıf verilir) + <b>&lt;korpus&gt;-korpus/</b> klasörü (tam metinler, lexical indeks, kavram kartları, graf, arama aracı <code>arac/space_explore.py</code>). Her şey klasörün içindedir; çevrimdışı, GPU'suz, Python 3 stdlib yeterli. Varsayılan kapsam: yalnız açık lisanslı eserler (<code>kimlikler.json</code>).</div>
+    <div class="alt" id="korpusDurum" style="margin-top:4px"></div>
   </section>
 
   <div class="grid">
@@ -1114,6 +1574,7 @@ const ANAHTAR = __KOVAN_ANAHTAR_JSON__;
 function apiBaslik(ek){ const h = Object.assign({}, ek || {}); h['X-Kovan-Anahtar'] = ANAHTAR; return h; }
 function bicim(n){ return (n===null || n===undefined) ? '—' : Number(n).toLocaleString('tr-TR'); }
 function mbYaz(n){ return (Math.round(Number(n||0)*10)/10).toLocaleString('tr-TR') + ' MB'; }
+function yz(v){ return (v === null || v === undefined) ? '—' : ('%' + Number(v).toLocaleString('tr-TR')); }
 function bar(id, yuzde, renk){ const e=$(id); if(!e) return; const y=Math.max(0,Math.min(100, Number(yuzde)||0)); e.style.width=y+'%'; if(renk) e.style.background=renk; }
 function el(tur, sinif, metin){ const e=document.createElement(tur); if(sinif) e.className=sinif; if(metin!==undefined) e.textContent=metin; return e; }
 let sonVeri = null;
@@ -1145,13 +1606,15 @@ function ciz(d){
 
   // Kaynaklar
   if (r.cpu_yuzde !== null && r.cpu_yuzde !== undefined){ $('cpu').textContent = '%' + r.cpu_yuzde; bar('cpuBar', r.cpu_yuzde); } else { $('cpu').textContent = '—'; }
-  if (r.ram){ $('ram').textContent = r.kullanilan_gb + ' / ' + r.toplam_gb + ' GB'; bar('ramBar', r.yuzde, r.yuzde > 85 ? '#dc2626' : '#2563eb'); } else { $('ram').textContent = '—'; }
-  if (r.gpu && r.gpu.var){ $('gpu').textContent = '%' + r.gpu.kullanim_yuzde + ' · ' + Math.round(r.gpu.vram_mb/102.4)/10 + '/' + Math.round(r.gpu.vram_toplam_mb/102.4)/10 + ' GB'; bar('gpuBar', r.gpu.kullanim_yuzde, '#16a34a'); } else { $('gpu').textContent = 'yok'; bar('gpuBar', 0); }
-  if (r.disk){ $('disk').textContent = r.bos_gb + ' / ' + r.toplam_gb + ' GB'; bar('diskBar', 100 - r.kullanilan_yuzde, '#16a34a'); } else { $('disk').textContent = '—'; }
+  if (r.ram){ $('ram').textContent = yz(r.ram.yuzde) + ' · ' + r.ram.kullanilan_gb + ' / ' + r.ram.toplam_gb + ' GB'; bar('ramBar', r.ram.yuzde, r.ram.yuzde > 85 ? '#dc2626' : '#2563eb'); } else { $('ram').textContent = '—'; }
+  if (r.sanal && r.sanal.toplam_gb > 0){ $('sanal').textContent = yz(r.sanal.yuzde) + ' · ' + r.sanal.kullanilan_gb + ' / ' + r.sanal.toplam_gb + ' GB'; bar('sanalBar', r.sanal.yuzde, r.sanal.yuzde > 85 ? '#dc2626' : '#2563eb'); } else { $('sanal').textContent = 'yok'; bar('sanalBar', 0); }
+  if (r.gpu && r.gpu.var){ $('gpu').textContent = yz(r.gpu.kullanim_yuzde) + ' · VRAM ' + (Math.round(r.gpu.vram_mb/102.4)/10) + ' / ' + (Math.round(r.gpu.vram_toplam_mb/102.4)/10) + ' GB (' + yz(r.gpu.vram_yuzde) + ')'; bar('gpuBar', r.gpu.kullanim_yuzde, '#16a34a'); } else { $('gpu').textContent = 'yok'; bar('gpuBar', 0); }
+  if (r.disk){ $('disk').textContent = 'boş ' + r.disk.bos_gb + ' / ' + r.disk.toplam_gb + ' GB · ' + yz(r.disk.kullanilan_yuzde) + ' dolu'; bar('diskBar', 100 - r.disk.kullanilan_yuzde, '#16a34a'); } else { $('disk').textContent = '—'; }
   const tb = $('surecTbl').querySelector('tbody'); tb.innerHTML = '';
   const sc = r.surecler || [];
-  if (!sc.length){ const tr = el('tr'); const td = el('td', 'alt', 'Çalışan KOVAN Python süreci yok'); td.colSpan = 4; tr.appendChild(td); tb.appendChild(tr); }
-  sc.forEach(s => { const tr = el('tr'); tr.appendChild(el('td', '', s.script)); tr.appendChild(el('td', '', String(s.pid))); tr.appendChild(el('td', '', Math.round(s.ram_mb) + ' MB')); tr.appendChild(el('td', '', Math.round(s.cpu_sn) + ' sn')); tb.appendChild(tr); });
+  if (!sc.length){ const tr = el('tr'); const td = el('td', 'alt', 'Çalışan KOVAN Python süreci yok'); td.colSpan = 5; tr.appendChild(td); tb.appendChild(tr); }
+  sc.forEach(s => { const tr = el('tr'); tr.appendChild(el('td', '', s.script)); tr.appendChild(el('td', '', String(s.pid))); tr.appendChild(el('td', '', Math.round(s.ram_mb) + ' MB')); tr.appendChild(el('td', '', Math.round(s.cpu_sn) + ' sn')); tr.appendChild(el('td', '', (s.cpu_yuzde === null || s.cpu_yuzde === undefined) ? '—' : ('%' + s.cpu_yuzde))); tb.appendChild(tr); });
+  gecmisiCiz(d.gecmis || {});
 
   // Çıktılar
   const kn = c.counts || {};
@@ -1173,8 +1636,98 @@ function ciz(d){
     const dur = km.var === null || km.var === undefined ? '•' : (km.var ? 'var' : 'yok');
     tr.appendChild(el('td', '', dur)); tr.appendChild(el('td', '', km.sayi === null || km.sayi === undefined ? '—' : bicim(km.sayi))); tr.appendChild(el('td', 'alt', km.yol || '')); kt.appendChild(tr); });
 
+  // Korpuslar (indirilebilir ajan korpusları)
+  korpuslariCiz(d.korpuslar || []);
+
   // Eserler
   sonVeri = d; eserleriCiz();
+}
+
+// ---- kaynak geçmişi (son 60 dk özeti) ----
+function gecmisiCiz(g){
+  const oz = $('gecmisOzet'), tb = $('gecmisTbl').querySelector('tbody'); if (!oz || !tb) return;
+  tb.innerHTML = '';
+  if (!g || !g.var || !g.ornek_sayisi){
+    oz.textContent = "Kaynak geçmişi: henüz kayıt yok — panel 20 sn'de bir outputs/logs/kaynak_gecmisi.jsonl dosyasına yazar.";
+    return;
+  }
+  const p = [];
+  if (g.cpu) p.push('CPU ort ' + yz(g.cpu.ort) + ' / max ' + yz(g.cpu.max));
+  if (g.ram) p.push('RAM ort ' + yz(g.ram.ort_yuzde) + ' / max ' + yz(g.ram.max_yuzde) + ' (' + g.ram.max_gb + ' / ' + g.ram.toplam_gb + ' GB)');
+  if (g.sanal) p.push('sanal ort ' + yz(g.sanal.ort_yuzde) + ' / max ' + yz(g.sanal.max_yuzde));
+  if (g.gpu) p.push('GPU ort ' + yz(g.gpu.ort) + ' / max ' + yz(g.gpu.max));
+  oz.textContent = 'Kaynak geçmişi — son ' + g.pencere_dk + ' dk: ' + bicim(g.ornek_sayisi) + ' örnek (' + g.ilk + '–' + g.son + ') · ' + p.join(' · ');
+  (g.surecler || []).forEach(s => {
+    const tr = el('tr');
+    tr.appendChild(el('td', '', s.script));
+    tr.appendChild(el('td', '', bicim(s.ornek)));
+    tr.appendChild(el('td', '', s.ram_ort_gb + ' / ' + s.ram_max_gb + ' GB'));
+    tr.appendChild(el('td', '', (s.cpu_ort === null || s.cpu_ort === undefined ? '—' : '%' + s.cpu_ort) + ' / ' + (s.cpu_max === null || s.cpu_max === undefined ? '—' : '%' + s.cpu_max)));
+    tr.appendChild(el('td', '', bicim(Math.round(s.cpu_sn || 0)) + ' sn'));
+    tr.appendChild(el('td', '', (s.ram_gb_dk || 0) + ' GB·dk'));
+    tb.appendChild(tr);
+  });
+}
+
+// ---- korpuslar (indir / üret) ----
+function korpuslariCiz(list){
+  const tb = $('korpusTbl').querySelector('tbody'); if (!tb) return;
+  tb.innerHTML = '';
+  if (!list.length){ const tr = el('tr'); const td = el('td', 'alt', 'Korpus bulunamadı'); td.colSpan = 8; tr.appendChild(td); tb.appendChild(tr); return; }
+  list.forEach(k => {
+    const tr = el('tr');
+    tr.appendChild(el('td', '', k.slug + (k.baslik ? ' — ' + k.baslik : '')));
+    tr.appendChild(el('td', '', k.kapsam || '—'));
+    tr.appendChild(el('td', '', bicim(k.eser || 0)));
+    tr.appendChild(el('td', '', (k.chunk === null || k.chunk === undefined) ? '—' : bicim(k.chunk)));
+    tr.appendChild(el('td', '', (k.kart === null || k.kart === undefined) ? '—' : bicim(k.kart)));
+    tr.appendChild(el('td', '', k.zip ? mbYaz(k.zip_boyut_mb) : '—'));
+    let durum = k.hata ? ('hata: ' + k.hata) : (k.durum === 'hazir' ? 'hazır' : k.durum === 'eski' ? 'güncel değil — Yenile' : 'henüz üretilmedi');
+    const tdD = el('td', '', durum);
+    if (k.durum === 'hazir') tdD.style.color = '#166534';
+    else if (k.durum === 'eski' || k.hata) tdD.style.color = '#991b1b';
+    tr.appendChild(tdD);
+    const tdB = el('td');
+    const bInd = el('button', '', k.zip ? 'İndir' : 'İndir (üret)'); bInd.onclick = () => korpusIndir(k.slug, bInd);
+    const bUret = el('button', '', k.durum === 'hazir' ? 'Yenile' : 'Üret'); bUret.style.marginLeft = '6px';
+    bUret.title = 'Korpusu bu peteğin güncel hâlinden yeniden üret (SKILL.md + klasör + zip)';
+    bUret.onclick = () => korpusUret(k.slug, bUret);
+    tdB.appendChild(bInd); tdB.appendChild(bUret); tr.appendChild(tdB);
+    tb.appendChild(tr);
+  });
+}
+async function korpusIndir(slug, btn){
+  const dur = $('korpusDurum'); const eski = btn.textContent; btn.disabled = true; btn.textContent = 'Hazırlanıyor…';
+  dur.textContent = 'Korpus hazırlanıyor (' + slug + ')… ilk üretim ~1 dk sürebilir…';
+  try {
+    const r = await fetch('/api/korpus/indir?ad=' + encodeURIComponent(slug), {cache:'no-store', headers: apiBaslik()});
+    const ct = r.headers.get('Content-Type') || '';
+    if (!r.ok || ct.indexOf('application/zip') < 0){
+      let j = null; try { j = await r.json(); } catch(e) { j = {hata: 'HTTP ' + r.status}; }
+      throw new Error(j.hata || ('HTTP ' + r.status));
+    }
+    const blob = await r.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = slug + '-korpus.zip';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    dur.textContent = 'İndirildi: ' + slug + '-korpus.zip (' + mbYaz(blob.size / 1048576) + ')';
+    await yenile();
+  } catch(e){ dur.textContent = 'Korpus indirilemedi: ' + e.message; }
+  finally { btn.disabled = false; btn.textContent = eski; }
+}
+async function korpusUret(slug, btn){
+  const dur = $('korpusDurum'); const eski = btn.textContent; btn.disabled = true; btn.textContent = 'Üretiliyor…';
+  dur.textContent = 'Korpus üretiliyor (' + slug + ')… ~1 dk';
+  try {
+    const r = await fetch('/api/korpus/uret?ad=' + encodeURIComponent(slug), {method:'POST', headers: apiBaslik()});
+    let j = null; try { j = await r.json(); } catch(e) { j = {hata: 'yanıt okunamadı'}; }
+    if (!r.ok || !j.ok) throw new Error(j.hata || ('HTTP ' + r.status));
+    const kp = j.korpus || {};
+    dur.textContent = 'Korpus hazır: ' + slug + ' · ' + mbYaz(kp.zip_boyut_mb || 0) + ' · ' + bicim(kp.eser_sayisi || 0) + ' eser · ' + (kp.sure_sn || '?') + ' sn';
+    await yenile();
+  } catch(e){ dur.textContent = 'Korpus üretilemedi: ' + e.message; }
+  finally { btn.disabled = false; btn.textContent = eski; }
 }
 
 function eserleriCiz(){

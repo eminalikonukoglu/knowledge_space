@@ -1,12 +1,15 @@
 # -*- coding: utf-8 -*-
 """kova_panel (hafif arayüz) testleri: durum toplama, yükleme güvenliği, HTTP uçları."""
+import io
 import json
+import os
 import sys
 import tempfile
 import threading
 import time
 import unittest
 import urllib.request
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -141,9 +144,123 @@ class DurumToplaTestleri(unittest.TestCase):
     def test_kaynaklar_sozlugu(self):
         d = kp.durum_topla(self.sp)
         r = d["kaynaklar"]
-        for anahtar in ("psutil", "cpu_yuzde", "ram", "disk", "gpu", "surecler"):
+        for anahtar in ("psutil", "cpu_yuzde", "ram", "sanal", "disk", "gpu", "surecler"):
             self.assertIn(anahtar, r)
         self.assertIsInstance(r["surecler"], list)
+        # RAM/sanal bellek kullanım oranı alanları (arayüz yüzdeyi bunlardan okur)
+        if r["ram"]:
+            for k in ("kullanilan_gb", "toplam_gb", "yuzde"):
+                self.assertIn(k, r["ram"])
+        if r["sanal"]:
+            for k in ("kullanilan_gb", "toplam_gb", "yuzde"):
+                self.assertIn(k, r["sanal"])
+        if r["gpu"] and r["gpu"].get("var"):
+            self.assertIn("vram_yuzde", r["gpu"])
+        self.assertIn("gecmis", d)
+
+
+class GecmisTestleri(unittest.TestCase):
+    """Kaynak geçmişi: kaynak_gecmisi.jsonl kaydı + özet (son 60 dk) + süreç CPU % farkı."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.sp = _sentetik_space(Path(self._tmp.name))
+        kp._CACHE.clear()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_ozet_matematigi(self):
+        kayitlar = [
+            {"t": 100.0, "zaman": "2026-12-25 10:00:00", "cpu_yuzde": 10.0,
+             "ram": {"kullanilan_gb": 6.4, "toplam_gb": 16.0, "yuzde": 40.0},
+             "sanal": {"kullanilan_gb": 2.0, "toplam_gb": 10.0, "yuzde": 20.0},
+             "gpu": {"kullanim_yuzde": 5.0, "vram_mb": 1000.0, "vram_toplam_mb": 12000.0, "vram_yuzde": 8.3},
+             "surecler": [{"pid": 1, "script": "a.py", "ram_mb": 1024.0, "cpu_sn": 10.0}]},
+            {"t": 120.0, "zaman": "2026-12-25 10:00:20", "cpu_yuzde": 50.0,
+             "ram": {"kullanilan_gb": 8.0, "toplam_gb": 16.0, "yuzde": 50.0},
+             "sanal": {"kullanilan_gb": 2.5, "toplam_gb": 10.0, "yuzde": 25.0},
+             "gpu": None,
+             "surecler": [{"pid": 1, "script": "a.py", "ram_mb": 2048.0, "cpu_sn": 22.0},
+                          {"pid": 2, "script": "b.py", "ram_mb": 1024.0, "cpu_sn": 5.0}]},
+            {"t": 140.0, "zaman": "2026-12-25 10:00:40", "cpu_yuzde": 30.0,
+             "ram": {"kullanilan_gb": 9.6, "toplam_gb": 16.0, "yuzde": 60.0},
+             "sanal": {"kullanilan_gb": 3.0, "toplam_gb": 10.0, "yuzde": 30.0},
+             "gpu": {"kullanim_yuzde": 15.0, "vram_mb": 2000.0, "vram_toplam_mb": 12000.0, "vram_yuzde": 16.7},
+             "surecler": [{"pid": 1, "script": "a.py", "ram_mb": 3072.0, "cpu_sn": 30.0},
+                          {"pid": 2, "script": "b.py", "ram_mb": 1536.0, "cpu_sn": 6.0}]},
+        ]
+        yol = kp.gecmis_yolu(self.sp)
+        yol.parent.mkdir(parents=True, exist_ok=True)
+        yol.write_text("\n".join(json.dumps(k, ensure_ascii=False) for k in kayitlar) + "\n", encoding="utf-8")
+        g = kp.gecmis_ozet(self.sp, 60)
+        self.assertTrue(g["var"])
+        self.assertEqual(g["toplam_kayit"], 3)
+        self.assertEqual(g["ornek_sayisi"], 3)
+        self.assertEqual(g["ilk"], "10:00:00")
+        self.assertEqual(g["son"], "10:00:40")
+        self.assertEqual(g["cpu"], {"ort": 30.0, "max": 50.0})
+        self.assertEqual(g["ram"]["ort_yuzde"], 50.0)
+        self.assertEqual(g["ram"]["max_yuzde"], 60.0)
+        self.assertEqual(g["ram"]["ort_gb"], 8.0)
+        self.assertEqual(g["ram"]["max_gb"], 9.6)
+        self.assertEqual(g["sanal"]["ort_yuzde"], 25.0)
+        self.assertEqual(g["sanal"]["max_yuzde"], 30.0)
+        self.assertEqual(g["sanal"]["ort_gb"], 2.5)
+        self.assertEqual(g["gpu"]["ort"], 10.0)
+        self.assertEqual(g["gpu"]["max"], 15.0)
+        s = {x["script"]: x for x in g["surecler"]}
+        self.assertEqual(set(s), {"a.py", "b.py"})
+        a = s["a.py"]
+        self.assertEqual(a["ornek"], 3)
+        self.assertEqual(a["ram_ort_gb"], 2.0)
+        self.assertEqual(a["ram_max_gb"], 3.0)
+        self.assertEqual(a["cpu_ort"], 50.0)   # (60 + 40) / 2
+        self.assertEqual(a["cpu_max"], 60.0)
+        self.assertEqual(a["cpu_sn"], 20.0)
+        self.assertEqual(a["ram_gb_dk"], 1.3)  # 2.0 GB * 40 sn / 60
+        b = s["b.py"]
+        self.assertEqual(b["ornek"], 2)
+        self.assertEqual(b["ram_ort_gb"], 1.25)
+        self.assertEqual(b["ram_max_gb"], 1.5)
+        self.assertEqual(b["cpu_ort"], 5.0)
+        self.assertEqual(b["cpu_sn"], 1.0)
+        # pencere filtresi: son 30 sn → yalnız t=120,140
+        g2 = kp.gecmis_ozet(self.sp, 0.5)
+        self.assertEqual(g2["ornek_sayisi"], 2)
+        self.assertEqual(g2["cpu"], {"ort": 40.0, "max": 50.0})
+        # dosya yokken boş özet (hata yok)
+        kp._GECMIS_CACHE.clear()
+        bos_sp = self.sp.parent / "yok-boyle-petek"
+        self.assertFalse(kp.gecmis_ozet(bos_sp)["var"])
+
+    def test_ornek_al_kaydeder(self):
+        kp._GECMIS_CACHE.clear()
+        k = kp.gecmis_ornek_al(self.sp)
+        for anahtar in ("t", "zaman", "cpu_yuzde", "ram", "sanal", "gpu", "surecler"):
+            self.assertIn(anahtar, k)
+        kp.gecmis_ornek_al(self.sp)
+        yol = kp.gecmis_yolu(self.sp)
+        satirlar = [x for x in yol.read_text(encoding="utf-8").splitlines() if x.strip()]
+        self.assertEqual(len(satirlar), 2)
+        r = json.loads(satirlar[0])
+        self.assertIn("t", r)
+        g = kp.gecmis_ozet(self.sp, 60)
+        self.assertTrue(g["var"])
+        self.assertEqual(g["ornek_sayisi"], 2)
+
+    def test_surec_cpu_yuzde_farki(self):
+        kp._SUrec_CPU.clear()
+        l1 = [{"pid": 101, "script": "x.py", "ram_mb": 50.0, "cpu_sn": 5.0}]
+        kp._surec_cpu_yuzde(l1, 1000.0)
+        self.assertIsNone(l1[0]["cpu_yuzde"])
+        l2 = [{"pid": 101, "script": "x.py", "ram_mb": 50.0, "cpu_sn": 6.0}]
+        kp._surec_cpu_yuzde(l2, 1002.0)
+        self.assertEqual(l2[0]["cpu_yuzde"], 50.0)   # 1 sn CPU / 2 sn = %50
+        # süreç kaybolunca _SUrec_CPU temizlenir
+        kp._surec_cpu_yuzde([], 1004.0)
+        self.assertEqual(kp._SUrec_CPU, {})
+        kp._SUrec_CPU.clear()
 
 
 class YukleKaydetTestleri(unittest.TestCase):
@@ -303,7 +420,8 @@ class PanelGuvenlikTestleri(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.sp = _sentetik_space(Path(self._tmp.name))
         kp._CACHE.clear()
-        self.srv = kp.sunucu_kur(self.sp, "127.0.0.1", 0, max_boyut=256)
+        # H11 anahtar denetimi testleri: mekanizmayı açıkça etkinleştir (varsayılan artık KAPALI — araç modu)
+        self.srv = kp.sunucu_kur(self.sp, "127.0.0.1", 0, max_boyut=256, sifre_gerekli=True)
         self.anahtar = self.srv.anahtar
         self.port = self.srv.server_address[1]
         self.thread = threading.Thread(target=self.srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
@@ -483,6 +601,63 @@ class PanelGuvenlikTestleri(unittest.TestCase):
         finally:
             a4.server_close()
 
+    # ---- (b2) Varsayılan: şifre (oturum anahtarı) denetimi KAPALI — araç modu (2026-12-25) ------
+    def test_varsayilan_sifre_kapali_anahtarsiz_erisim(self):
+        with mock.patch.dict("os.environ", {}, clear=False):
+            os.environ.pop(kp.SIFRE_ENV, None)
+            self.assertFalse(kp.sifre_denetimi_acik())
+            self.assertFalse(kp.SIFRE_DENETIMI_ACIK)
+            srv = kp.sunucu_kur(self.sp, "127.0.0.1", 0)
+            self.assertFalse(srv.sifre_gerekli)
+            th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            th.start()
+            port = srv.server_address[1]
+            try:
+                for yol in ("/api/saglik", "/api/durum", "/api/korpuslar"):
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}{yol}", timeout=15) as r:
+                        self.assertEqual(r.status, 200, yol)
+                # anahtarsız yükleme de kabul edilir
+                req = urllib.request.Request(f"http://127.0.0.1:{port}/api/yukle?ad=serbest.txt",
+                                             data=b"veri", method="POST")
+                with urllib.request.urlopen(req, timeout=15) as r:
+                    self.assertEqual(r.status, 200)
+                    self.assertTrue(json.loads(r.read().decode("utf-8"))["ok"])
+                self.assertIn("serbest.txt", self._inbox_adlar())
+                # sayfa yine anahtarı gömer (ileride SIFRE_DENETIMI_ACIK=True ile uyumlu)
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=15) as r:
+                    html = r.read().decode("utf-8")
+                self.assertIn('name="kovan-anahtar"', html)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                th.join(timeout=2)
+
+    def test_sifre_env_ile_veya_parametreyle_acilir(self):
+        with mock.patch.dict("os.environ", {kp.SIFRE_ENV: "1"}, clear=False):
+            self.assertTrue(kp.sifre_denetimi_acik())
+            self.assertFalse(kp.sifre_denetimi_acik(False))  # açık parametre env'i ezer
+            srv = kp.sunucu_kur(self.sp, "127.0.0.1", 0)
+            self.assertTrue(srv.sifre_gerekli)
+            th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            th.start()
+            port = srv.server_address[1]
+            try:
+                req = urllib.request.Request(f"http://127.0.0.1:{port}/api/saglik")
+                with self.assertRaises(urllib.error.HTTPError) as cm:
+                    urllib.request.urlopen(req, timeout=15)
+                self.assertEqual(cm.exception.code, 401)
+                # anahtarla → 200
+                req = urllib.request.Request(f"http://127.0.0.1:{port}/api/saglik",
+                                             headers={kp.ANAHTAR_BASLIK: srv.anahtar})
+                with urllib.request.urlopen(req, timeout=15) as r:
+                    self.assertEqual(r.status, 200)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                th.join(timeout=2)
+        with mock.patch.dict("os.environ", {kp.SIFRE_ENV: "0"}, clear=False):
+            self.assertFalse(kp.sifre_denetimi_acik())
+
     def test_izinli_host_yapilandirilabilir(self):
         srv = kp.sunucu_kur(self.sp, "127.0.0.1", 0, izinli_hostlar=["panel.local"])
         th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
@@ -648,6 +823,96 @@ class PanelGuvenlikTestleri(unittest.TestCase):
         self.assertIn('const ANAHTAR = "normal-anahtar_123";', h2)
 
 
+class KorpusHttpTestleri(unittest.TestCase):
+    """Korpuslar: /api/korpuslar · POST /api/korpus/uret · GET /api/korpus/indir (+ arayüz öğeleri)."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.sp = _sentetik_space(Path(self._tmp.name))
+        kp._CACHE.clear()
+        self.srv = kp.sunucu_kur(self.sp, "127.0.0.1", 0)  # varsayılan: şifre denetimi kapalı
+        self.port = self.srv.server_address[1]
+        self.thread = threading.Thread(target=self.srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        self.thread.start()
+        time.sleep(0.1)
+
+    def tearDown(self):
+        try:
+            self.srv.shutdown()
+            self.srv.server_close()
+        finally:
+            self.thread.join(timeout=2)
+            self._tmp.cleanup()
+
+    def _istek(self, yol, yontem=None, veri=None):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{yol}", data=veri, method=yontem)
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                return r.status, r.headers, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers, e.read()
+
+    def test_korpuslar_listesi_ve_durum(self):
+        kod, _h, govde = self._istek("/api/korpuslar")
+        self.assertEqual(kod, 200)
+        l = json.loads(govde.decode("utf-8"))["korpuslar"]
+        adlar = [k["slug"] for k in l]
+        self.assertIn("aero-test", adlar)
+        k = [x for x in l if x["slug"] == "aero-test"][0]
+        self.assertIn(k["durum"], ("yok", "hazir", "eski"))
+        self.assertIn("kapsam", k)
+        # /api/durum içinde de korpuslar var
+        kod, _h, govde = self._istek("/api/durum")
+        self.assertEqual(kod, 200)
+        d = json.loads(govde.decode("utf-8"))
+        self.assertIn("korpuslar", d)
+        self.assertTrue(any(x["slug"] == "aero-test" for x in d["korpuslar"]))
+
+    def test_uret_ve_indir(self):
+        kod, _h, govde = self._istek("/api/korpus/uret?ad=aero-test", yontem="POST")
+        self.assertEqual(kod, 200, govde[:300])
+        y = json.loads(govde.decode("utf-8"))
+        self.assertTrue(y["ok"])
+        self.assertEqual(y["korpus"]["slug"], "aero-test")
+        self.assertIn("zip_boyut_mb", y["korpus"])
+        k = [x for x in y["korpuslar"] if x["slug"] == "aero-test"][0]
+        self.assertEqual(k["durum"], "hazir", k)
+        self.assertTrue(k["zip"])
+        self.assertTrue((self.sp / "outputs" / "korpus" / "aero-test-korpus.zip").is_file())
+        # indir: zip akışı
+        kod, h, govde = self._istek("/api/korpus/indir?ad=aero-test")
+        self.assertEqual(kod, 200)
+        self.assertEqual(h.get("Content-Type"), "application/zip")
+        self.assertIn('filename="aero-test-korpus.zip"', h.get("Content-Disposition") or "")
+        self.assertEqual(int(h.get("Content-Length")), len(govde))
+        self.assertTrue(govde[:2] == b"PK")
+        with zipfile.ZipFile(io.BytesIO(govde)) as zf:
+            adlar = zf.namelist()
+            self.assertIn("SKILL.md", adlar)
+            self.assertTrue(any(a.startswith("aero-test-korpus/") for a in adlar))
+            skill = zf.read("SKILL.md").decode("utf-8")
+            self.assertIn("Korpus Skill", skill)
+            self.assertEqual(skill.count("@@"), 0)
+
+    def test_indir_uretilmemisse_uretir_ve_bilinmeyen_404(self):
+        # zip yokken indir → otomatik üretir ve indirir
+        kod, h, govde = self._istek("/api/korpus/indir?ad=aero-test")
+        self.assertEqual(kod, 200, govde[:200])
+        self.assertTrue(govde[:2] == b"PK")
+        kod, _h, govde = self._istek("/api/korpus/indir?ad=olmayan-petek")
+        self.assertEqual(kod, 404)
+        self.assertIn("bulunamadı", govde.decode("utf-8"))
+        kod, _h, govde = self._istek("/api/korpus/uret?ad=olmayan-petek", yontem="POST")
+        self.assertEqual(kod, 404)
+
+    def test_arayuzde_korpus_bolumu(self):
+        kod, _h, govde = self._istek("/")
+        self.assertEqual(kod, 200)
+        html = govde.decode("utf-8")
+        for parca in ("Korpuslar", "korpusTbl", "korpuslariCiz", "korpusIndir", "korpusUret", "/api/korpus/indir"):
+            self.assertIn(parca, html)
+
+
 class SpaceBulTestleri(unittest.TestCase):
     def test_env_ile_bulma(self):
         with tempfile.TemporaryDirectory() as t:
@@ -660,7 +925,8 @@ class SpaceBulTestleri(unittest.TestCase):
                 self.assertEqual(kp.space_bul(), hp.resolve())
 
     def test_sayfa_sablonu_ogeleri(self):
-        for parca in ("Kuyruk", "Kaynaklar", "Katmanlar", "Eserler", "api/yukle", "klasorSec", "webkitdirectory"):
+        for parca in ("Kuyruk", "Kaynaklar", "Katmanlar", "Eserler", "api/yukle", "klasorSec", "webkitdirectory",
+                      "Sanal bellek", "gecmisTbl", "gecmisiCiz", "CPU % (anlık)", "Korpuslar", "korpusTbl"):
             self.assertIn(parca, kp.SAYFA_HTML)
 
 
