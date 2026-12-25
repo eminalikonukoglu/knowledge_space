@@ -426,7 +426,7 @@ Kullanıcı bulguları: (a) hızlı lexical indeks kopyalanınca **mtime** deği
 - **Eski 30 soru gerileme (10 dk 30 sn):** **29 `KOVAN-native` + 1 `KOVAN-ret`** (ac002, 2. tur; aynı ret imzası yanlış-pozitifi — metinde "(kaynaklarda yok)" ifadesi ilk 500 karakterde) · 0 HATA · 0 geçersiz atıf · rr min 0,43 · ort 0,794 · max 1,00 · beklenen kaynak **25/30** (xtra1, xtra4, xtra9, xtra10 farklı kitap + xtra18 ayrılan eser).
 - **Uzman kontrolü dosyası tazelendi:** `outputs/testler/uzman_kontrolu_20.md` (aynı 20 soru; yeni cevap/kaynak/puanlar; insan doldurması açık iş). Ham: `outputs/testler/sinav_eval_2026-12-24.json` (910.869 B) + `.md` (338.261 B), `hibrit_eval.md`; arşiv `outputs/logs/_esik_bak_dalga4_20261224_135417/` (önbellek 91 kayıt dahil; `outputs/cache/` boş).
 - **Paketler:** koordinatör `D:\kovan\tasinabilir\*` paketlerini yeni sayılarla yeniden üretiyor (`acik` 26 eser, `acik-cuda`, `yerel` 139 eser; kapsam `acik` yeni sayılarla). **Test:** tam suite **1002 test** (2026-12-24, main; Dalga 4'te test eklenmedi).
-- **Açık not:** cevap hattı ret imzası yanlış-pozitifi (s046/ac002 → `hybrid_ask.ret_mi` ilk 500 kar penceresi) Ajan 3 dosyası; 20 açık eserin grafı (4.717 pencere); 3 bozuk-OCR kitabı (kullanım dışı, native); görsel tasvir kapalı; uzman kontrolü ≥20 cevap; GitHub CI ilk uzak koşusu.
+- **Açık not:** cevap hattı ret imzası yanlış-pozitifi (s046/ac002 → `hybrid_ask.ret_mi` ilk 500 kar penceresi) Ajan 3 dosyası; 20 açık eserin grafı (4.717 pencere); 3 bozuk-OCR kitabı (kullanım dışı, native); görsel tasvir kapalı; uzman kontrolü ≥20 cevap; GitHub CI ilk uzak koşusu ✅ (25 Aralık 2026: `44cd49f` — `kurulum-cozumleme` 12 sn · `testler` 1 dk 18 sn succeeded).
 
 # 26. 2026-12-24 (denetim düzeltmeleri Q1–Q3 + Dalga 5)
 
@@ -494,7 +494,7 @@ suite'ini koştu (`k14_tests.log`).
   1021 OK / 21 skip. Ayrıca bu turda koordinatör `acik` / `acik-cuda` / `yerel` paketlerini v3 olarak yeniden
   üretti ve doğruladı (Q1 taraması: `test123` / yerel iz 0; 9 MSVC DLL).
 - **Kalanlar:** 20 açık eserin grafı (4.717 pencere) · görsel tasvir kapalı (8.169 görsel) · uzman kontrolü ≥20
-  cevap (insan) · GitHub CI ilk gerçek uzak koşusu · git geçmişindeki eski `test123` + yerel `.env` parola
+  cevap (insan) · GitHub CI ilk gerçek uzak koşusu ✅ (`44cd49f`: iki iş de succeeded) · git geçmişindeki eski `test123` + yerel `.env` parola
   değişimi (kullanıcı kararı) · hakem bağımsız ikinci modelle yinelenebilir · barfoot/diebel/luukkonen (kişisel/belirsiz)
   yerel OCR'lı, graf/kart dışı.
 

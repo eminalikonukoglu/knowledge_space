@@ -54,7 +54,7 @@
 |---|---|---|
 | **Korpustaki her eserin kimliği, kendi kapak veya künye sayfasındaki başlık ve yazarla doğrulanmış.** | ✅ **Sağlandı** | `kimlikler.json` 139 eser: **139/139 `dogrulandi`**, 0 `insan-baksin`, 0 `reddedildi` (11 `insan-baksin` 2026-12-24'te elle incelenip kanıt sayfalarıyla doğrulandı — `docs/kimlik.md`); 16 yanlış etiket gerçek adına taşındı, 6 eser `sources/ayrilan/`'a. |
 | **LLM hatası, boş cevap ve geçersiz atıf kullanıcıya açıkça hata veya uyarı olarak görünüyor.** | ✅ **Sağlandı** | H2 (`HATA-LLM`, `LLMHatasi`), H9 (ret imzaları, `KOVAN-ret`, `gecersiz_atif` + uyarı etiketi) `tests/test_cevap_hatti.py` ile sınanıyor; canlı Dalga 3: sınav 75'te HATA-LLM 0, geçersiz atıf 0, 25/25 cevapsız dürüst ret; gerileme 30'da 0 hata/0 uyarı. |
-| **`requirements.txt` temiz bir ortamda kuruluyor ve bütün testler geçiyor.** | ✅ **Sağlandı** (CI uzak koşusu hariç) | **Temiz venv'de tam kurulum 2026-12-24'te yapıldı:** CPython 3.11 `uv venv` + `uv pip install` → rc=0, **202 paket** (300 sn), `uv pip check` uyumlu, importlar OK (`docs/gece_raporu.md` §24). Çözümleme: dry-run 202 (Windows), Linux cu126 217 / CPU 202. Testler: **1002 test OK** (2026-12-24, 541 sn; 1 skip). GitHub CI uzak koşusu hâlâ yapılmadı (YAML statik + yerel çözümleme doğrulandı). |
+| **`requirements.txt` temiz bir ortamda kuruluyor ve bütün testler geçiyor.** | ✅ **Sağlandı** (CI uzak koşusu dahil: `44cd49f`, 25 Aralık 2026 — `kurulum-cozumleme` 12 sn · `testler` 1 dk 18 sn succeeded) | **Temiz venv'de tam kurulum 2026-12-24'te yapıldı:** CPython 3.11 `uv venv` + `uv pip install` → rc=0, **202 paket** (300 sn), `uv pip check` uyumlu, importlar OK (`docs/gece_raporu.md` §24). Çözümleme: dry-run 202 (Windows), Linux cu126 217 / CPU 202. Testler: **1002 test OK** (2026-12-24, 541 sn; 1 skip). GitHub CI uzak koşusu hâlâ yapılmadı (YAML statik + yerel çözümleme doğrulandı). |
 | **Eval, eşik ayarında kullanılmamış sorularla ölçülmüş ve sonuç README'ye yazılmış.** | ⚠️ **Kısmen (hakem + uzman kısmi)** | Sınav seti (50 cevaplanabilir + 25 cevapsız) eşik ayarında **kullanılmadı** (kodla zorlanır) ve gerçek LLM ile iki kez ölçüldü — Dalga 4 (2026-12-24, OCR4 verisi): **doğru kaynak 44/50 · sadakat 0,8306 (0-5: 4,15; 49/50) · doğru ret 25/25 · HATA-LLM 0/75** (önceki 2026-12-23: 45/50 · 0,856 · 25/25); sonuç README'ye ve `docs/olcum.md`'ye yazıldı; ham cevaplar `sinav_eval_2026-12-24.json|.md` (önceki `sinav_eval_2026-12-23.*` korunuyor). **Hakem** aynı modelin ayrı oturumu + hakem istemidir (bağımsız ikinci sağlayıcı değil); **uzman kontrolü ≥20 cevap** insan işi olarak açık (`uzman_kontrolu_20.md` taze). Eşik ayarı ayar setiyle iki kez örtüştü → **0,33** korundu (sınav seti eşikte kullanılmadı). |
 
 ## 4. Kalan açıklar (2026-12-24 günceli)
@@ -82,10 +82,10 @@
    0,5717; Leishman alıştırması 0,3594) gözden geçirilirse **sınav seti kullanılmadan** yinelenebilir.
 7. **Hakem bağımsızlığı:** aynı modelin ayrı oturumu + hakem istemi; `KOVAN_HAKEM_URL` ile farklı bir
    model verilip yalnız hakem puanı yeniden koşulabilir (~10-15 dk; cevaplar JSON'da).
-8. **GitHub CI ilk gerçek uzak koşusu** hâlâ yapılmadı; Linux CI konteynerinde (`python:3.11-slim`) taklit
+8. **GitHub CI ilk gerçek uzak koşusu** 25 Aralık 2026'da `44cd49f` için **başarılı** (`kurulum-cozumleme` 12 sn · `testler` 1 dk 18 sn succeeded; yalnız Node.js 20 uyarıları). Öncesinde Linux CI konteynerinde (`python:3.11-slim`) taklit
    koşu **1021 test OK / 21 skip** (Q2 dalı), `kurulum-cozumleme` dry-run rc=0; **Windows tam suite main
    `7a07d84`'te 1035 test OK / 1 skip** (koordinatör, `k14_tests.log`); temiz venv tam kurulumu 2026-12-24'te
-   yerelde yapıldı (202 paket). Gerçek GitHub Actions koşusu bekliyor.
+   yerelde yapıldı (202 paket). Gerçek GitHub Actions koşusu: ✅ başarılı (25 Aralık 2026, `44cd49f`).
 9. **Eski 30 soru (`eval/questions.yaml`)**: `kaynak_yer` insan onayı hâlâ boş; xtra18 ayrılan
    `optimal-state-estimation`'a işaret ediyor (dosya değiştirilmedi; "kaynak ayrıldı" notuyla ayrı
    sayıldı); xtra1/xtra4/xtra9/xtra10 beklenen kitap dışından cevaplandı. Bu dosya artık yalnız

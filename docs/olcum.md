@@ -325,7 +325,7 @@ Plan gereği en az 20 cevap bir alan uzmanınca kontrol edilir. Dosya hazır:
 - Windows'a özel testler (Office COM, `7z.exe`, Job Object `test_ram_limit`) Linux'ta kendiliğinden
   skip olur; `faster-whisper` smoke testi ağ yoksa skip eder; `ffmpeg` yoksa medya testleri skip eder.
 - Python 3.11.x ≥ 3.11.5 gerekir (`soupsieve==4.1.5`); `setup-python`'ın `"3.11"` seçimi güncel yamayı kurar.
-- **Durum: statik doğrulandı, GitHub'da uzak koşu YAPILMADI.** Yerel doğrulamalar:
+- **Durum: GitHub'da uzak koşu 25 Aralık 2026'da yapıldı — `44cd49f` için iki iş de `succeeded` (`kurulum-cozumleme` 12 sn, `testler` 1 dk 18 sn; yalnız Node.js 20 uyarıları).** Öncesi yerel doğrulamalar (statik + Linux konteyneri):
   - YAML sözdizimi `yaml.safe_load` ile geçerli (iki iş, adım sayıları 5 ve 6).
   - Windows, Python 3.11.18, boş venv: `uv pip install --dry-run --index-strategy unsafe-best-match -r requirements.txt`
     → **Resolved 202 packages** (202 tam pin; `torch==2.7.1+cu126` pytorch kanalından).
@@ -548,7 +548,7 @@ Plan gereği en az 20 cevap bir alan uzmanınca kontrol edilir. Dosya hazır:
 - Hakem aynı modelin ayrı oturumu (+ hakem istemi); bağımsız ikinci modelle (`KOVAN_HAKEM_URL`)
   yinelenebilir.
 - Uzman kontrolü ≥20 cevap (insan) — dosya taze; 20 açık eserin grafı (4.717 pencere); 3 bozuk-OCR
-  kitabı (kişisel/belirsiz) native metinle; görsel tasvir kapalı; GitHub CI ilk uzak koşusu.
+  kitabı (kişisel/belirsiz) native metinle; görsel tasvir kapalı; GitHub CI ilk uzak koşusu ✅ (`44cd49f`: iki iş de succeeded).
 
 ## 12. Dalga 5 (2026-12-24 akşam) — OCR5 + Q2 ret düzeltmesi sonrası ölçüm
 
@@ -690,6 +690,5 @@ Plan gereği en az 20 cevap bir alan uzmanınca kontrol edilir. Dosya hazır:
   (50/50 native cevapta `[K#]`/`[G#]` var, `uyarili_sayisi` 0).
 - Hakem aynı modelin ayrı oturumu + hakem istemi (bağımsız ikinci sağlayıcı değil) — sınır sürüyor.
 - Uzman kontrolü ≥20 cevap (insan) — dosya taze; 20 açık eserin grafı 4.717 pencere; görsel tasvir kapalı;
-  GitHub CI ilk gerçek uzak koşusu bekliyor (Linux konteynerinde 1021 test OK / 21 skip; Windows tam suite
-  güncel ağaçta 1035 test OK / 1 skip).
+  GitHub CI ilk gerçek uzak koşusu ✅ (`44cd49f`, 25 Aralık 2026: `kurulum-cozumleme` 12 sn · `testler` 1 dk 18 sn succeeded; Linux konteynerinde 1021 test OK / 21 skip; Windows tam suite 1035 test OK / 1 skip).
 

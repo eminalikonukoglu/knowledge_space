@@ -70,7 +70,7 @@ scripts\migrate_faz_b.py --apply
 - [x] Test: güncel ağaçta **1035 test** — Windows tam suite (main `7a07d84`, koordinatör, `k14_tests.log`) 1035 OK / 1 skip; Linux CI konteynerinde (Q2 dalı) 1021 OK / 21 skip
 - [x] 5 ajanli plan - Dalga 3/4 (2026-12-23/24): esik 0,33 korundu (kalibrasyonlar ortustu); sinav seti 75: Dalga 3 45/50 - 0,856 - 25/25; Dalga 4 44/50 - 0,831 - 25/25 (s046 yanlis ret); gerileme: 30/30 native -> 29 native + 1 ret (ac002)
 - [x] 5 ajanli plan - Dalga 5 (2026-12-24 aksam, OCR5 + Q2 ret duzeltmesi): kalibrasyon yine ortustu -> 0,33; sinav seti 75: **dogru kaynak 44/50 (0,88), sadakat 0,858 (0-5: 4,29; 50/50), dogru ret 25/25, HATA-LLM 0/75, cevaplanabilir ret 0** (s046 `KOVAN-native`); gerileme: **30/30 native (ac002 2. tur), 0 ret/hata, beklenen kaynak 25/30**; `uzman_kontrolu_20.md` tazelendi (`docs\olcum.md` §12)
-- [ ] Kalan aciklar: 20 acik eserin grafi (4.717 pencere) - gorsel tasvir kapali - uzman kontrolu >=20 cevap (insan; `uzman_kontrolu_20.md`) - GitHub CI ilk gercek uzak kosusu - git gecmisindeki eski sabit parola + yerel `.env` parola degisimi (kullanici karari)
+- [ ] Kalan aciklar: 20 acik eserin grafi (4.717 pencere) - gorsel tasvir kapali - uzman kontrolu >=20 cevap (insan; `uzman_kontrolu_20.md`) - GitHub CI ilk gercek uzak kosusu ✅ (44cd49f: iki is de succeeded) - git gecmisindeki eski sabit parola + yerel `.env` parola degisimi (kullanici karari)
 
 ## Script Envanteri
 

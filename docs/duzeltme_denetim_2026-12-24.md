@@ -273,8 +273,7 @@ kapalı 6, Job Object Windows-only 1, git yok 1).
 
 - `ci.yml`: **değişiklik gerekmedi** — kurulum adımları (ffmpeg, uv, requirements-cpu sed, `--index-strategy
   unsafe-best-match`) ve `unittest discover -s tests -v` konteynerde birebir çalıştı; `kurulum-cozumleme` dry-run
-  rc=0 (C.3). (Yorum satırındaki "uzaktan koşulmadı" notu tarihseldir; gerçek GitHub koşusu yine de uzaktan
-  doğrulanmalıdır.)
+  rc=0 (C.3). (Yorum satırındaki "uzaktan koşulmadı" notu tarihseldir.) **Gerçek GitHub koşusu 25 Aralık 2026'da `44cd49f` için yapıldı: `kurulum-cozumleme` 12 sn ve `testler` 1 dk 18 sn — ikisi de `succeeded`** (yalnız Node.js 20 kullanım dışı bırakma uyarıları).
 - **Kalan riskler:** (1) Gerçek GitHub Actions koşusu (ubuntu-latest + setup-python + setup-uv) bu konteyner
   taklidinden farklı olarak `kurulum-cozumleme` işini de ağ üzerinden çözer; dry-run adımı PyTorch cu126 ek
   kanalına erişime bağlıdır (C.3'te ağ üzerinden denendi). (2) `python:3.11-slim` Debian tabanlıdır; ubuntu-latest
