@@ -322,7 +322,7 @@ def _ret_atiflar(txt):
     except Exception:
         out, seen = [], set()
         for ic in re.findall(r"\[([^\[\]\n]{1,80})\]", str(txt or "")):
-            for harf, num in re.findall(r"([KG])\s*(\d+)", ic.upper()):
+            for harf, num in re.findall(r"(?<!\w)([KG])\s*(\d+)", ic.upper()):  # "[K1, Örnek 7-2]" → K7 değil
                 et = f"[{harf}{int(num)}]"
                 if et not in seen:
                     seen.add(et)

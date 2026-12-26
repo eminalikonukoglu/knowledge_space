@@ -311,6 +311,9 @@ def kart_birlestir(ana, ek):
 
 # --- atif denetimi (H9) -----------------------------------------------------------
 ATIF_RE = re.compile(r"\[([^\[\]\n]{1,80})\]")
+# Etiket: K/G'den once harf/rakam/alt cizgi GELMEZ -> "[K1, Örnek 7-2]" icindeki "k 7"
+# YANLISLIKLA K7 sayilmaz (D8 gerileme xtra14 yanlis pozitifi, 2026-12-26). Gecerli: [K1], [K1, K4], [G2].
+ATIF_ETIKET_RE = re.compile(r"(?<!\w)([KG])\s*(\d+)")
 
 
 def atif_denetle(txt, k_sayi, g_sayi=None):
@@ -331,7 +334,7 @@ def atif_denetle(txt, k_sayi, g_sayi=None):
             g_sinir = 0
     gecersiz, seen = [], set()
     for ic in ATIF_RE.findall(str(txt or "")):
-        for harf, num in re.findall(r"([KG])\s*(\d+)", ic.upper()):
+        for harf, num in ATIF_ETIKET_RE.findall(ic.upper()):
             n = int(num)
             if harf == "K":
                 gecerli = 1 <= n <= k_sinir
@@ -349,7 +352,7 @@ def atif_listesi(txt):
     """Metindeki [K#]/[G#] atif etiketleri (sirali, tekrarsiz; gecerlilik denetimi yapmaz)."""
     out, seen = [], set()
     for ic in ATIF_RE.findall(str(txt or "")):
-        for harf, num in re.findall(r"([KG])\s*(\d+)", ic.upper()):
+        for harf, num in ATIF_ETIKET_RE.findall(ic.upper()):
             et = f"[{harf}{int(num)}]"
             if et not in seen:
                 seen.add(et)

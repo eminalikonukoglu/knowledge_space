@@ -281,6 +281,11 @@ class TestH9RetVeAtif(CevapTemel):
         self.assertEqual(AK.atif_denetle("[G9]", 1, None), [])  # g_sayi None -> G denetimi yok
         self.assertEqual(AK.atif_denetle("", 1, 1), [])
         self.assertEqual(AK.atif_denetle(None, 1, 1), [])
+        # D8 (2026-12-26) xtra14 yanlış pozitifi: "[K1, Örnek 7-2]" içindeki "k 7" K7 sayılmaz
+        self.assertEqual(AK.atif_denetle("[K1, Örnek 7-2] ve [K1, Örnek 7-1]; bkz [K2].", 2, 0), [])
+        self.assertEqual(AK.atif_listesi("[K1, Örnek 7-2] ve [K1, Örnek 7-1]; bkz [K2]."), ["[K1]", "[K2]"])
+        self.assertEqual(AK.atif_denetle("[K1, K4] örnek 3-1", 2, 0), ["[K4]"])
+        self.assertEqual(AK.atif_listesi("[K1, G2] ve [G1]"), ["[K1]", "[G2]", "[G1]"])
 
     def test_native_kaynaklarda_yok_KOVAN_ret(self):
         self.kokleri_yamala()
