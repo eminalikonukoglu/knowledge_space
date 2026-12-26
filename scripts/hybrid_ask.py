@@ -252,6 +252,11 @@ LR_RED_KALIPLAR = (
     # "kaynaklarda yok" kalibinin Ingilizce karsiliklari
     r"\bnot\s+(?:available|found|present)\s+in\s+(?:the\s+)?(?:provided\s+|given\s+)?(?:sources?|documents?|books?)\b",
     r"\b(?:sources?|documents?)\s+(?:do|does)\s+not\s+(?:contain|include|have|mention)\b",
+    # --- D8 (2026-12-26): kapsam disi ret girisi — persona: "Korpusun kapsami disindaki sorulara:
+    # 'Bu, bilgi uzayimin kapsami disinda' de". o009 (Dalga 7) bu giris + sonra aciklama + [K1] atfi
+    # oldugu icin native sayilmisti. "disindaki" (sifat) ESLESMEZ: yalniz "disinda/disindadir".
+    r"\bbilgi uzay\w*\b(?:[^.]|\.(?=\d)){0,40}?\bdisinda(?:dir)?\b",
+    r"\bkorpus\w*\b(?:[^.]|\.(?=\d)){0,40}?\bdisinda(?:dir)?\b",
 )
 LR_RED_RE = re.compile("|".join(f"(?:{p})" for p in LR_RED_KALIPLAR))
 
@@ -290,6 +295,9 @@ _RET_KARSITLIK_RE = re.compile(
     r"|(?:not|never)\s+(?:be\s+)?(?:correct|true|accurate|right|valid|the\s+case)\b"
     r"|(?:is|would\s+be)\s+(?:wrong|incorrect|inaccurate|false|misleading)\b"
     r"|(?:cannot|can't|can\s+not)\s+be\s+(?:said|stated|claimed)\b"
+    # D8 (2026-12-26): "bilgi uzayinin disinda; ANCAK eldeki parcalar soruyu dogrudan KARSILIYOR"
+    # (Dalga 5 s043 cevaplanabilir cevabi) — "ancak/ama/fakat ... karşılıyor/cevaplıyor/açıklıyor" karşıtlığı.
+    r"|(?:ancak|ama|fakat|bununla\s+birlikte|yine\s+de)\b[^.;]{0,90}?\b(?:karsil|cevapl|yanitl|acikl)\w*"
     r")"
 )
 

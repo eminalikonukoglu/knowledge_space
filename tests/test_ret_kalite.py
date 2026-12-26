@@ -347,6 +347,34 @@ class TestRetBaglamDuyarli(unittest.TestCase):
             "Phugoid uzun periyotlu bir salınımdır ve 2.5 Hz civarındadır [K1]. " + "x " * 140 +
             "Ayrıntı kaynaklarda yoktur [K1]."))
 
+    def test_kapsam_disi_giris_o009(self):
+        # D8 (2026-12-26): persona gereği kapsam dışı ret girişi — Dalga 7 o009 (dürüst ret, native sayılmıştı)
+        txt = ("Bu, bilgi uzayımın kapsamı dışında.\n\nElimdeki kaynak parçaları (aerodinamik tabloları [K1], "
+               "esnek uzay yapıları çalıştayı mod/RMS LOS-hata çizelgesi [K2]) uçuş dinamiği konularına ait; "
+               "2026 FIFA Dünya Kupası finali sonucuna dair hiçbir bilgi içermiyor. Bu nedenle sorunun cevabı "
+               "**kaynaklarda yok** ve doğrulanamadı etiketiyle karşılanır; bir takım adı vermem uydurma olur.\n")
+        self.assertTrue(ha.ret_mi(txt, 3, 8))
+        self.assertTrue(ha.ret_mi(txt))
+        for t2 in ("Bu, bilgi uzayımın kapsamı dışındadır.",
+                   "Bu soru bilgi uzayının kapsamı dışında; kaynaklarda yok." ,
+                   "Bu konu korpusun kapsamı dışındadır, cevap veremem."):
+            with self.subTest(t2=t2[:40]):
+                self.assertTrue(ha.ret_mi(t2))
+        # "dışındaki" (sıfat) kalıba girmez → normal cevap ret sayılmaz
+        self.assertFalse(ha.ret_mi("Bu yöntem bilgi uzayının kapsamı dışındaki uygulamalarda da kullanılır [K1]."))
+
+    def test_kapsam_disi_ancak_karsiliyor_ret_degil_s043(self):
+        # D8: Dalga 5 s043 (cevaplanabilir, doğru kaynak) — "bilgi uzayının dışında; ancak ... karşılıyor"
+        txt = ("## Kısa not: kapsam\nBu soru, uçuş kontrolü/uçuş dinamiği bilgi uzayımın dışında; ancak elimdeki "
+               "kaynak parçaları (kompozit malzeme) soruyu doğrudan karşılıyor. Bu yüzden cevabı yalnızca verilen "
+               "parçalara dayanarak veriyorum.\n\n## Doğrudan cevap\n\nElyaf hacim oranı ... hesaplanır [K1]:\n")
+        self.assertFalse(ha.ret_mi(txt, 2, 0))
+        self.assertFalse(ha.ret_mi(txt))
+        # "ancak ... açıklıyor" karşıtlığı da ret sayılmaz
+        self.assertFalse(ha.ret_mi("Kaynaklarda yok; ancak [K1] bu yöntemin işe yaradığını açıklıyor."))
+        # karşıtlık yoksa kapsam dışı giriş ret kalır
+        self.assertTrue(ha.ret_mi("Bu, bilgi uzayımın kapsamı dışında. Bu konuda bilgi yok [K1]."))
+
 
 class TestHafifImport(unittest.TestCase):
     def test_import_hybrid_ask_agir_bagimlilik_yuklemez(self):
