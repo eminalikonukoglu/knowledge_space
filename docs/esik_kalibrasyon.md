@@ -346,3 +346,15 @@ aynı** (28+22 rr ve soru listeleri Dalga 6 arşiviyle eşit). Güvenli aralık 
 yedekten geri yüklendi (17.903 B, SHA256 `AA23D602…C807B`; `onerilen_esik 0.33`, aralık [0.2584, 0.4289]);
 `hybrid_ask.esik_coz()` → `(0.33, 'kalibrasyon')`. Sınav seti bu eşikle koşuldu (`docs/olcum.md` §14).
 
+## Dalga 8 ayar seti denemesi (2026-12-26, Ajan 5 — `ret_mi` D8 kapsam-dışı ret kuralı sonrası)
+
+Veri değişmedi (D2 sonrası: manifest 26 / 19.752 / 47.009 / 36.915 / 48.069; `local_counts` 139 / 87.953 / 162.111 /
+123.583 / 158.065; `extract_state` 17.457); `ret_mi` D8 düzeltmesi (`51aec3d`; retrieval-only kalibrasyonu etkilemez)
+sonrası ayar seti (28+22) tekrar koşuldu (09:09:58–09:23:28 = 13 dk 30 sn duvar; ölçüm 801,1 sn — makinedeki yoğun
+CPU/GPU yükü nedeniyle soğuk model yüklemesi uzadı, sorgu başına süreler normal 1,4–2,2 sn): in-domain min **0,0715** ·
+p5 0,1681 · medyan 0,9063 · max 0,9932; OOD min 0,0001 · medyan 0,0613 · p95 0,5611 · max **0,7475** — Dalga 3–7 ile
+**birebir aynı** (28+22 rr ve soru listeleri Dalga 7 arşiviyle eşit). Güvenli aralık yok, öneri `null` → **0,33 korundu**
+(altıncı örtüşme). Örtüşen deneme `outputs/logs/esik_kalibrasyon_dalga8_ortusuk.json|md`; `outputs/logs/esik_kalibrasyon.json`
+yedekten geri yüklendi (17.903 B, SHA256 `AA23D602…C807B`; `onerilen_esik 0.33`, aralık [0.2584, 0.4289]);
+`hybrid_ask.esik_coz()` → `(0.33, 'kalibrasyon')`. Sınav seti bu eşikle koşuldu (`docs/olcum.md` §15).
+

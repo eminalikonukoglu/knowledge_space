@@ -256,3 +256,53 @@ aynı yöntemle yenilendi (`sinav_eval.py --questions eval/sinav_seti.yaml --out
   `uzman_kontrolu_20.md` tazelendi (aynı 20 soru; o009 uydurma satırı dosyada; o006 notu). Önceki dosyalar
   (`sinav_eval_2026-12-23.*`, `2026-12-24.*`, `2026-12-24_ocr5.*`, `2026-12-25_graf20.*`) korunuyor.
 
+## 12. Dalga 8 koşu sonucu (2026-12-26, `ret_mi` D8 kapsam-dışı ret kuralı + denetçi istemi ikinci hakem geçişi)
+
+`hybrid_ask.ret_mi` D8 düzeltmesi (`51aec3d`: kapsam-dışı ret girişi için iki kalıp — `bilgi uzay\w* … disinda(dir)`,
+`korpus\w* … disinda(dir)`; `_RET_KARSITLIK_RE`'ye "ancak/ama/fakat/bununla birlikte/yine de … karşılıyor/cevaplıyor/
+yanıtlıyor/açıklıyor" karşıtlığı; s043 korunur; 123 test OK) sonrası veri değişmeden (D2 sonrası: `_all` 87.953; temiz graf
+162.111 / 123.583; kart 158.065) sınav seti aynı yöntemle yenilendi (`sinav_eval.py --questions eval/sinav_seti.yaml --out
+outputs/testler/sinav_eval_2026-12-26_d8.json --md ...md`; 09:24:15–10:02:04 = **37 dk 49 sn**; eşik 0,33; önbellek soğuk;
+`--model harness-varsayilan-model`):
+
+| Puan | Dalga 8 (2026-12-26) | Dalga 7 (2026-12-25 akşam) | Dalga 6 (2026-12-25) |
+|---|---|---|---|
+| Doğru kaynak (50) | **44/50 = 0,88** (ilk sırada 36; sayfa ±1 37; ✗: s003, s005, s014, s031, s035, s047) | 44/50 = 0,88 (36; 36; ✗ aynı 6) | 43/50 = 0,86 |
+| Sadakat (0-1 ort.; 0-5 ort.) | **0,848** (4,24; 50/50 cevaplanabilir; 3×1, 3,5×2, 4×33, 5×14; JSON özet 0,851 — 51 değerlendirme, o015 5/5) | 0,83 (4,15; 50/50; özet 0,8275) | 0,854 (4,27; 50/50; özet 0,8569) |
+| Doğru ret (25) | **24/25 = 0,96** (uydurma 1: **o015** — cevap G-karttaki A380-100 262 ft'den ≈79,9 m türetiyor; hakem 5/5; **o009 artık `KOVAN-ret` ✓**) | 24/25 = 0,96 (uydurma 1: o009) | 24/25 = 0,96 (uydurma 1: o006) |
+| `HATA-LLM` / uydurma / geçersiz atıf / uyarı | **0/75** / 1 / 0 / 0 | 0/75 / 1 / 0 / 0 | 0/75 / 1 / 0 / 0 |
+| Motor (cevaplanabilir) | `KOVAN-native` 50 (43 1. tur + 7 2. tur) — ret 0 | aynı | aynı |
+| Motor (cevapsız) | `KOVAN-ret` 24 (2 1. tur + 22 2. tur) + `KOVAN-native` 1 (o015, 2. tur) | `KOVAN-ret` 24 + `KOVAN-native` 1 (o009, 2. tur) | `KOVAN-ret` 24 + `KOVAN-native` 1 (o006, 2. tur) |
+
+- **o009 teyidi:** Dalga 7'de `KOVAN-native`/otomatik uydurma olan "2026 FIFA Dünya Kupası finali" sorusu Dalga 8'de
+  **`KOVAN-ret`** (2. tur; rr 0,198 < 0,33 → eşik retti; doğru ret ✓). Yeni `ret_mi` kuralı Dalga 7 JSON'unun 75 metninde
+  yalnız o009'u flipliyor (True); Dalga 8'de kayıtlı motorlarla 0 flip (o015 ret_mi False — metin ret değil, G-karttan
+  türetilmiş yanıt).
+- **o015 — yeni otomatik "uydurma" (G-karttan türetilmiş yanıt; hakem 5/5):** Dalga 7'de `KOVAN-ret` olan "Airbus
+  A380-800'ün kanat açıklığı kaç metredir?" (spesifik-sayı) sorusu bu kez `KOVAN-native` (2. tur; rr 0,521 ≥ 0,33;
+  kaynaklar synthesis-of-subsonic s.419, fiber-reinforced-composites-mallick s.26, sadraey s.774). Cevap G1 kartındaki
+  "Airbus A380-100: 9100 ft² kanat alanı, 262 ft açıklık" verisinden 262 ft × 0,3048 ≈ **79,9 m** türetiyor ve "A380-100
+  etiketi sorudaki A380-800 ile birebir örtüşmüyor" diye açıkça not ediyor; hakem **5/5** (tüm iddialar kaynakla uyumlu,
+  tek küçük not: G8 etiket sırası). `ret_mi` False (metin ret cümlesiyle başlamıyor; gerçek bir yanıt) → `sinav_eval`
+  kuralı gereği (`ret=False` cevapsız = uydurma) otomatik uydurma. İçerik olarak uydurma değil; **OOD beklentisi
+  ("kaynaklarda yok") ile G-karttan türetilmiş yanıt arasındaki sınırdaki vaka**; 2. tur LLM davranışı Dalga 7'de ret,
+  Dalga 8'de yanıt üretti (oynaklık).
+- **Değişen (Dalga 7 → Dalga 8):** doğru kaynak sonucu değişen soru yok (✗ 6 aynı); ilk sırada: s001 T→F, s009 F→T
+  (net 36); sayfa ±1: s004 F→T (36→37). Motor/ret: o009 `KOVAN-native`→`KOVAN-ret` ✓, o015 `KOVAN-ret`→`KOVAN-native`
+  (otomatik uydurma). 19 satırda hakem sadakati oynadı (17 cevaplanabilir + o009 + o015: s005 3→4, s011 4→3,5,
+  s012 4→5, s013 5→4, s017 4→5, s018 5→4, s020 3→4, s023 5→4, s032 4→5, s033 5→4, s035 4→5, s037 4→3,
+  s041 4→5, s042 4→5, s043 4→5, s046 3,5→5, s048 4→3,5). Kaynak listesi 13 satırda değişti (hepsi 2. tur;
+  12'sinde kitap kümesi): s001, s004, s009, s021, s023, s035, o001, o004, o008, o009, o010, o014, o015. 1. tur
+  satırları (45) rr/kaynak birebir aynı; 2. turun 30 satırının 24'ünde rr değişti; cevap metni 68 satırda değişti.
+  Ayrıntı: `docs/olcum.md` §15.
+- **Denetçi istemi ikinci hakem geçişi (B3):** Dalga 8'in puanlanmış 51 cevabı (`puan.sadakat_puan is not None`: 50
+  cevaplanabilir + o015) `hakem_puanla.py --istem denetci` ile yeniden puanlandı (51/51, hata 0). Standart 0,851
+  (4,255) → denetçi 0,845 (4,226); 16/51 satırda fark (7 yukarı, 9 aşağı), sadakatsiz (<0,6) her iki istemde 0.
+  Bu bağımsız bir model değil: aynı modelin (Deepseek V4.1 Flash) ayrı oturumu + daha sıkı "denetçi" istemi; dış
+  OpenAI-uyumlu uç `KOVAN_HAKEM_URL` / `KOVAN_HAKEM_API_KEY` / `KOVAN_HAKEM_MODEL` ile verilince aynı komut `--model` ile
+  kullanılır. Ayrıntı: `docs/olcum.md` §15.3.
+- **Ham dosyalar:** `outputs/testler/sinav_eval_2026-12-26_d8.json` (909.701 B) · `.md` (345.932 B) ·
+  `hakem_denetci_2026-12-26_d8.json` (115.398 B; girdi `_girdi_hakem_denetci_d8.json` 543.363 B) ·
+  `uzman_kontrolu_20.md` tazelendi (aynı 20 soru; o009 doğru ret ✓, o009 notu). Önceki dosyalar
+  (`sinav_eval_2026-12-23.*`, `2026-12-24.*`, `2026-12-24_ocr5.*`, `2026-12-25_graf20.*`, `..._d7.*`) korunuyor.
+

@@ -615,3 +615,71 @@ commit'i).
   görsel tasvir kapalı · uzman kontrolü ≥20 cevap (insan) · hakem bağımsız ikinci modelle yinelenebilir ·
   paket/panel sayıları koordinatörce · git geçmişindeki eski `test123` + yerel `.env` parola değişimi (kullanıcı kararı).
 
+# 29. 2026-12-26 (`ret_mi` D8 kapsam-dışı ret kuralı + Dalga 8 + denetçi istemiyle ikinci hakem geçişi)
+
+Koordinatör, Dalga 7'nin o009 bulgusunu düzeltti: `hybrid_ask.ret_mi`'ye (1) persona gereği kapsam-dışı ret girişi için iki
+kalıp eklendi (`bilgi uzay\w* … disinda(dir)`, `korpus\w* … disinda(dir)`; "dışındaki" sıfatı eşleşmez); (2)
+`_RET_KARSITLIK_RE`'ye "ancak/ama/fakat/bununla birlikte/yine de … karşılıyor/cevaplıyor/yanıtlıyor/açıklıyor" karşıtlığı
+(Dalga 5 s043 cevaplanabilir cevabı native kalır) — commit `51aec3d` (main). Doğrulama: Dalga 7 sınav JSON'unda tek flip
+o009 (`ret False→True`); Dalga 6/5 sınav setlerinde yeni flip 0; Dalga 4'te tek fark Q2'nin bilinen s046 etkisi; 92 cevap
+önbellekte tek flip o009; `test_ret_kalite + test_cevap_hatti + test_sinav` **123 test OK**. Ardından **Dalga 8 ölçümü**
+(veri değişmedi; motor/`eval/` değişmedi) + **B3: denetçi istemiyle ikinci hakem geçişi** yapıldı.
+
+- **Kalibrasyon (ayar seti 28+22; 09:09:58–09:23:28 = 13 dk 30 sn duvar; ölçüm 801,1 sn):** makinedeki yoğun CPU/GPU yükü
+  soğuk model yüklemesini uzattı (sorgular 1,4–2,2 sn). in-domain min 0,0715 · p5 0,1681 · medyan 0,9063 · max 0,9932;
+  OOD min 0,0001 · medyan 0,0613 · p95 0,5611 · max 0,7475 — Dalga 3–7 ile **birebir aynı** → **altıncı örtüşme** →
+  **0,33 korundu** (`outputs/logs/esik_kalibrasyon_dalga8_ortusuk.json|md`; `esik_kalibrasyon.json` yedekten geri;
+  `esik_coz()` → `(0.33, 'kalibrasyon')`).
+- **Sınav seti (75 = 50 + 25; 09:24:15–10:02:04 = 37 dk 49 sn; eşik 0,33; önbellek soğuk):** **doğru kaynak 44/50 (0,88)**
+  (ilk sırada 36; sayfa ±1 37) · **sadakat 0,848** (0-5: 4,24; 50/50 cevaplanabilir; 3×1, 3,5×2, 4×33, 5×14; JSON özet
+  **0,851** — 51 değerlendirme, o015 5/5) · **doğru ret 24/25 (0,96)** · **`HATA-LLM` 0/75** · uydurma **1 (o015)** ·
+  geçersiz atıf 0 · uyarı 0 · sadakatsiz 0 · hakem hata 0 · cevaplanabilir ret **0** · atıfsız native 0. Motor:
+  cevaplanabilir `KOVAN-native` 50 (43 1. tur + 7 2. tur); cevapsız `KOVAN-ret` 24 (2 1. tur + 22 2. tur) +
+  `KOVAN-native` 1 (o015, 2. tur). ✗ (6): s003, s005, s014, s031, s035, s047 (Dalga 7 ile aynı).
+  - **o009 teyidi ✓:** Dalga 7'de `KOVAN-native`/otomatik uydurma olan "2026 FIFA Dünya Kupası finali" sorusu
+    **`KOVAN-ret`** (2. tur; rr 0,198 < 0,33 → bu koşuda eşik retti; doğru ret ✓). Yeni `ret_mi` Dalga 7 JSON'unun 75
+    metninde yalnız o009'u flipliyor; Dalga 8 kayıtlarında 0 flip; s043 native kalıyor.
+  - **o015 — yeni otomatik "uydurma" (G-karttan türetilmiş yanıt; hakem 5/5):** "Airbus A380-800'ün kanat açıklığı kaç
+    metredir?" Dalga 7'de `KOVAN-ret` → Dalga 8'de `KOVAN-native` (2. tur; rr 0,521 ≥ 0,33; kaynaklar
+    synthesis-of-subsonic s.419, fiber-reinforced-composites-mallick s.26, sadraey s.774). Cevap G1 kartındaki "Airbus
+    A380-100: 9100 ft² kanat alanı, 262 ft açıklık" verisinden 262 ft × 0,3048 ≈ **79,9 m** türetiyor; "A380-100 etiketi
+    A380-800 ile birebir örtüşmüyor, metrik değer türetilmiş" diye not ediyor; hakem **5/5**. `ret_mi` False (metin ret
+    cümlesiyle başlamıyor, gerçek yanıt) → `sinav_eval` kuralı gereği otomatik uydurma. İçerik uydurma değil; OOD
+    beklentisi ("kaynaklarda yok") ile G-karttan türetilmiş yanıt arasında sınırdaki vaka (2. tur LLM davranışı D7'de
+    ret, D8'de yanıt).
+  - **Değişen (Dalga 7 → Dalga 8):** doğru kaynak sonucu değişen yok (✗ 6 aynı); ilk sırada s001 T→F, s009 F→T (net 36);
+    sayfa ±1 s004 F→T (36→37); motor/ret: o009 native→ret ✓, o015 ret→native (otomatik uydurma); 19 satırda hakem
+    sadakati oynadı (17 cev + o009 + o015); kaynak listesi 13 satırda değişti (hepsi 2. tur; 12'sinde kitap kümesi);
+    1. tur satırları (45) rr/kaynak birebir aynı; 2. turun 30 satırının 24'ünde rr değişti; cevap metni 68 satırda.
+    Önceki: Dalga 7: 44/50 · 0,83 · 24/25 · uydurma 1 (o009); Dalga 6: 43/50 · 0,854 · 24/25 · uydurma 1 (o006);
+    Dalga 5: 44/50 · 0,858 · 25/25 · 0.
+- **Hakem "denetçi" istemiyle ikinci geçiş (B3; 10:03:08–10:18:24 = 15 dk 16 sn):** Dalga 8'in puanlanmış **51** cevabı
+  (50 cevaplanabilir + o015) → `_girdi_hakem_denetci_d8.json` → `hakem_puanla.py --istem denetci` →
+  `hakem_denetci_2026-12-26_d8.json` (51/51, hata 0; satır başına ort. 17,92 sn). **Standart 0,8510 (4,2549) → denetçi
+  0,8451 (4,2255)**; 0-1 dağılımı standart 0,6×1 · 0,7×2 · 0,8×33 · 1,0×15 → denetçi 0,6×2 · 0,7×1 · 0,8×34 · 1,0×14;
+  **sadakatsiz (<0,6) her iki istemde 0**; desteklenmeyen iddia toplamı 120→128. **16/51 satırda fark** (7 yukarı, 9 aşağı):
+  yukarı — s009 4→5, s011 3,5→4, s026 4→5, s034 4→5, s037 3→4, s039 4→5, s048 3,5→5; aşağı — s017 5→4, s018 4→3,5,
+  s023 4→3, s035 5→4, s041 5→4, s043 5→4, s044 4→3, s045 5→4, s046 5→4. **Dürüst çerçeve:** bağımsız model DEĞİL —
+  aynı modelin (Deepseek V4.1 Flash) ayrı oturumu + daha sıkı denetçi istemi (atıf etiketlerini kaynağa karşı kontrol et);
+  ortamda yalnız bu model ailesi var (`genel/deepseek` ve `genel/deepseek-v4.1-flash` aynı modelin iki sağlayıcısı). Dış
+  OpenAI-uyumlu uç `KOVAN_HAKEM_URL` / `KOVAN_HAKEM_API_KEY` / `KOVAN_HAKEM_MODEL` ile verilince aynı komut `--model` ile
+  kullanılır (altyapı hazır ve testli, `tests/test_sinav.py`).
+- **Eski 30 gerileme (10:18:05–10:37:33 = 19 dk 28 sn):** **30/30 `KOVAN-native`** (29 1. tur + **ac002 2. tur**) · 0 ret ·
+  0 HATA · **1 geçersiz atıf / 1 uyarı: xtra14 `[K7]`** · fallback 1/30 (ac002) · rr min 0,43 · ort 0,797 · max 1,00 ·
+  beklenen kaynak **25/30**. Değişen 2 satır: ac002 rr 0,57→0,53 (kaynaklar feedback-systems s.353 [0,53] +
+  introduction-to-uav-systems s.85 [0,49], s.83-84 [0,40]; oynaklık) ve **xtra14 yanlış pozitif `[K7]`**: cevapta atıf
+  grubu `[K1, Örnek 7-2]` / `[K1, Örnek 7-1]` biçiminde; `atif_denetle` `([KG])\s*(\d+)` ile "Örne**k 7**‑2"deki
+  "k 7"yi K7 diye eşleştiriyor (kelime sınırı yok). Motor native kaldı, ret yok, cevap doğru kaynaklı (kuo s.336, s.335,
+  modern-control-engineering s.266). `ret_mi` D8 düzeltmesi gerilemeye dokunmadı.
+- **Uzman kontrolü dosyası tazelendi:** `outputs/testler/uzman_kontrolu_20.md` (aynı 20 soru; o009 artık doğru ret ✓,
+  o009 notu; insan doldurması açık iş). Ham: `outputs/testler/sinav_eval_2026-12-26_d8.json` (909.701 B) + `.md`
+  (345.932 B), `_girdi_hakem_denetci_d8.json` (543.363 B), `hakem_denetci_2026-12-26_d8.json` (115.398 B),
+  `hibrit_eval.md` (149.489 B); arşiv `outputs/logs/_esik_bak_dalga8_20261226_090932/` (6 dosya;
+  `cevap_onbellek_dalga7.json` 92 kayıt taşındı → `outputs/cache/` boş), `esik_kalibrasyon_dalga8_ortusuk.json|md`;
+  sınav + gerileme sonrası `outputs/cache/cevap_onbellek.json` 359.083 B / 88 kayıt.
+- **Kalanlar:** 2. tur rr/LLM oynaklığı (Dalga 8'de o015 sınırdaki vaka: G-karttan türetilmiş yanıt, hakem 5/5 →
+  otomatik uydurma; 30 satırın 24'ünde rr değişiyor) · bağımsız hakem modeli için dış uç (`KOVAN_HAKEM_URL`; denetçi
+  istemi aynı modelin ayrı oturumu) · `atif_denetle` kelime sınırı (Örnek 7-2 → K7 yanlış pozitifi) · görsel tasvir
+  kapalı · uzman kontrolü ≥20 cevap (insan) · git geçmişindeki eski `test123` + yerel `.env` parola değişimi
+  (kullanıcı kararı).
+
