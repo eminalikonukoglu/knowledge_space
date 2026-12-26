@@ -514,3 +514,21 @@ Q1 (2026-12-24) koşu sonuçları: `test_tasinabilir_paket.py` **45 OK** (~66-76
   kart 117.096 → **158.065**; açık kapsamda 4.637/3.516/4.835 → **47.009/36.915/48.069**, paket kart filtresiyle 45.494) +
   `hybrid_ask.ret_mi` ondalık-nokta düzeltmesi (`ac59048`). `_all.meta` / cleaned / lexical chunk sayıları değişmedi (26 eser 19.752;
   yerel 139 / 87.953). Ölçüm: `docs/olcum.md` §13–§14.
+
+## v5 (2026-12-26) — `ret_mi` D8 + `atif_denetle` düzeltmeleriyle son paketler
+
+Kod farkı: D8 `ret_mi` kapsam-dışı ret kuralı (`51aec3d`) + `atif_denetle`/`atif_listesi` kelime sınırı düzeltmesi (`28131d6`).
+Veri değişmedi (D2 sonrası). `D:\kovan\tasinabilir\` (kanonik adlar; v4 paketleri `_arsiv_20261225_v4\` altında):
+
+| Paket | Kapsam | runtime | Eser | Chunk | Kart | Varlık / İlişki | Süre | Boyut | `--dogrula` |
+|---|---|---|---:|---:|---:|---|---:|---|---|
+| `aero-control-acik-20261226` | acik | cpu | 26 | 19.752 | 45.494 | 47.009 / 36.915 | 2182 sn | **6.234,3 MB (6,1 GB)** | TAMAM (23 kontrol) |
+| `aero-control-acik-cuda-20261226` | acik | cuda | 26 | 19.752 | 45.494 | 47.009 / 36.915 | 1811 sn | **9.811,9 MB (9,6 GB)** | TAMAM (23 kontrol) |
+| `aero-control-yerel-20261226` | yerel | cpu | 139 | 87.953 | 158.065 | 162.111 / 123.583 | 1775 sn | **7.145,0 MB (7,0 GB)** | TAMAM (22 kontrol) |
+
+- Süreler bu koşuda makine yükü nedeniyle uzun (acik, tam test suite ile eşzamanlı; python doğrulama adımı ~10-14 dk sürdü).
+  İçerik/boyut v4 ile aynı (319,2 + 4.376,0 + 1.539,1 = 6.234,3 MB · cuda python 5.116,8 MB · yerel veri 1.229,9 MB).
+- Bağımsız doğrulama (koordinatör): üçünde `_sifre_iz_tara` **0**, 9 MSVC DLL `python/` içinde (`msvc_runtime` 9), `__pycache__`/log 0,
+  `cleaned` 26/26/139, `cards.jsonl` 45.494/45.494/158.065, `graph_entities_clean.jsonl` 47.009/47.009/162.111; paket kodunda
+  D8 `ret_mi` kalıpları ve `ATIF_ETIKET_RE` var. `BASLAT.bat`: acik → "Eser: 26 · Chunk: 19.752 · **Mod: CPU hızlı mod**";
+  cuda → "**Mod: GPU (CUDA)**". Tam test suite final main `2f2df8e`: **1056 OK / 1 skip**.
