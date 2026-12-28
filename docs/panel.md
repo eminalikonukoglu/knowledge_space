@@ -133,3 +133,14 @@ denetimi (403) ve yükleme boyut/yarım gövde denetimleri (413/411/400) aynen s
   `ctypes` + `GlobalMemoryStatusEx` ile yapılır (anında); `_surec_listesi` yalnız python süreçleri için
   cmdline/memory/cpu çağırır (süreç taraması ~1,3 sn → ~0,02 sn).
 - Manifest yoksa panel dosyalardan kaba sayım yapar (chunk/cards/entities/relations satır sayımı); katman listesi boş görünür.
+
+## Soru sor (cevap servisi, 2026-12-28)
+
+- Panelin üstündeki kutu `POST /api/sor` (`{"soru": "..."}`, `Content-Type: application/json`) ile `scripts/cevap_servisi.py`
+  alt sürecine sorar. Süreç ilk soruda açılır, modelleri ve indeksi bellekte tutar; ağ portu açmaz.
+- Boşta 15 dakika kalınca kapanır (`KOVAN_SERVIS_BOSTA_SN`). "Modelleri bellekten çıkar" düğmesi hemen kapatır
+  (`POST /api/servis/kapat`). Aynı anda tek soru: ikincisi 409 alır. Günlük: `outputs/logs/cevap_servisi.log`.
+- Yüklemeden önce boş RAM denetlenir (`kovan_paths.agir_is_denetimi`): GPU'da ~4 GB, CPU'da ~6 GB gerekir; yoksa panel
+  nedeni gösterir. `build_vector_index` ve `build_fact_cards` aynı denetimi yapar, 120 sn bekler (`KOVAN_BELLEK_BEKLE_SN`),
+  yer açılmazsa 3 koduyla durur. Kapatmak: `KOVAN_BELLEK_DENETIM=0`.
+- `KOVAN_RAM_LIMIT_GB` gerçek bir tavan değildir: yalnız o sürecin RAM'deki kısmını kırpar, ayrılan belleği sınırlamaz.

@@ -1193,6 +1193,32 @@ class PanelHandler(BaseHTTPRequestHandler):
         except Exception as e:
             self._json_gonder(500, {"ok": False, "hata": f"{type(e).__name__}: {e}"})
 
+    def _sor(self) -> None:
+        """POST /api/sor {"soru": "..."} — cevap servisine sorar (ilk soruda modeller yüklenir)."""
+        import cevap_servisi as cs
+        if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
+            self._json_gonder(415, {"ok": False, "hata": "Content-Type application/json olmalı"}, kapat=True)
+            return
+        try:
+            uzunluk = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            uzunluk = 0
+        if not 0 < uzunluk <= 65536:
+            self._json_gonder(400, {"ok": False, "hata": "geçersiz gövde boyutu"}, kapat=True)
+            return
+        try:
+            veri = json.loads(self.rfile.read(uzunluk).decode("utf-8"))
+            soru = veri.get("soru") if isinstance(veri, dict) else None
+            if not isinstance(soru, str):
+                raise ValueError("soru alanı gerekli")
+            self._json_gonder(200, {"ok": True, "sonuc": self.server.servis.sor(soru)})
+        except cs.ServisMesgul as e:
+            self._json_gonder(409, {"ok": False, "hata": str(e)})
+        except cs.ServisHatasi as e:
+            self._json_gonder(503, {"ok": False, "hata": str(e)})
+        except ValueError as e:
+            self._json_gonder(400, {"ok": False, "hata": str(e)})
+
     def do_GET(self):
         if not self._kaynak_denetimi():
             return
@@ -1216,7 +1242,9 @@ class PanelHandler(BaseHTTPRequestHandler):
                 return
             if u.path == "/api/durum":
                 try:
-                    self._json_gonder(200, durum_topla(self.server.space))
+                    d = durum_topla(self.server.space)
+                    d["servis"] = self.server.servis.durum()
+                    self._json_gonder(200, d)
                 except Exception as e:
                     self._json_gonder(500, {"hata": f"{type(e).__name__}: {e}"})
             else:
@@ -1232,6 +1260,16 @@ class PanelHandler(BaseHTTPRequestHandler):
             if not self._anahtar_denetimi():
                 return
             self._korpus_uret(u)
+            return
+        if u.path in ("/api/sor", "/api/servis/kapat"):
+            if not self._anahtar_denetimi():
+                return
+            if u.path == "/api/sor":
+                self._sor()
+            elif self.server.servis.kapat():
+                self._json_gonder(200, {"ok": True})
+            else:
+                self._json_gonder(409, {"ok": False, "hata": "başka bir soru cevaplanıyor"})
             return
         if u.path != "/api/yukle":
             self._json_gonder(404, {"hata": "bulunamadi"})
@@ -1339,6 +1377,8 @@ class PanelSunucu(ThreadingHTTPServer):
         self.izinli_hostlar = (set(x.lower() for x in izinli_hostlar) if izinli_hostlar is not None
                                else izinli_hostlar_coz(adres[0]))
         self.sifre_gerekli = sifre_denetimi_acik(sifre_gerekli)  # varsayılan: KAPALI (araç modu)
+        import cevap_servisi
+        self.servis = cevap_servisi.CevapServisi(self.space)  # ilk soruya kadar süreç açmaz
         super().__init__(adres, handler)
 
 
@@ -1406,6 +1446,7 @@ def main(argv=None) -> int:
         print("\nPanel kapatılıyor…", flush=True)
     finally:
         try:
+            srv.servis.kapat()
             srv.server_close()
         except Exception:
             pass
@@ -1488,6 +1529,18 @@ SAYFA_HTML = r"""<!doctype html>
       <div class="alt" id="zaman"></div>
     </div>
   </header>
+
+  <section class="kart">
+    <h2>Soru sor <span class="kucuk" id="servisDurum"></span></h2>
+    <textarea id="soru" rows="2" maxlength="2000" placeholder="Sorunuzu yazın (Enter gönderir, Shift+Enter yeni satır)"></textarea>
+    <div class="satir">
+      <button id="btnSor">Sor</button>
+      <button id="btnServisKapat" hidden>Modelleri bellekten çıkar</button>
+      <span class="alt" id="soruDurum"></span>
+    </div>
+    <div id="cevap" hidden style="white-space:pre-wrap;overflow-wrap:anywhere;margin-top:12px;line-height:1.55"></div>
+    <div id="cevapKaynak" class="alt" style="margin-top:10px"></div>
+  </section>
 
   <section class="kart">
     <h2>Kuyruğa ekle <span class="kucuk">— her tür dosya ve klasör kabul edilir; sıraya alınır</span></h2>
@@ -1588,6 +1641,11 @@ function ciz(d){
   if (k.grinder_calisiyor){ pil.textContent = 'Grinder çalışıyor'; pil.className = 'pil sari'; }
   else if (k.inbox_bekleyen > 0){ pil.textContent = 'Kuyrukta ' + k.inbox_bekleyen + ' öğe bekliyor'; pil.className = 'pil sari'; }
   else { pil.textContent = 'Boşta'; pil.className = 'pil yesil'; }
+
+  // Cevap servisi
+  const sv = (d.servis || {}).durum;
+  $('servisDurum').textContent = '— ' + ({kapali:'modeller kapalı', yukleniyor:'modeller yükleniyor', hazir:'modeller hazır', mesgul:'cevaplıyor'}[sv] || '');
+  $('btnServisKapat').hidden = sv !== 'hazir';
 
   // Kuyruk
   $('kuyrukOzet').textContent = bicim(k.eser_sayisi) + ' eser işlenmiş · ' + k.inbox_bekleyen + ' bekliyor · ' + bicim(k.raw_dosya) + ' ham kaynak';
@@ -1785,6 +1843,48 @@ async function yukleListesi(files){
   if (tamam) $('yukleDurum').textContent += ' — kuyruğa alındı';
   await yenile();
 }
+
+// Başlık ve **kalın** biçimi; yalnız textContent kullanır (cevaptaki HTML çalışmaz).
+function cevapCiz(kutu, metin){
+  kutu.textContent = '';
+  metin.split('\n').forEach(satir => {
+    const b = satir.match(/^#{1,6}\s+(.*)$/), e = el('div');
+    if (b){ e.style.fontWeight = '600'; e.style.fontSize = '1.08em'; }
+    e.style.minHeight = '0.8em';
+    (b ? b[1] : satir).split(/(\*\*[^*]+\*\*)/).forEach(p => {
+      if (/^\*\*[^*]+\*\*$/.test(p)) e.appendChild(el('strong', '', p.slice(2, -2)));
+      else if (p) e.appendChild(document.createTextNode(p));
+    });
+    kutu.appendChild(e);
+  });
+}
+
+async function soruSor(){
+  const soru = $('soru').value.trim();
+  if (!soru) return;
+  const b = $('btnSor'), t0 = Date.now();
+  b.disabled = true; $('cevap').hidden = true; $('cevapKaynak').textContent = '';
+  const say = setInterval(() => { $('soruDurum').textContent = 'Cevap hazırlanıyor… ' + Math.round((Date.now()-t0)/1000) + ' sn (ilk soruda modeller yüklenir)'; }, 500);
+  try {
+    const r = await fetch('/api/sor', {method:'POST', headers: apiBaslik({'Content-Type':'application/json'}), body: JSON.stringify({soru})});
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.hata || ('HTTP ' + r.status));
+    const s = j.sonuc || {};
+    cevapCiz($('cevap'), s.text || ''); $('cevap').hidden = !s.text;
+    (s.sources || []).forEach((k, i) => $('cevapKaynak').appendChild(el('div', '', 'K' + (i+1) + ' · ' + k)));
+    if (!(s.sources || []).length && s.sources_note) $('cevapKaynak').textContent = s.sources_note;
+    $('soruDurum').textContent = [s.hata ? ('Hata: ' + s.hata) : (s.etiket || ''), s.uyari, Math.round((Date.now()-t0)/1000) + ' sn'].filter(Boolean).join(' · ');
+  } catch(e){ $('soruDurum').textContent = 'Cevap alınamadı: ' + e.message; }
+  finally { clearInterval(say); b.disabled = false; }
+}
+$('btnSor').onclick = soruSor;
+$('soru').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey){ e.preventDefault(); if (!$('btnSor').disabled) soruSor(); } });
+$('btnServisKapat').onclick = async () => {
+  try {
+    const r = await fetch('/api/servis/kapat', {method:'POST', headers: apiBaslik()});
+    const j = await r.json(); $('soruDurum').textContent = r.ok ? 'Modeller bellekten çıkarıldı' : j.hata;
+  } catch(e){ $('soruDurum').textContent = 'Kapatılamadı: ' + e.message; }
+};
 
 $('btnMetin').onclick = async () => {
   const t = $('metin').value;

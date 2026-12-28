@@ -36,7 +36,7 @@ __all__ = [
     "resolve_model_dir", "embedding_model_dir", "reranker_model_dir",
     "device", "torch_device", "cpu_hizli", "ensure_dir", "ensure_dirs",
     "env_file", "env_files",
-    "ram_limit_gb", "ram_durum", "ram_uygun", "ram_bekci_baslat", "ram_sert_limit_uygula",
+    "ram_limit_gb", "ram_durum", "ram_uygun", "ram_bekci_baslat", "agir_is_denetimi", "ram_sert_limit_uygula",
 ]
 
 MODEL_EMB_REPO = "BAAI/bge-m3"
@@ -453,6 +453,72 @@ def ram_uygun(gerekli_gb, amac="", bos_gb=None):
     if bos_gb is not None and bos_gb < gerekli_gb:
         return False, f"ram-yetersiz{etiket}: bos {bos_gb:.1f} GB < gerekli ~{gerekli_gb} GB"
     return True, f"uygun{etiket} (gerekli ~{gerekli_gb} GB)"
+
+
+# Model yukleyen surecin olculen tepe degerleri (2026-12-28): GPU RSS 3,5 / commit 10,6 GB;
+# CPU RSS 5,4 / commit 8,4 GB.
+AGIR_IS_GB = {"cuda": (4.0, 11.0), "cpu": (6.0, 9.0)}
+
+
+def _bos_bellek_gb():
+    """(bos fiziksel RAM, bos commit) GB; olculemeyen deger None."""
+    ram = commit = None
+    try:
+        import psutil
+        ram = psutil.virtual_memory().available / 1073741824.0
+    except Exception:
+        pass
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            class _MS(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong)] + [
+                    (n, ctypes.c_ulonglong) for n in ("ullTotalPhys", "ullAvailPhys", "ullTotalPageFile",
+                                                      "ullAvailPageFile", "ullTotalVirtual", "ullAvailVirtual",
+                                                      "ullAvailExtendedVirtual")]
+            st = _MS()
+            st.dwLength = ctypes.sizeof(_MS)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+                commit = st.ullAvailPageFile / 1073741824.0
+        except Exception:
+            pass
+    return ram, commit
+
+
+def agir_is_denetimi(amac, bekle_sn=None, olc=None, uyku=time.sleep):
+    """Model yukleyen isten once TUM bilgisayarin bos bellegine bakar: (uygun, mesaj).
+
+    KOVAN_RAM_LIMIT_GB yalnizca bu surecin RSS'ini kirpar; baska programlarin doldurdugu bellegi gormez.
+    - Bos RAM yetmiyorsa KOVAN_BELLEK_BEKLE_SN (varsayilan 120) sn bekler, hala yetmiyorsa (False, neden).
+    - Bos commit azsa yalnizca uyarir: Windows sayfa dosyasini buyutebildigi icin kesin engel degildir.
+    KOVAN_BELLEK_DENETIM=0 denetimi kapatir.
+    """
+    if os.environ.get("KOVAN_BELLEK_DENETIM", "1").strip() == "0":
+        return True, "denetim kapali"
+    g_ram, g_commit = AGIR_IS_GB["cpu" if device() == "cpu" else "cuda"]
+    olc = olc or _bos_bellek_gb
+    if bekle_sn is None:
+        try:
+            bekle_sn = float(os.environ.get("KOVAN_BELLEK_BEKLE_SN") or 120)
+        except ValueError:
+            bekle_sn = 120.0
+    kalan = max(0.0, float(bekle_sn))
+    ram, commit = olc()
+    while ram is not None and ram < g_ram and kalan > 0:
+        adim = min(5.0, kalan)
+        uyku(adim)
+        kalan -= adim
+        ram, commit = olc()
+    if ram is not None and ram < g_ram:
+        return False, (f"bellek yetersiz [{amac}]: boş RAM {ram:.1f} GB, gereken yaklaşık {g_ram:g} GB. "
+                       "Başka programları kapatıp yeniden deneyin (denetimi kapatmak: KOVAN_BELLEK_DENETIM=0)")
+    if commit is not None and commit < g_commit:
+        mesaj = (f"UYARI [{amac}]: ayrılabilir bellek az ({commit:.1f} GB, gereken yaklaşık {g_commit:g} GB); "
+                 "iş yavaşlayabilir ya da bellek hatası verebilir")
+        print(f"[kovan_kaynak] {mesaj}", file=sys.stderr, flush=True)
+        return True, mesaj
+    return True, f"uygun [{amac}]"
 
 
 def _ws_kirp():

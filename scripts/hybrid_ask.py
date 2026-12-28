@@ -359,6 +359,22 @@ def _ret_gecerli_atif_var_mi(txt, k_sayi=None, g_sayi=None):
     return False
 
 
+# Atifli cevaptan SONRA gelen ve yalnizca bir ayrintinin bulunmadigini soyleyen cumle
+# ("Phugoid ... [K1]. Sayisal deger kaynaklarda yok.") cevabin tamamini ret yapmaz.
+_RET_KISMI_RE = re.compile(
+    r"\b(?:sayisal|kesin|tam|nicel|ek|ayrintili)\s+(?:bir\s+)?(?:deger|sayi|bilgi|veri|oran|formul)\w*"
+    r"|\b(?:ayrinti|turetim|turkce\s+(?:terim|karsilig))\w*")
+
+
+def _ret_kismi_eksik_mi(norm, m, k_sayi, g_sayi):
+    """Ret ifadesinden onceki cumlelerde gecerli atif var ve ret cumlesi yalniz bir ayrintiyla mi ilgili?"""
+    sinir = list(re.finditer(r"[.!?](?=\s)|\n", norm[:m.start()]))
+    if not sinir:
+        return False
+    onceki, cumle = norm[:sinir[-1].end()], norm[sinir[-1].end():m.end()]
+    return bool(_RET_KISMI_RE.search(cumle)) and _ret_gecerli_atif_var_mi(onceki, k_sayi, g_sayi)
+
+
 def ret_mi(txt, k_sayi=None, g_sayi=None):
     """Cevap kaynak yetersizligi retti mi? (EN + TR kaliplar, cevabin basi; atif + baglam duyarli)
 
@@ -379,6 +395,9 @@ def ret_mi(txt, k_sayi=None, g_sayi=None):
     gercek = [m for m in LR_RED_RE.finditer(bas) if not _ret_karsitlik_mi(bas, m.end())]
     if not gercek:
         return False
+    gercek = [m for m in gercek if not _ret_kismi_eksik_mi(bas, m, k_sayi, g_sayi)]
+    if not gercek:
+        return False                     # atifli cevap + eksik ayrinti notu
     if any(m.start() < LR_RET_BAS_KAR for m in gercek):
         return True                      # ret ifadesi cevabin bas hukmu
     if _ret_gecerli_atif_var_mi(ham, k_sayi, g_sayi):

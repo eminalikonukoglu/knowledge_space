@@ -569,6 +569,33 @@ def aday_sayisi(cand=None):
     return CAND_VARSAYILAN
 
 
+_INDEKS = {"anahtar": None, "E": None, "meta": None}
+
+
+def _indeks_anahtari():
+    out = []
+    for ad in ("_all.npy", "_all.meta.jsonl"):
+        st = (IDXD / ad).stat()
+        out.append((str(IDXD / ad), st.st_mtime_ns, st.st_size))
+    return tuple(out)
+
+
+def indeks_yukle():
+    """(E, meta) vektor indeksi; surec boyunca bellekte tutulur, dosyalar degisince yeniden okunur."""
+    anahtar = _indeks_anahtari()
+    if _INDEKS["anahtar"] == anahtar:
+        return _INDEKS["E"], _INDEKS["meta"]
+    _INDEKS.update(anahtar=None, E=None, meta=None)   # eskisini once birak (iki kopya tutma)
+    E = np.load(IDXD / "_all.npy")
+    with open(IDXD / "_all.meta.jsonl", encoding="utf-8") as f:
+        meta = [json.loads(l) for l in f if l.strip()]
+    if len(meta) != int(E.shape[0]):
+        raise ValueError(f"_all.meta.jsonl satir sayisi ({len(meta)}) != _all.npy satir sayisi ({E.shape[0]})")
+    if _indeks_anahtari() == anahtar:                 # okurken degistiyse onbellege alma
+        _INDEKS.update(anahtar=anahtar, E=E, meta=meta)
+    return E, meta
+
+
 def retrieve(q, top_k=None, cand=None):
     """Vektor arama + reranker; top_k None ise config.yaml reranker.top_k_after (yoksa 5).
 
@@ -579,11 +606,7 @@ def retrieve(q, top_k=None, cand=None):
     if top_k is None:
         top_k = ayarlar()["top_k"]
     cand = aday_sayisi(cand)
-    E = np.load(IDXD / "_all.npy")
-    with open(IDXD / "_all.meta.jsonl", encoding="utf-8") as f:
-        meta = [json.loads(l) for l in f if l.strip()]
-    if len(meta) != int(E.shape[0]):
-        raise ValueError(f"_all.meta.jsonl satir sayisi ({len(meta)}) != _all.npy satir sayisi ({E.shape[0]})")
+    E, meta = indeks_yukle()
     m = emb_model()
     qv = m.encode([q], normalize_embeddings=True).astype(np.float32)[0]
     sims = E @ qv

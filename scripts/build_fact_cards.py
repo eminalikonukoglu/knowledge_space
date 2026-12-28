@@ -255,6 +255,10 @@ def main():
     from sentence_transformers import SentenceTransformer
     print("GPU:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "YOK",
           "| cihaz:", kp.device(), flush=True)
+    uygun, bellek_mesaji = kp.agir_is_denetimi("bilgi kartlari")
+    if not uygun:
+        print(f"HATA: {bellek_mesaji}", file=sys.stderr, flush=True)
+        raise SystemExit(3)
     m = SentenceTransformer(str(MODEL or kp.embedding_model_dir()), device=kp.device())
     m.max_seq_length = 512
     texts = [c["text"] for c in cards]

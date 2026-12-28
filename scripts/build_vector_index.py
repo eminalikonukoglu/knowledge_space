@@ -759,6 +759,10 @@ def main(argv=None) -> int:
     from sentence_transformers import SentenceTransformer
     t0 = time.time()
     model_dir = str(MODELDIR or kp.embedding_model_dir())
+    uygun, bellek_mesaji = kp.agir_is_denetimi("vektor indeksi")
+    if not uygun:
+        print(f"HATA: {bellek_mesaji}", file=sys.stderr, flush=True)
+        return 3
     model = SentenceTransformer(model_dir, device=kp.device())
     model.max_seq_length = MAX_SEQ
     print(f"model yuklendi {time.time()-t0:.0f} sn (seq={MAX_SEQ}, cihaz={kp.device()})", flush=True)
