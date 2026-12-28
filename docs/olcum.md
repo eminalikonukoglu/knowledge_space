@@ -1079,3 +1079,29 @@ Plan gereği en az 20 cevap bir alan uzmanınca kontrol edilir. Dosya hazır:
 - **Sınırlar:** hakem aynı model ailesi (Deepseek V4.1 Flash; `genel/deepseek` ve `genel/deepseek-v4.1-flash` aynı model); uzman kontrolü ≥20 cevap (insan) açık iş; görsel tasvir kapalı; D2 verisi/paket/panel sayıları değişmedi; `docs/duzeltme_*.md` tarihsel raporlarına dokunulmadı.
 - **Yedek/veri bütünlüğü:** ölçüm öncesi yedek `_esik_bak_dalga8_20261226_090932` (6 dosya; SHA256 teyitli); silme yok; `outputs/korpus/`, `kaynak_gecmisi.jsonl`, `D:\kovan\tasinabilir\*`, `D:\kovan\spaces\makine-ogrenmesi`'ne dokunulmadı.
 
+## 16. D9 (2026-12-28) — çeviri önbelleği: 2. tur determinizmi
+
+> **Kod:** `88ffb65` (`scripts/hybrid_ask.py`, `tests/test_cevap_hatti.py`). Veri değişmedi (D2 sonrası manifest 26 / 19.752 / 47.009 / 36.915 / 48.069). Ölçüm turu değildir; Dalga 8 sayıları (§15) geçerlidir. Testler: `TestCeviriOnbellek` 3 test; `test_cevap_hatti + test_ret_kalite + test_paket_modu` 120 OK.
+
+### 16.1 Sorun: 2. tur çevirisi her çağrıda değişiyordu
+
+- 2. arama turu (`hybrid_ask.ikinci_tur`) sorguyu `ceviri_terimleri(q)` ile LLM'e İngilizce arama terimlerine çevirtir; terimler FTS5 lexical adaylarını, graf-komşu kartlarını ve reranker'ı besler. Bu çağrı önbelleksizdi: aynı soru için üç ardışık çağrı **üç farklı terim listesi** verdi (ac002 — "UAV autopilotunda döngü katmanları…"): `…cascade, angle, velocity, position…` / `…cascaded, angular, airspeed…` / `…cascaded, inner, outer, position, bandwidth…`.
+- Sonuç: aynı soru için 2. tur adayları ve rerank skoru koşudan koşuya değişiyordu (Dalga 5→8: ac002 rr 0,43 · 0,60 · 0,57 · 0,53 · 0,29–0,43; o009 rr 0,107 → 0,371; o015 ret → native). 1. tur (vektör + rerank) deterministikti; oynaklık 2. tur çevirisinden geliyordu. Dalga 7'de ikinci-tur 30 satırının 26'sında, Dalga 8'de 24'ünde rr değişti.
+
+### 16.2 Çözüm: sorgu başına kalıcı çeviri önbelleği (`88ffb65`)
+
+- `ceviri_terimleri(q, root=None, onbellek=None)` → `outputs/cache/ceviri_onbellek.json`: `{sha256(soru.strip()): {"terimler": [...], "zaman": ...}}` (en fazla 500 kayıt; atomik yazım `tmp + os.replace`). Varsayılan: `config.yaml query.cache` açıkken (`onbellek=True`); `onbellek=False` kapatır. LLM hatası/boş yanıt önbelleklenmez (sonraki çağrı yeniden dener). `ikinci_tur` kökü (`root=kok`) geçirir.
+- **Cevap önbelleğinden ayrı dosya:** soğuk cevap önbelleği temizliğinde yalnız `cevap_onbellek.json` yedeklenir/taşınır; `ceviri_onbellek.json` **kalır** (çeviri sözlüğü — ilk çeviri bir kez örneklendikten sonra sabit).
+- Davranış değişikliği yalnız **tekrar** çağrılarda: ilk çağrı eskisi gibi LLM'e gider (örnekleme şansı korunur); ikinci ve sonraki çağrılar aynı terimleri döndürür (LLM çağrısı tasarrufu: ~4–6 sn → ~0,0 sn).
+
+### 16.3 Doğrulama (ac002, gerçek model + LLM)
+
+- `ceviri_terimleri(Q)` 1. çağrı (LLM) → `['uav','autopilot','cascaded','control','loops','inner','rate','loop','attitude','outer','position','airspeed']`; 2. çağrı önbellekten aynı liste (~0,0 sn). `outputs/cache/ceviri_onbellek.json` 1 kayıt.
+- `ikinci_tur(Q, hits)` iki ardışık çağrı (1. tur best_rr 0,1928 < 0,33): **terimler birebir aynı; hits/rr birebir aynı** → `introduction-to-uav-systems 0,9121 / 0,8300 / 0,6680` (en iyi rr **0,912** → eşik üstü, native). Önbelleksiz deneyde aynı soru üç farklı terim listesi vermişti (§16.1).
+- Testler (`TestCeviriOnbellek`): (1) aynı soru ikinci kez LLM çağırmaz, dosyaya 1 kayıt yazar, farklı soru yeni çağrı yapar; (2) `onbellek=False` → her sefer LLM çağrısı, dosya yazılmaz; (3) LLM hatası önbelleklenmez, sonraki çağrı yeniden dener. `test_cevap_hatti + test_ret_kalite + test_paket_modu` **120 test OK**.
+
+### 16.4 Sınırlar
+
+- İlk çeviri hâlâ LLM örneklemesidir: **soğuk** (boş `ceviri_onbellek.json`) ilk koşuda 2. tur terimleri şansa bağlıdır; sonraki koşular sabitlenir. Yeni bir soru ilk kez sorulduğunda aynı durum geçerlidir.
+- Cevap metninin kendisi LLM örneklemesiyle üretilir (cevap önbelleği soğukken metin/hakem puanı oynayabilir); D9 **retrieval** tarafını (terimler → adaylar → rr → motor/ret sınırı) sabitler.
+- Dalga 8 sayıları (§15) bu değişiklikle geçerliliğini korur (ilk çağrı davranışı değişmedi). Dalga 9 ayrı koşulmadı; paket v6 (`…-20261228`) D9 kodunu içerir (bkz. `docs/tasinabilir_paket.md` ve `docs/gece_raporu.md` §30).

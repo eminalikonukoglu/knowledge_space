@@ -532,3 +532,20 @@ Veri değişmedi (D2 sonrası). `D:\kovan\tasinabilir\` (kanonik adlar; v4 paket
   `cleaned` 26/26/139, `cards.jsonl` 45.494/45.494/158.065, `graph_entities_clean.jsonl` 47.009/47.009/162.111; paket kodunda
   D8 `ret_mi` kalıpları ve `ATIF_ETIKET_RE` var. `BASLAT.bat`: acik → "Eser: 26 · Chunk: 19.752 · **Mod: CPU hızlı mod**";
   cuda → "**Mod: GPU (CUDA)**". Tam test suite final main `2f2df8e`: **1056 OK / 1 skip**.
+
+## v6 (2026-12-28) — D9 çeviri önbelleği dahil son paketler
+
+Kod farkı: D9 çeviri önbelleği (`88ffb65`: `hybrid_ask.ceviri_terimleri` → `outputs/cache/ceviri_onbellek.json`;
+2. tur terimleri/rr tekrarlı koşularda sabit; `docs/olcum.md` §16). Veri değişmedi (D2 sonrası).
+`D:\kovan\tasinabilir\` (kanonik adlar; v5 paketleri `_arsiv_20261226_v5\` altında):
+
+| Paket | Kapsam | runtime | Eser | Chunk | Kart | Varlık / İlişki | Süre | Boyut | `--dogrula` |
+|---|---|---|---:|---:|---:|---|---:|---|---|
+| `aero-control-acik-20261228` | acik | cpu | 26 | 19.752 | 45.494 | 47.009 / 36.915 | 415 sn | **6.234,3 MB (6,1 GB)** | TAMAM (23 kontrol) |
+| `aero-control-acik-cuda-20261228` | acik | cuda | 26 | 19.752 | 45.494 | 47.009 / 36.915 | 1319 sn | **9.811,9 MB (9,6 GB)** | TAMAM (23 kontrol) |
+| `aero-control-yerel-20261228` | yerel | cpu | 139 | 87.953 | 158.065 | 162.111 / 123.583 | 508 sn | **7.145,0 MB (7,0 GB)** | TAMAM (22 kontrol) |
+
+- Bağımsız doğrulama (koordinatör): üçünde `_sifre_iz_tara` **0**, 9 MSVC DLL (`msvc_runtime` 9), `__pycache__`/log 0,
+  `cleaned` 26/26/139, kart 45.494/45.494/158.065, graf varlık 47.009/47.009/162.111; paket `hybrid_ask.py` içinde
+  `CEVIRI_ONBELLEK_DOSYA` (D9), `ask_kovan.py` içinde `ATIF_ETIKET_RE` (D8b), D8 `ret_mi` kalıpları var.
+- Arşiv: `_arsiv_20261224\` (v3), `_arsiv_20261225_v4\` (v4), `_arsiv_20261226_v5\` (v5).
