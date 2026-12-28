@@ -45,17 +45,17 @@ class CevapServisi:
         self.bosta_sn = float(bosta_sn) if bosta_sn is not None else _bosta_env()
         self.zaman_asimi = float(zaman_asimi)
         self.komut = list(komut) if komut else [sys.executable, "-u", str(Path(__file__).resolve()), "--isci"]
-        self._kilit = threading.Lock()      # aynı anda tek soru
+        self._soru_kilidi = threading.Lock()  # aynı anda tek soru; ikincisi hemen reddedilir
+        self._kilit = threading.Lock()        # alt süreç işlemleri; soru, süren kapanmayı bekler
         self._surec = None
         self._satirlar = None
         self._durum = "kapali"
-        self._son = 0.0
         self._zamanlayici = None
 
     # ---- durum
     def durum(self):
         p = self._surec
-        if p is not None and p.poll() is not None and not self._kilit.locked():
+        if p is not None and p.poll() is not None and not self._soru_kilidi.locked():
             return {"durum": "kapali", "pid": None, "bosta_sn": self.bosta_sn}
         return {"durum": self._durum, "pid": p.pid if p is not None else None, "bosta_sn": self.bosta_sn}
 
@@ -97,21 +97,24 @@ class CevapServisi:
         threading.Thread(target=_oku, daemon=True, name="kovan-servis-oku").start()
 
     def _kapat(self):
-        p, self._surec, self._durum = self._surec, None, "kapali"
+        p = self._surec
         if self._zamanlayici is not None:
             self._zamanlayici.cancel()
             self._zamanlayici = None
-        if p is None:
-            return
         try:
-            p.stdin.close()                 # EOF -> işçi kendiliğinden çıkar
-        except OSError:
-            pass
-        try:
-            p.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            p.kill()
-            p.wait(timeout=10)
+            if p is None:
+                return
+            try:
+                p.stdin.close()             # EOF -> işçi kendiliğinden çıkar
+            except OSError:
+                pass
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait(timeout=10)
+        finally:
+            self._surec, self._durum = None, "kapali"
 
     def kapat(self):
         """Boştaysa alt süreci kapatır (RAM/VRAM boşalır). Meşgulse False döner."""
@@ -128,15 +131,16 @@ class CevapServisi:
             if not self._kilit.acquire(blocking=False):
                 return                      # soru sürüyor; bitince yeniden kurulur
             try:
-                if self._surec is not None and time.monotonic() - self._son >= self.bosta_sn * 0.99:
+                # yeni soru geldiyse zamanlayıcı değişmiştir; süre karşılaştırması saat çözünürlüğüne takılır
+                if self._zamanlayici is z:
                     self._kapat()
             finally:
                 self._kilit.release()
         if self._zamanlayici is not None:
             self._zamanlayici.cancel()
-        self._zamanlayici = threading.Timer(self.bosta_sn, _bak)
-        self._zamanlayici.daemon = True
-        self._zamanlayici.start()
+        z = self._zamanlayici = threading.Timer(self.bosta_sn, _bak)
+        z.daemon = True
+        z.start()
 
     def _bekle(self, son_an):
         try:
@@ -155,8 +159,9 @@ class CevapServisi:
             raise ValueError("soru boş")
         if len(soru) > SORU_MAX_KAR:
             raise ValueError(f"soru çok uzun (en fazla {SORU_MAX_KAR} karakter)")
-        if not self._kilit.acquire(blocking=False):
+        if not self._soru_kilidi.acquire(blocking=False):
             raise ServisMesgul("başka bir soru cevaplanıyor")
+        self._kilit.acquire()
         try:
             son_an = time.monotonic() + self.zaman_asimi
             try:
@@ -180,11 +185,11 @@ class CevapServisi:
                 self._kapat()               # yarım kalan cevap sonraki soruya karışmasın
                 raise
             self._durum = "hazir"
-            self._son = time.monotonic()
             self._bosta_kur()
             return d.get("sonuc") or {}
         finally:
             self._kilit.release()
+            self._soru_kilidi.release()
 
 
 # ------------------------------------------------------------------ işçi

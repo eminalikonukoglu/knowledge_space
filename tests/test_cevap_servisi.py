@@ -64,6 +64,17 @@ class TestServis(Taban):
         self.assertEqual(s.durum()["durum"], "kapali")
         self.assertNotEqual(a["pid"], s.sor("iki")["pid"])
 
+    def test_kapanirken_gelen_soru_bekler(self):
+        s = self.servis()
+        a = s.sor("bir")
+        bekle = s._surec.wait
+        s._surec.wait = lambda timeout=None: (time.sleep(1), bekle(timeout=timeout))[1]
+        t = threading.Thread(target=s.kapat)
+        t.start()
+        time.sleep(0.3)
+        self.assertNotEqual(a["pid"], s.sor("iki")["pid"])   # "meşgul" hatası değil
+        t.join()
+
     def test_mesgulken_ikinci_soru_reddedilir(self):
         s = self.servis()
         s.sor("isit")
