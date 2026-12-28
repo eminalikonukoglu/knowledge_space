@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Collecting için ek yasal kaynak köprüsü (DOAJ + anahtar varsa OpenAlex).
+"""Collecting için ek yasal kaynak köprüsü (DOAJ + HuggingFace Papers + anahtar varsa OpenAlex).
 
 Yeni kaynak toplama motorunun adaptörlerini (kaynak_toplama) Collecting'in kaynak
 sözleşmesine uyarlar:  (ad, açıklama, ara_fn, izinli_sunucular, bekleme)
@@ -8,6 +8,8 @@ ara_fn(sorgu, getir) → Collecting aday sözlükleri (toplama._aday şeması + 
 Kaynaklar:
   - DOAJ (anahtarsız): hakemli açık erişim dergi makaleleri; PDF bağlantısı yayıncı
     sunucusunda olabilir → aday bazlı `izinli_hostlar`.
+  - HuggingFace Papers (anahtarsız): https://huggingface.co/api/papers/search ile
+    topluluk oylamalı arXiv makaleleri; PDF arxiv.org'dan indirilir (lisans arXiv OAI).
   - OpenAlex (yalnız OPENALEX_API_KEY ortamda doluysa): content.openalex.org PDF'leri
     ve best_oa_location PDF'leri. İndirme sırasında content.openalex.org için api_key
     toplama.py tarafından eklenir (aday URL'sinde anahtar tutulmaz).
@@ -204,11 +206,45 @@ def ara_openalex(sorgu: str, getir):
                         sayfa_url, "", [secilen[1]])
 
 
+# --------------------------------------------------------------------------- HuggingFace Papers
+
+def ara_huggingface(sorgu: str, getir):
+    """HuggingFace Papers: topluluğun oyladığı güncel arXiv makaleleri; PDF arxiv.org'dan indirilir.
+
+    API: https://huggingface.co/api/papers/search?q=<sorgu>&limit=10 → [{paper: {id: "2401.12345", title, ...}}].
+    Kayıt bir arXiv makalesidir; lisansı Collecting, arXiv OAI kaydından okur (sayfa_url .../papers/<id>).
+    """
+    try:
+        data = json.loads(getir("https://huggingface.co/api/papers/search?q="
+                                + urllib.parse.quote(sorgu) + "&limit=10"))
+    except Exception:
+        return
+    if not isinstance(data, list):
+        return
+    for x in data:
+        if not isinstance(x, dict):
+            continue
+        p = x.get("paper") if isinstance(x.get("paper"), dict) else {}
+        kid = str(p.get("id") or "").strip()
+        if not re.fullmatch(r"\d{4}\.\d{4,5}", kid):     # arXiv yeni kimlik biçimi (ör. 2301.07969)
+            continue
+        baslik = p.get("title") or x.get("title") or ""
+        if not baslik:
+            continue
+        yazar = "; ".join(str(a.get("name")) for a in (p.get("authors") or [])
+                          if isinstance(a, dict) and a.get("name"))
+        yield aday_uret("HuggingFace", f"https://arxiv.org/pdf/{kid}", baslik, yazar,
+                        _yil(p.get("publishedAt") or x.get("publishedAt")), "Belirsiz", "belirsiz",
+                        f"https://huggingface.co/papers/{kid}", p.get("summary") or x.get("summary") or "",
+                        ["arxiv.org"])
+
+
 # --------------------------------------------------------------------------- kaynak listesi
 
 def kaynaklar() -> list[tuple]:
     """Collecting KAYNAKLAR listesine eklenecek ek kaynak demetleri."""
-    out = [("DOAJ", "Hakemli açık erişim dergi makaleleri (PDF)", ara_doaj, (), 0.3)]
+    out = [("DOAJ", "Hakemli açık erişim dergi makaleleri (PDF)", ara_doaj, (), 0.3),
+           ("HuggingFace", "HuggingFace Papers: topluluk oylamalı arXiv makaleleri (PDF)", ara_huggingface, (), 0.3)]
     if _env_deger("OPENALEX_API_KEY"):
         out.append(("OpenAlex", "Açık erişimli çalışmalar (OpenAlex; API anahtarı)", ara_openalex,
                     ("content.openalex.org",), 0.3))

@@ -242,6 +242,27 @@ class KorpusPaketiTestleri(unittest.TestCase):
         self.assertEqual([p.name for p in self.hedef.iterdir() if p.name.startswith(".tmp")], [])
         self.assertEqual([p.name for p in self.hedef.iterdir() if p.name.startswith(".eski")], [])
 
+    def test_eksik_eser_varsayilan_hata_eksikleri_atla_ile_uretilir(self):
+        # Collecting ile yeni eklenmiş ama henüz öğütülmemiş (cleaned'i olmayan) açık eser senaryosu
+        if not _fts5_var():
+            self.skipTest("sqlite FTS5 yok")
+        k = json.loads((self.sp / "kimlikler.json").read_text(encoding="utf-8"))
+        k["eserler"]["henuz-islenmemis"] = {"kullanim": "acik", "durum": "dogrulandi"}
+        (self.sp / "kimlikler.json").write_text(json.dumps(k, ensure_ascii=False), encoding="utf-8")
+        with self.assertRaises(kk.KorpusHatasi) as cm:
+            kk.korpus_uret(self.sp, hedef=self.hedef, sessiz=True)
+        self.assertIn("kaynak petek eksik", str(cm.exception))
+        self.assertIn("henuz-islenmemis", str(cm.exception))
+        rapor = kk.korpus_uret(self.sp, hedef=self.hedef, sessiz=True, eksikleri_atla=True)
+        self.assertTrue(rapor["tamam"])
+        self.assertEqual(rapor["eser_sayisi"], 2)                     # yalnız işlenmiş açık eserler
+        self.assertEqual(sorted(rapor["eserler"]), ["kitap-a", "kitap-b"])
+        self.assertTrue(any("henüz işlenmedi" in u for u in rapor["uyarilar"]))
+        self.assertFalse(any("henuz-islenmemis" in u for u in rapor["uyarilar"]))   # ad manifest'e sızmasın
+        self.assertFalse((self.hedef / "aero-test-korpus" / "cleaned" / "henuz-islenmemis").exists())
+        readme = (self.hedef / "aero-test-korpus" / "README.md").read_text(encoding="utf-8")
+        self.assertIn("henüz işlenmedi", readme)
+
     def test_yerel_kapsam_tumunu_alir(self):
         if not _fts5_var():
             self.skipTest("sqlite FTS5 yok")

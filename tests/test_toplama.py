@@ -376,7 +376,8 @@ class OtonomTestleri(Temel):
         self.assertEqual(grind, [sys.executable, str(sd / "kovan_grind.py"), "--space", str(self.sp),
                                  "--inbox", str(self.sp / "inbox"), "--once"])
         self.assertEqual(k.cagrilar[1][0], [sys.executable, str(sd / "space_pack.py"), str(self.sp)])
-        self.assertEqual(k.cagrilar[2][0], [sys.executable, str(sd / "korpus_paketi.py"), "--space", str(self.sp)])
+        self.assertEqual(k.cagrilar[2][0], [sys.executable, str(sd / "korpus_paketi.py"), "--space", str(self.sp),
+                                             "--eksikleri-atla"])
         o = t.durum()["otonom"]
         self.assertEqual(set(o), {"durum", "baslangic", "guncelleme", "adimlar", "hata"})
         self.assertEqual((o["durum"], o["hata"]), ("bitti", None))
@@ -553,6 +554,243 @@ class KaynakTestleri(unittest.TestCase):
         d = {"response": {"docs": [{"identifier": "a", "title": "A", "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/"},
                                    {"identifier": "b", "title": "B", "licenseurl": "https://example.org/"}]}}
         self.assertEqual([x["eser"] for x in tp.ara_archive("q", lambda u: json.dumps(d))], ["A"])
+
+    def test_zenodo_pdf_disi_belge_secer(self):
+        pdf = {"key": "makale.pdf", "size": 1000, "links": {"self": "https://zenodo.org/api/records/1/files/makale.pdf/content"}}
+        docx = {"key": "makale.docx", "size": 900, "links": {"self": "https://zenodo.org/api/records/1/files/makale.docx/content"}}
+        zip_ = {"key": "veri.zip", "size": 5000, "links": {"self": "https://zenodo.org/api/records/1/files/veri.zip/content"}}
+        buyuk = {"key": "buyuk.pdf", "size": tp.MAKS_BAYT + 1,
+                 "links": {"self": "https://zenodo.org/api/records/1/files/buyuk.pdf/content"}}
+        self.assertEqual(tp.zenodo_dosya_sec([zip_, docx]), docx)            # PDF yoksa belge (docx) seçilir
+        self.assertEqual(tp.zenodo_dosya_sec([docx, pdf, buyuk]), pdf)       # PDF öncelikli; boyut sınırı aşılmaz
+        self.assertIsNone(tp.zenodo_dosya_sec([zip_, buyuk]))                # yalnız zip/büyük → aday yok
+        self.assertIsNone(tp.zenodo_dosya_sec(None))
+
+    def test_ara_zenodo_pdf_olmayan_belge(self):
+        kayit = {"id": 9, "metadata": {"title": "Rapor", "publication_date": "2024-05-01", "license": {"id": "cc-by-4.0"},
+                                       "creators": [{"name": "Yilmaz, Ayse"}], "description": "ozet"},
+                 "files": [{"key": "rapor.docx", "size": 900,
+                            "links": {"self": "https://zenodo.org/api/records/9/files/rapor.docx/content"}}]}
+        l = list(tp.ara_zenodo("q", lambda u: json.dumps({"hits": {"hits": [kayit]}})))
+        self.assertEqual([x["url"] for x in l], ["https://zenodo.org/api/records/9/files/rapor.docx/content"])
+        self.assertEqual((l[0]["lisans"], l[0]["kullanim"]), ("CC BY", "acik"))
+
+    def test_lisans_arxiv_huggingface_ve_arxiv_url(self):
+        cagri = []
+
+        def getir(u):
+            cagri.append(u)
+            return "<license>http://creativecommons.org/licenses/by/4.0/</license>"
+
+        self.assertEqual(tp.lisans_arxiv("https://huggingface.co/papers/2301.07969", getir), ("CC BY", "acik"))
+        self.assertIn("oai:arXiv.org:2301.07969", cagri[0])
+        self.assertEqual(tp.lisans_arxiv("https://arxiv.org/abs/2301.07969v2", getir), ("CC BY", "acik"))
+        self.assertIn("oai:arXiv.org:2301.07969", cagri[1])
+
+
+def _zip_baytlari(icerik: dict) -> bytes:
+    """Test için küçük ZIP (içerik: ad → str|bytes)."""
+    import io as _io
+    import zipfile as _zf
+    b = _io.BytesIO()
+    with _zf.ZipFile(b, "w") as z:
+        for ad, veri in icerik.items():
+            z.writestr(ad, veri)
+    return b.getvalue()
+
+
+def _docx_baytlari(metin: str) -> bytes:
+    import html as _html
+    return _zip_baytlari({"[Content_Types].xml": "<Types/>",
+                          "word/document.xml": "<w:document><w:body><w:p><w:r><w:t>"
+                                               + _html.escape(metin) + "</w:t></w:r></w:p></w:body></w:document>"})
+
+
+class IcerikTuruTestleri(unittest.TestCase):
+    def setUp(self):
+        self._t = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._t.name)
+
+    def tearDown(self):
+        self._t.cleanup()
+
+    def _yaz(self, ad, veri):
+        p = self.tmp / ad
+        p.write_bytes(veri)
+        return p
+
+    def test_pdf_zip_belgeleri_metin_html_arsiv(self):
+        self.assertEqual(tp.icerik_turu(self._yaz("a.bin", b"%PDF-1.4 ...")), (".pdf", "PDF"))
+        self.assertEqual(tp.icerik_turu(self._yaz("b.bin", _docx_baytlari("Merhaba"))), (".docx", "DOCX"))
+        self.assertEqual(tp.icerik_turu(self._yaz("c.bin", _zip_baytlari({"xl/workbook.xml": "<x/>"}))), (".xlsx", "XLSX"))
+        self.assertEqual(tp.icerik_turu(self._yaz("d.bin", _zip_baytlari({"ppt/slides/slide1.xml": "<x/>"}))), (".pptx", "PPTX"))
+        self.assertEqual(tp.icerik_turu(self._yaz("e.bin", _zip_baytlari(
+            {"mimetype": "application/epub+zip", "OEBPS/a.xhtml": "<x/>"}))), (".epub", "EPUB"))
+        self.assertEqual(tp.icerik_turu(self._yaz("f.bin", _zip_baytlari(
+            {"mimetype": "application/vnd.oasis.opendocument.text", "content.xml": "<x/>"}))), (".odt", "ODT"))
+        self.assertEqual(tp.icerik_turu(self._yaz("g.bin", _zip_baytlari({"resim.png": b"\x89PNG"}))), (".zip", "ZIP"))
+        self.assertEqual(tp.icerik_turu(self._yaz("h.bin", b"Merhaba dunya\nikinci satir\n")), (".txt", "metin"))
+        self.assertEqual(tp.icerik_turu(self._yaz("i.bin", b"a,b\n1,2\n"), ".csv"), (".csv", "metin"))
+        self.assertEqual(tp.icerik_turu(self._yaz("j.bin", b"<!doctype html><html><body>x</body></html>")),
+                         (".html", "HTML sayfa"))
+        self.assertEqual(tp.icerik_turu(self._yaz("k.bin", b'<?xml version="1.0"?><root><a>1</a></root>')), (".xml", "XML"))
+        self.assertEqual(tp.icerik_turu(self._yaz("l.bin", b"\x1f\x8b\x08\x00...")), (".gz", "gzip"))
+        self.assertEqual(tp.icerik_turu(self._yaz("m.bin", b"\x89PNG\r\n\x1a\n....")), (".png", "PNG"))
+        self.assertEqual(tp.icerik_turu(self._yaz("n.bin", b"")), ("", "boş dosya"))
+        self.assertEqual(tp.icerik_turu(self._yaz("o.bin", bytes(range(256)))), ("", "bilinmeyen"))
+
+    def test_uzanti_ipucu(self):
+        self.assertEqual(tp.uzanti_ipucu("https://zenodo.org/api/records/1/files/rapor.docx/content"), ".docx")
+        self.assertEqual(tp.uzanti_ipucu("https://zenodo.org/api/records/1/files/veri.csv/content"), ".csv")
+        self.assertEqual(tp.uzanti_ipucu("https://hal.science/hal-123/document"), "")
+        self.assertEqual(tp.uzanti_ipucu("https://arxiv.org/pdf/2301.07969"), "")
+
+    def test_belge_metni_docx_metin(self):
+        p = self._yaz("a.docx", _docx_baytlari("Yaw Damper Design Ann Smith " + "dolgu " * 20))
+        metin = tp.belge_metni(p, ".docx")
+        self.assertIn("Yaw Damper Design", metin)
+        self.assertIn("Ann Smith", metin)
+        q = self._yaz("b.txt", "Yaw Damper\r\nikinci satır".encode("utf-8"))
+        self.assertEqual(tp.belge_metni(q, ".txt"), "Yaw Damper ikinci satır")
+        self.assertEqual(tp.belge_metni(self._yaz("c.bin", b"%PDF-1.4"), ".pdf"), "")
+
+    def test_indirme_basliklari_hal(self):
+        for u in ("https://hal.science/hal-1/document", "https://theses.hal.science/tel-1/document",
+                  "https://inria.hal.science/hal-2/document", "https://x.archives-ouvertes.fr/a"):
+            b = tp.indirme_basliklari(u)
+            self.assertEqual(b.get("User-Agent"), tp.UA, u)
+        for u in ("https://zenodo.org/api/records/1/files/a.pdf/content", "https://arxiv.org/pdf/2301.07969",
+                  "https://ntrs.nasa.gov/api/1.pdf", ""):
+            self.assertIsNone(tp.indirme_basliklari(u), u)
+
+
+class PdfDisiIndirmeTestleri(Temel):
+    def _pdf_disi_top(self, icerikler, llm='{"1": 3, "2": 0, "3": 2, "4": 3}'):
+        def indir(url, hedef):
+            x = icerikler.get(url.rsplit("/", 1)[-1])
+            if x is None:
+                return False, "HTTP 404"
+            Path(hedef).write_bytes(x)
+            return True, ""
+
+        k = [("NASA NTRS", "Rapor", lambda s, g: iter([dict(e) for e in self.eserler]), ("ntrs.nasa.gov",), 0)]
+        return tp.Toplama(self.sp, llm=SahteLLM(llm), getir=lambda u: "", indir=indir, kaynaklar=k)
+
+    def _bul(self, t):
+        return {c["eser"]: c for c in t.durum()["bulunanlar"]}
+
+    def test_docx_dogrulanirsa_kitapliga_girer(self):
+        t = self._pdf_disi_top({"1.pdf": _docx_baytlari("Yaw Damper Design Ann Smith " + "dolgu kelime " * 8)})
+        t.baslat("Konu", KONULAR)
+        t.bekle(20)
+        b = self._bul(t)
+        self.assertEqual(b["Yaw Damper Design"]["durum"], "aday")
+        t.indir([b["Yaw Damper Design"]["id"]])
+        t.bekle(20)
+        self.assertEqual(self._bul(t)["Yaw Damper Design"]["durum"], "teslim")
+        self.assertTrue((self.sp / "inbox" / "yaw-damper-design.docx").is_file())
+        kim = json.loads((self.sp / "kimlikler.json").read_text(encoding="utf-8"))["eserler"]
+        self.assertIn("yaw-damper-design", kim)
+        self.assertEqual((kim["yaw-damper-design"]["kullanim"], kim["yaw-damper-design"]["durum"]),
+                         ("acik", "dogrulandi"))
+        self.assertEqual([p.name for p in (self.sp / "outputs" / "collecting" / "gelen").iterdir()], [])
+
+    def test_txt_baslik_uyusmazsa_elendi(self):
+        t = self._pdf_disi_top({"1.pdf": ("Cooking recipes for winter " * 40).encode("utf-8")})
+        t.baslat("Konu", KONULAR)
+        t.bekle(20)
+        t.indir([self._bul(t)["Yaw Damper Design"]["id"]])
+        t.bekle(20)
+        c = self._bul(t)["Yaw Damper Design"]
+        self.assertEqual((c["durum"], c["not"]), ("elendi", "Dosyanın içi başlıkla uyuşmuyor"))
+        self.assertFalse((self.sp / "inbox").exists())
+
+    def test_html_reddedilir_zip_kontrole_duser(self):
+        t = self._pdf_disi_top({"1.pdf": b"<!doctype html><html><title>Making sure you're not a bot!</title></html>",
+                                "4.pdf": _zip_baytlari({"resim.png": b"\x89PNG"})})
+        t.baslat("Konu", KONULAR)
+        t.bekle(20)
+        b = self._bul(t)
+        t.indir([b["Yaw Damper Design"]["id"], b["Dutch Roll Analysis"]["id"]])
+        t.bekle(20)
+        son = {k: (v["durum"], v["not"]) for k, v in self._bul(t).items()}
+        self.assertEqual(son["Yaw Damper Design"], ("elle", "inen içerik belge değil (HTML sayfa)"))
+        self.assertEqual(son["Dutch Roll Analysis"], ("kontrol", "ZIP belge indirildi; başlık otomatik doğrulanamadı"))
+        self.assertFalse((self.sp / "inbox").exists())
+        # kontrol'deki ZIP kullanıcı onayıyla eklenebilir (al); uzantısı korunur
+        t.al(self._bul(t)["Dutch Roll Analysis"]["id"])
+        self.assertTrue((self.sp / "inbox" / "dutch-roll-analysis.zip").is_file())
+
+    def test_pdf_yolu_degismedi(self):
+        t = self._top()
+        b = self._tara(t)
+        t.indir([b["Yaw Damper Design"]["id"]])
+        t.bekle(20)
+        self.assertTrue((self.sp / "inbox" / "yaw-damper-design.pdf").is_file())
+        self.assertEqual(self._bul(t)["Yaw Damper Design"]["durum"], "teslim")
+
+    def test_windows_replace_kilitlenmesinde_yeniden_denenir(self):
+        # Windows'ta okuyucu kimlikler.json'ı açık tutarken os.replace WinError 5 verir; kısa retry ile aşılır.
+        from unittest import mock
+        gercek = os.replace
+        deneme = {"n": 0}
+
+        def sahte_replace(a, b):
+            if str(b).endswith("kimlikler.json") and deneme["n"] < 2:
+                deneme["n"] += 1
+                raise PermissionError(13, "Erişim engellendi", str(b))
+            return gercek(a, b)
+
+        t = self._pdf_disi_top({"1.pdf": _docx_baytlari("Yaw Damper Design Ann Smith " + "dolgu kelime " * 8)})
+        t.baslat("Konu", KONULAR)
+        t.bekle(20)
+        with mock.patch.object(tp.kv.os, "replace", side_effect=sahte_replace):
+            t.indir([self._bul(t)["Yaw Damper Design"]["id"]])
+            t.bekle(20)
+        self.assertEqual(deneme["n"], 2)
+        self.assertEqual(self._bul(t)["Yaw Damper Design"]["durum"], "teslim")
+        self.assertTrue((self.sp / "inbox" / "yaw-damper-design.docx").is_file())
+        self.assertEqual([p.name for p in (self.sp / "inbox").iterdir()], ["yaw-damper-design.docx"])
+
+
+class AraArxivTest(unittest.TestCase):
+    ATOM = ('<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">'
+            '<entry><id>http://arxiv.org/abs/2301.07969v1</id><title>Diffusion Models</title>'
+            '<published>2023-01-19T00:00:00Z</published><summary>Ozet</summary>'
+            '<author><name>A Yilmaz</name></author></entry></feed>')
+
+    def test_429_ve_zaman_asiminda_yeniden_dener(self):
+        from unittest import mock
+        cagrilar = []
+
+        def getir(url, zaman_asimi=None):
+            cagrilar.append((url, zaman_asimi))
+            if len(cagrilar) == 1:
+                raise urllib.error.HTTPError(url, 429, "Too Many Requests", {}, None)
+            if len(cagrilar) == 2:
+                raise TimeoutError("okuma zaman aşımı")
+            return self.ATOM
+
+        with mock.patch.object(tp.time, "sleep") as uyu:
+            l = list(tp.ara_arxiv("denoising diffusion", getir))
+        self.assertEqual([x["url"] for x in l], ["https://arxiv.org/pdf/2301.07969v1"])   # sürüm korunur
+        self.assertEqual(len(cagrilar), 3)
+        self.assertEqual(cagrilar[0][1], 40.0)                        # uzun zaman aşımı istendi
+        self.assertEqual([c.args[0] for c in uyu.call_args_list], [3.0, 3.0])
+
+    def test_tek_argumanli_getir_ve_kalici_4xx_tekrar_denenmez(self):
+        from unittest import mock
+        self.assertEqual(len(list(tp.ara_arxiv("x", lambda u: self.ATOM))), 1)
+        n = {"k": 0}
+
+        def getir(u):
+            n["k"] += 1
+            raise urllib.error.HTTPError(u, 400, "Bad Request", {}, None)
+
+        with mock.patch.object(tp.time, "sleep"):
+            with self.assertRaises(urllib.error.HTTPError):
+                list(tp.ara_arxiv("x", getir))
+        self.assertEqual(n["k"], 1)                                  # 400 kalıcı: tekrar yok
 
 
 class HttpTestleri(Temel):

@@ -313,10 +313,13 @@ def _yaniti_yaz(yanit, part, mevcut, ayar):
             pass
 
 
-def _indir(url, part, ayar, kapi):
+def _indir(url, part, ayar, kapi, basliklar=None):
     """url -> part (surdurme destekli). Dondurur: dict(ok, tur, http, not).
 
     tur: ok | elle (403) | kalici-hata (4xx vb.) | gecici-hata (retry bitti) | ssl
+
+    `basliklar` verilirse varsayilan BASLIKLAR'in uzerine yazilir (ör. Collecting'in HAL icin
+    kendi bildirdigi toplayici UA'si: bazi siteler tarayici taklidi UA'ya bot dogrulama sayfasi doner).
     """
     url = url.strip().replace(" ", "%20")
     host = (urllib.parse.urlsplit(url).hostname or "").lower()
@@ -327,10 +330,12 @@ def _indir(url, part, ayar, kapi):
             mevcut = part.stat().st_size if part.exists() else 0
         except OSError:
             mevcut = 0
-        basliklar = dict(BASLIKLAR)
+        istek_basliklari = dict(BASLIKLAR)
+        if basliklar:
+            istek_basliklari.update(basliklar)
         if mevcut > 0:
-            basliklar["Range"] = "bytes=%d-" % mevcut
-        istek = urllib.request.Request(url, headers=basliklar)
+            istek_basliklari["Range"] = "bytes=%d-" % mevcut
+        istek = urllib.request.Request(url, headers=istek_basliklari)
         sonuc = None
         with kapi.semafor(host):   # ayni hosta en cok 2 eszamanli istek
             try:

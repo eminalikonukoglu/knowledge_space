@@ -1284,7 +1284,8 @@ class PanelHandler(BaseHTTPRequestHandler):
             if yenile or not zip_y.is_file():
                 with _KORPUS_KILIT:
                     if yenile or not zip_y.is_file():
-                        kk.korpus_uret(petek, kapsam="oto", sessiz=True)
+                        # Henüz öğütülmemiş (inbox'ta bekleyen) açık eserler korpusa alınmaz; işlenmişlerle üretilir.
+                        kk.korpus_uret(petek, kapsam="oto", sessiz=True, eksikleri_atla=True)
                 zip_y = kk.korpus_zip_yolu(petek)
             if not zip_y.is_file():
                 self._json_gonder(404, {"ok": False, "hata": "korpus zip üretilemedi"})
@@ -1304,7 +1305,7 @@ class PanelHandler(BaseHTTPRequestHandler):
                 self._json_gonder(404, {"ok": False, "hata": f"korpus bulunamadı: {ad or '(varsayılan)'}"})
                 return
             with _KORPUS_KILIT:
-                rapor = kk.korpus_uret(petek, kapsam="oto", sessiz=True)
+                rapor = kk.korpus_uret(petek, kapsam="oto", sessiz=True, eksikleri_atla=True)
             ozet = {k: rapor.get(k) for k in ("slug", "baslik", "kapsam", "eser_sayisi", "zip_boyut_mb",
                                               "sure_sn", "counts", "uyarilar", "fts5")}
             ozet["zip"] = Path(rapor["zip"]).name

@@ -140,21 +140,63 @@ class OpenAlexTest(unittest.TestCase):
         self.assertEqual([a["url"] for a in adaylar], ["https://content.openalex.org/works/W1001.pdf"])
 
 
+class HuggingFaceTest(unittest.TestCase):
+    @staticmethod
+    def _veri():
+        return json.dumps([
+            {"paper": {"id": "2301.07969", "title": "Fast Inference in Denoising Diffusion Models",
+                       "summary": "Denoising diffusion models...", "publishedAt": "2023-01-19T09:48:07.000Z",
+                       "authors": [{"name": "Diego Valsesia"}, {"name": "Giulia Fracastoro"}]}},
+            {"paper": {"id": "not-an-arxiv-id", "title": "Atlanmalı"}},
+            {"paper": {"id": "2401.07049", "title": ""}},
+            "bozuk kayıt",
+        ], ensure_ascii=False)
+
+    def test_ara_huggingface_adaylari(self):
+        cagrilar = []
+
+        def getir(url):
+            cagrilar.append(url)
+            return self._veri()
+        adaylar = list(kopru.ara_huggingface("denoising diffusion models", getir))
+        self.assertEqual(len(cagrilar), 1)
+        self.assertIn("huggingface.co/api/papers/search", cagrilar[0])
+        self.assertIn("denoising%20diffusion%20models", cagrilar[0])
+        self.assertEqual(len(adaylar), 1)
+        a = adaylar[0]
+        self.assertEqual(a["site"], "HuggingFace")
+        self.assertEqual(a["url"], "https://arxiv.org/pdf/2301.07969")      # PDF arxiv.org'dan iner
+        self.assertEqual(a["sayfa_url"], "https://huggingface.co/papers/2301.07969")
+        self.assertEqual(a["izinli_hostlar"], ["arxiv.org"])
+        self.assertEqual((a["lisans"], a["kullanim"]), ("Belirsiz", "belirsiz"))
+        self.assertEqual(a["yil"], 2023)
+        self.assertEqual(a["yazar"], "Diego Valsesia; Giulia Fracastoro")
+        self.assertIn("Denoising diffusion", a["ozet"])
+        self.assertEqual(a["durum"], "aday")
+        self.assertEqual(len(a["id"]), 12)
+
+    def test_ara_huggingface_bozuk_yanit(self):
+        self.assertEqual(list(kopru.ara_huggingface("x", lambda u: "json değil")), [])
+        self.assertEqual(list(kopru.ara_huggingface("x", lambda u: json.dumps({"hata": 1}))), [])
+
+
 class KaynakListesiTest(unittest.TestCase):
     def test_kaynaklar_anahtarsiz(self):
         with mock.patch.dict(os.environ, {"OPENALEX_API_KEY": ""}, clear=False):
             k = kopru.kaynaklar()
-        self.assertEqual([x[0] for x in k], ["DOAJ"])
+        self.assertEqual([x[0] for x in k], ["DOAJ", "HuggingFace"])
         self.assertEqual(len(k[0]), 5)
         self.assertIs(k[0][2], kopru.ara_doaj)
         self.assertIsInstance(k[0][3], tuple)
+        self.assertIs(k[1][2], kopru.ara_huggingface)
+        self.assertEqual(len(k[1]), 5)
 
     def test_kaynaklar_anahtarli(self):
         with mock.patch.dict(os.environ, {"OPENALEX_API_KEY": "k"}, clear=False):
             k = kopru.kaynaklar()
-        self.assertEqual([x[0] for x in k], ["DOAJ", "OpenAlex"])
-        self.assertIn("content.openalex.org", k[1][3])
-        self.assertIs(k[1][2], kopru.ara_openalex)
+        self.assertEqual([x[0] for x in k], ["DOAJ", "HuggingFace", "OpenAlex"])
+        self.assertIn("content.openalex.org", k[2][3])
+        self.assertIs(k[2][2], kopru.ara_openalex)
 
 
 if __name__ == "__main__":

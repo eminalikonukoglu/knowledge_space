@@ -380,6 +380,54 @@ class YarimKalanTest(Temel):
         finally:
             o.durdur(2.0)
 
+    def test_kismi_turda_da_pack_korpus_calisir(self):
+        # 2 öğeden 1'i işlenir, 1'i kalır: tur kısmi sayılır ama pack + korpus yine çalışır
+        # (Paylaş/Korpus turun işlediklerini görsün) ve korpus --eksikleri-atla ile çağrılır.
+        self._dosya("a.pdf")
+        self._dosya("b.pdf")
+
+        def grind(_k):
+            a = self.inbox / "a.pdf"
+            if a.exists():
+                a.unlink()
+            return (0, "ok", "")
+
+        self.calistirici.davranis = {"kovan_grind.py": grind, "korpus_paketi.py": self._korpus_zip_uret}
+        o = self._isleyici()
+        r = o.tek_tur()
+        self.assertFalse(r["tamam"])
+        self.assertEqual(r["asama"], "grind")
+        self.assertIn("1 öğe işlenmeden kaldı", r["hata"])
+        adlar = [c["ad"] for c in self.calistirici.cagrilar]
+        self.assertEqual(adlar.count("korpus_paketi.py"), 1)
+        self.assertIn("space_pack.py", adlar)
+        kor = [c for c in self.calistirici.cagrilar if c["ad"] == "korpus_paketi.py"][0]
+        self.assertIn("--eksikleri-atla", kor["komut"])
+        d = o.durum()
+        self.assertEqual((d["son_durum"], d["adimlar"]["korpus"]["durum"]), ("kismi", "bitti"))
+        self.assertGreater(d["bekleme_sn"], 0)
+
+    def test_zorla_turda_gelen_yeni_ogeler_kismi_ama_korpus_tazelenir(self):
+        # "yarim" kurtarma turu gibi: inbox boşken zorla tur; tur sırasında yeni öğeler gelir.
+        self._durum_yaz({"intake": {"ok": True}, "verify": {"ok": True}})
+
+        def grind(_k):
+            self._tam_yap()
+            y = self.inbox / "yeni.pdf"
+            if not y.exists():
+                y.write_bytes(b"%PDF-1.4 deneme")
+            return (0, "ok", "")
+
+        self.calistirici.davranis = {"kovan_grind.py": grind, "korpus_paketi.py": self._korpus_zip_uret}
+        o = self._isleyici()
+        r = o.tek_tur(zorla=True, sebep="yarim")
+        self.assertFalse(r["tamam"])
+        self.assertIn("inbox'ta 1 öğe işlenmeden kaldı", r["hata"])
+        self.assertEqual([c["ad"] for c in self.calistirici.cagrilar],
+                         ["kovan_grind.py", "space_pack.py", "korpus_paketi.py"])
+        d = o.durum()
+        self.assertEqual((d["son_durum"], d["adimlar"]["korpus"]["durum"]), ("kismi", "bitti"))
+
     def test_baska_isleyici_varken_dosya_ezilmez_ve_durum_onun(self):
         with open(self.space / "outputs" / "logs" / "otonom_isleyici.json", "w", encoding="utf-8") as f:
             json.dump({"pid": os.getppid(), "son_durum": "suruyor", "asama": "grind", "aktif": True,

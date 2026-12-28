@@ -413,6 +413,7 @@ class OtonomIsleyici:
                            adimlar=adimlar, baslangic=_simdi())
             self._olay("basladi", bekleyen=bekleyen, sorgu=self.v.get("sorgu"), sebep=sebep or ("inbox" if bekleyen else "zorla"))
             # 1) grind (inbox'ta ilerleme oldukça en çok 2 ek tur)
+            ilk_bekleyen = bekleyen
             grind_rc, grind_not, tur = 0, "", 0
             while tur < 3:
                 tur += 1
@@ -442,18 +443,18 @@ class OtonomIsleyici:
                 not_ = f"inbox'ta {kalan} öğe işlenmeden kaldı"
                 adimlar["grind"]["durum"] = "hata"
                 adimlar["grind"]["not"] = self._kisa(not_)
-                self._hata_isle("grind", not_)
-                self._son_tur_yaz(t0, adimlar, "kismi")
-                return {"tamam": False, "asama": "grind", "adimlar": adimlar, "hata": not_}
 
-            # 2) pack + korpus
-            if self.otomatik_korpus:
+            # 2) pack + korpus: tur ilerlediyse kısmi kalsa bile üretilir (Paylaş/Korpus turun
+            #    işlediklerini görsün); hiç ilerlemeyen turda (inbox'ta aynı öğeler duruyor) çalışmaz.
+            #    --eksikleri-atla: henüz işlenmemiş (sıradaki) açık eserler korpusu engellemez.
+            if self.otomatik_korpus and (kalan == 0 or ilk_bekleyen == 0 or kalan < ilk_bekleyen):
                 self._guncelle(asama="pack")
                 komut = [self.python, str(self.scripts_dir / "space_pack.py"), str(self.space)]
                 rc, out, err = self._calistir(komut, _zaman_asimi("pack"))
                 adimlar["pack"] = {"durum": "bitti" if rc == 0 else "hata", "rc": int(rc), "not": self._kisa(err or out)}
                 self._guncelle(asama="korpus")
-                komut = [self.python, str(self.scripts_dir / "korpus_paketi.py"), "--space", str(self.space)]
+                komut = [self.python, str(self.scripts_dir / "korpus_paketi.py"), "--space", str(self.space),
+                         "--eksikleri-atla"]
                 rc2, out2, err2 = self._calistir(komut, _zaman_asimi("korpus"))
                 adimlar["korpus"] = {"durum": "bitti" if rc2 == 0 else "hata", "rc": int(rc2),
                                     "not": self._kisa(err2 or out2), "zip": _son_korpus_zip(self.space)}
@@ -462,6 +463,10 @@ class OtonomIsleyici:
                     self._hata_isle("korpus", hata)
                     self._son_tur_yaz(t0, adimlar, "kismi")
                     return {"tamam": False, "asama": "korpus", "adimlar": adimlar, "hata": hata}
+            if kalan > 0:
+                self._hata_isle("grind", not_)
+                self._son_tur_yaz(t0, adimlar, "kismi")
+                return {"tamam": False, "asama": "grind", "adimlar": adimlar, "hata": not_}
             self._ardisik_hata = 0
             self._son_tur_yaz(t0, adimlar, "bitti")
             return {"tamam": True, "adimlar": adimlar, "sure_sn": round(time.monotonic() - t0, 1)}

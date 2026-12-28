@@ -28,6 +28,7 @@ import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+import zipfile
 from datetime import datetime
 from pathlib import Path
 
@@ -266,9 +267,29 @@ def ara_ntrs(sorgu, getir):
                     f"https://ntrs.nasa.gov/citations/{r.get('id')}", r.get("abstract"))
 
 
+def _esnek_getir(getir, url, zaman_asimi=40.0):
+    """getir(url, zaman_asimi) dener; tek argümanlı test sahtelerine tek argümanla düşer."""
+    try:
+        return getir(url, zaman_asimi)
+    except TypeError:
+        return getir(url)
+
+
 def ara_arxiv(sorgu, getir):
-    x = ET.fromstring(getir("https://export.arxiv.org/api/query?search_query="
-                            + _q(" AND ".join(f"all:{k}" for k in sorgu.split())) + f"&max_results={SORGU_BASINA}"))
+    """arXiv Atom API. Uç nokta yavaş/oynak: uzun zaman aşımı + 429/5xx/zaman aşımında kısa geri çekilmeli 2 tekrar."""
+    url = ("https://export.arxiv.org/api/query?search_query="
+           + _q(" AND ".join(f"all:{k}" for k in sorgu.split())) + f"&max_results={SORGU_BASINA}")
+    metin = None
+    for deneme in range(3):
+        try:
+            metin = _esnek_getir(getir, url, 40.0)
+            break
+        except Exception as e:
+            kod = getattr(e, "code", None)
+            if deneme == 2 or (kod is not None and kod not in (408, 425, 429, 500, 502, 503, 504)):
+                raise
+            time.sleep((3.0 if kod == 429 else 1.5) * (deneme + 1))
+    x = ET.fromstring(metin)
     a = {"a": "http://www.w3.org/2005/Atom"}
     for e in x.findall("a:entry", a):
         no = (e.findtext("a:id", "", a)).rsplit("/abs/", 1)[-1]
@@ -291,20 +312,46 @@ def ara_hal(sorgu, getir):
                         r.get("producedDateY_i"), et, kul, r.get("uri_s") or "", (r.get("abstract_s") or [""])[0])
 
 
+def zenodo_dosya_sec(files):
+    """Zenodo kaydının dosyalarından indirilebilir en iyi belgeyi seçer: (dosya | None).
+
+    Öncelik: PDF (en büyük) > diğer belgeler (docx/doc/odt/rtf/pptx/xlsx/epub/txt/md/tex/csv...) >
+    seçilmez. Boyutu MAKS_BAYT'ı aşan dosya aday yapılmaz (indirilemeyecek aday üretilmez).
+    """
+    en_iyi = None
+    for f in files or []:
+        if not isinstance(f, dict):
+            continue
+        link = ((f.get("links") or {}) or {}).get("self") or ""
+        ad = str(f.get("key") or "").lower()
+        boyut = int(f.get("size") or 0)
+        if not link or boyut > MAKS_BAYT:
+            continue
+        if ad.endswith(".pdf"):
+            oncel = 2
+        elif any(ad.endswith(u) for u in BELGE_UZANTILARI):
+            oncel = 1
+        else:
+            continue
+        anahtar = (oncel, boyut)
+        if en_iyi is None or anahtar > en_iyi[0]:
+            en_iyi = (anahtar, f)
+    return en_iyi[1] if en_iyi else None
+
+
 def ara_zenodo(sorgu, getir):
     d = json.loads(getir("https://zenodo.org/api/records?access_right=open&type=publication&q="
                          + _q(" ".join("+" + k for k in sorgu.split()))
                          + f"&size={SORGU_BASINA}"))
     for r in d["hits"]["hits"]:
         m = r.get("metadata") or {}
-        pdf = sorted((f for f in r.get("files") or [] if str(f.get("key")).lower().endswith(".pdf")),
-                     key=lambda f: -(f.get("size") or 0))
-        if pdf:
+        secili = zenodo_dosya_sec(r.get("files"))
+        if secili:
             et, kul = lisans_coz((m.get("license") or {}).get("id"))
             yazar = "; ".join(" ".join(reversed([p.strip() for p in str(c.get("name")).split(",")[:2]]))
                               for c in m.get("creators") or [])
-            yield _aday("Zenodo", pdf[0]["links"]["self"], m.get("title"), yazar, _yil(m.get("publication_date")), et, kul,
-                        f"https://zenodo.org/records/{r.get('id')}", m.get("description"))
+            yield _aday("Zenodo", secili["links"]["self"], m.get("title"), yazar, _yil(m.get("publication_date")),
+                        et, kul, f"https://zenodo.org/records/{r.get('id')}", m.get("description"))
 
 
 def ara_archive(sorgu, getir):
@@ -360,7 +407,12 @@ def adres_izinli(site: str, url: str, ek_hostlar=None) -> bool:
 
 
 def lisans_arxiv(sayfa_url, getir) -> tuple[str, str]:
-    no = re.sub(r"v\d+$", "", sayfa_url.rsplit("/abs/", 1)[-1])
+    """arXiv OAI kaydından lisans. sayfa_url: arxiv.org/abs/<id> ya da huggingface.co/papers/<id>."""
+    if "/abs/" in sayfa_url:
+        no = sayfa_url.rsplit("/abs/", 1)[-1]
+    else:
+        no = sayfa_url.rstrip("/").rsplit("/", 1)[-1]
+    no = re.sub(r"v\d+$", "", no)
     x = getir(f"https://oaipmh.arxiv.org/oai?verb=GetRecord&metadataPrefix=arXiv&identifier=oai:arXiv.org:{no}")
     m = re.search(r"<license>([^<]+)</license>", x)
     return lisans_coz(m.group(1) if m else "")
@@ -375,6 +427,214 @@ def archive_pdf(url, getir) -> str:
         raise ToplamaHatasi("kayıtta açık PDF yok")
     pdf.sort(key=lambda f: "text pdf" not in str(f.get("format")).lower())
     return f"{url}/{_q(pdf[0]['name'])}"
+
+
+# --------------------------------------------------------------------------- içerik türü (PDF dışı belgeler)
+# PDF dışındaki indirilebilir belgeler: metin tabanlı + ofis/kitap biçimleri. ZIP/arşiv/görsel gibi
+# belge sayılmayan ikililer de "kontrol" durumuna düşer (başlık otomatik doğrulanamaz; insan kararı).
+METIN_UZANTILARI = (".txt", ".md", ".tex", ".bib", ".csv", ".tsv", ".json", ".xml", ".rtf")
+BELGE_UZANTILARI = (".docx", ".doc", ".odt", ".rtf", ".pptx", ".ppt", ".xlsx", ".xls", ".ods", ".epub") \
+    + METIN_UZANTILARI
+_METIN_COZULEBILIR = METIN_UZANTILARI + (".docx", ".xlsx", ".pptx", ".epub", ".odt", ".ods", ".odp")
+_UZANTI_IPUCU = tuple(sorted(set(BELGE_UZANTILARI) | {
+    ".pdf", ".odp", ".xhtml", ".htm", ".html", ".odt", ".ods", ".odp", ".zip", ".tar", ".gz", ".tgz", ".bz2",
+    ".xz", ".7z", ".rar", ".png", ".jpg", ".jpeg", ".gif", ".tif", ".tiff", ".webp", ".svg"}, key=len, reverse=True))
+_ETIKET = {".pdf": "PDF", ".docx": "DOCX", ".doc": "DOC", ".odt": "ODT", ".ods": "ODS", ".odp": "ODP",
+           ".rtf": "RTF", ".pptx": "PPTX", ".ppt": "PPT", ".xlsx": "XLSX", ".xls": "XLS", ".epub": "EPUB",
+           ".zip": "ZIP", ".tar": "TAR", ".gz": "gzip", ".tgz": "gzip", ".bz2": "bzip2", ".xz": "xz",
+           ".7z": "7z", ".rar": "RAR", ".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".gif": "GIF",
+           ".tif": "TIFF", ".tiff": "TIFF", ".webp": "WEBP", ".svg": "SVG", ".html": "HTML sayfa",
+           ".htm": "HTML sayfa", ".xhtml": "HTML sayfa"}
+
+
+def uzanti_ipucu(url: str) -> str:
+    """URL yolundan olası dosya uzantısı (ör. .../files/rapor.docx/content → .docx; .../hal-12/document → '')."""
+    p = urllib.parse.urlsplit(str(url or "")).path
+    parcalar = [urllib.parse.unquote(x).lower() for x in p.split("/") if x][-2:]
+    for parca in reversed(parcalar):
+        if parca in ("content", "download", "document"):
+            continue
+        for uz in _UZANTI_IPUCU:
+            if parca.endswith(uz):
+                return uz
+        break
+    return ""
+
+
+def _metin_mi(bas: bytes) -> bool:
+    if bas.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return True
+    if b"\x00" in bas[:1024]:
+        return False
+    for kes in (b"", b"\x01", b"\x02", b"\x03"):
+        try:
+            (bas[:-len(kes)] if kes else bas).decode("utf-8")
+            return True
+        except UnicodeDecodeError:
+            continue
+    kontrol = sum(1 for b in bas if b < 9 or 13 < b < 32)
+    return kontrol <= max(1, len(bas) // 100)
+
+
+def _zip_turu(yol) -> tuple[str, str]:
+    try:
+        with zipfile.ZipFile(yol) as z:
+            adlar = set(z.namelist())
+            if "mimetype" in adlar:
+                try:
+                    mt = z.read("mimetype").decode("ascii", "ignore").strip()
+                except Exception:
+                    mt = ""
+                for anahtar, uz in (("application/epub+zip", ".epub"),
+                                    ("application/vnd.oasis.opendocument.text", ".odt"),
+                                    ("application/vnd.oasis.opendocument.spreadsheet", ".ods"),
+                                    ("application/vnd.oasis.opendocument.presentation", ".odp")):
+                    if mt.startswith(anahtar):
+                        return uz, _ETIKET[uz]
+            if any(a.startswith("word/") for a in adlar):
+                return ".docx", "DOCX"
+            if any(a.startswith("xl/") for a in adlar):
+                return ".xlsx", "XLSX"
+            if any(a.startswith("ppt/") for a in adlar):
+                return ".pptx", "PPTX"
+    except Exception:
+        pass
+    return ".zip", "ZIP"
+
+
+def icerik_turu(yol, ipucu: str = "") -> tuple[str, str]:
+    """İndirilen dosyanın ilk baytlarından gerçek türünü sez: (uzantı, etiket).
+
+    PDF → ('.pdf','PDF'). ZIP tabanlı belgeler → docx/xlsx/pptx/epub/odt/ods/odp; ZIP → ('.zip','ZIP').
+    Eski Office (OLE) → ipucuna göre .xls/.ppt, yoksa .doc. RTF, düz metin (ipucu metin uzantısıysa o,
+    yoksa .txt), HTML sayfası ('.html','HTML sayfa'), görseller, sıkıştırılmış arşivler, TAR.
+    Tanınmayan içerik: ('', 'bilinmeyen'); okunamayan: ('', 'okunamadı').
+    """
+    try:
+        with open(yol, "rb") as f:
+            bas = f.read(4096)
+    except OSError:
+        return "", "okunamadı"
+    if not bas:
+        return "", "boş dosya"
+    if bas.startswith(b"%PDF"):
+        return ".pdf", "PDF"
+    if bas.startswith((b"PK\x03\x04", b"PK\x05\x06")):
+        return _zip_turu(yol)
+    if bas.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
+        uz = ipucu if ipucu in (".xls", ".ppt", ".doc") else ".doc"
+        return uz, _ETIKET[uz]
+    if bas.lstrip()[:5].lower() == b"{\\rtf":
+        return ".rtf", "RTF"
+    if bas.lstrip()[:1] == b"<":
+        alt = bas[:4096].lower()
+        if ipucu == ".svg":
+            return ".svg", "SVG"
+        if alt.startswith(b"<?xml") and ipucu not in (".xhtml", ".htm", ".html"):
+            return ".xml", "XML"
+        if ipucu == ".xml" and b"<html" not in alt and b"<!doctype html" not in alt:
+            return ".xml", "XML"
+        return ".html", "HTML sayfa"
+    if bas.startswith(b"\x1f\x8b"):
+        return (".tgz" if ipucu == ".tgz" else ".gz"), "gzip"
+    if bas.startswith(b"BZh"):
+        return ".bz2", "bzip2"
+    if bas.startswith(b"\xfd7zXZ\x00"):
+        return ".xz", "xz"
+    if bas.startswith(b"7z\xbc\xaf\x27\x1c"):
+        return ".7z", "7z"
+    if bas.startswith(b"Rar!"):
+        return ".rar", "RAR"
+    if len(bas) > 262 and bas[257:262] == b"ustar":
+        return ".tar", "TAR"
+    if bas.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png", "PNG"
+    if bas.startswith(b"\xff\xd8\xff"):
+        return ".jpg", "JPEG"
+    if bas.startswith((b"GIF87a", b"GIF89a")):
+        return ".gif", "GIF"
+    if bas.startswith((b"II*\x00", b"MM\x00*")):
+        return ".tiff", "TIFF"
+    if bas.startswith(b"RIFF") and bas[8:12] == b"WEBP":
+        return ".webp", "WEBP"
+    if _metin_mi(bas):
+        uz = ipucu if ipucu in METIN_UZANTILARI else ".txt"
+        return uz, "metin"
+    return "", "bilinmeyen"
+
+
+def _xml_duz(metin: str) -> str:
+    return html.unescape(re.sub(r"<[^>]+>", " ", metin))
+
+
+def _zip_metin(yol, uzanti: str, sinir: int = 1_500_000) -> str:
+    parca, toplam = [], 0
+    try:
+        with zipfile.ZipFile(yol) as z:
+            adlar = z.namelist()
+            if uzanti == ".docx":
+                sec = [a for a in adlar if a == "word/document.xml" or re.match(r"word/(header|footer)\d*\.xml$", a)]
+            elif uzanti == ".xlsx":
+                sec = ["xl/sharedStrings.xml"] if "xl/sharedStrings.xml" in adlar else []
+                sayfalar = sorted((a for a in adlar if re.match(r"xl/worksheets/sheet\d+\.xml$", a)),
+                                  key=lambda a: int(re.search(r"(\d+)\.xml$", a).group(1)))
+                sec = sec + sayfalar[:2]
+            elif uzanti == ".pptx":
+                sec = sorted((a for a in adlar if re.match(r"ppt/slides/slide\d+\.xml$", a)),
+                             key=lambda a: int(re.search(r"(\d+)\.xml$", a).group(1)))
+            elif uzanti == ".epub":
+                sec = sorted(a for a in adlar if a.lower().endswith((".xhtml", ".html", ".htm")))
+            else:  # odt / ods / odp
+                sec = ["content.xml"] if "content.xml" in adlar else []
+            for a in sec:
+                if toplam >= sinir:
+                    break
+                try:
+                    with z.open(a) as f:
+                        ham = f.read(min(600_000, sinir - toplam))
+                except Exception:
+                    continue
+                parca.append(_xml_duz(ham.decode("utf-8", "replace")))
+                toplam += len(ham)
+    except Exception:
+        return ""
+    return re.sub(r"\s+", " ", " ".join(parca)).strip()
+
+
+def belge_metni(yol, uzanti: str) -> str:
+    """Başlık doğrulaması için PDF dışı belgeden metin çıkarır (stdblib; başarısızsa '')."""
+    try:
+        if uzanti in METIN_UZANTILARI:
+            with open(yol, "rb") as f:
+                ham = f.read(200_000)
+            metin = ham.decode("utf-8", "replace")
+            if uzanti == ".xml":
+                metin = _xml_duz(metin)
+            elif uzanti == ".rtf":
+                metin = re.sub(r"\\[a-z]+-?\d* ?|[{}]", " ", metin)
+            return re.sub(r"\s+", " ", metin).strip()
+        if uzanti in (".docx", ".xlsx", ".pptx", ".epub", ".odt", ".ods", ".odp"):
+            return _zip_metin(yol, uzanti)
+    except Exception:
+        return ""
+    return ""
+
+
+def indirme_basliklari(url: str):
+    """Collecting indirmeleri için siteye özel ek başlıklar (yoksa None).
+
+    HAL (hal.science ve alt alan adları) tarayıcı taklidi UA'ya Anubis bot doğrulama HTML'i döndürür;
+    Collecting'in kendi bildirdiği toplayıcı UA'sına ('bal-toplama/1.0') doğrudan PDF verir.
+    Doğrulama sayfası/captcha AŞILMAZ; yalnız açıkça bildirilen UA kullanılır.
+    """
+    try:
+        h = (urllib.parse.urlsplit(str(url or "")).hostname or "").lower()
+    except ValueError:
+        return None
+    if h == "hal.science" or h.endswith(".hal.science") or h.endswith(".archives-ouvertes.fr") \
+            or h == "archives-ouvertes.fr":
+        return {"User-Agent": UA, "Accept": "*/*"}
+    return None
 
 
 # --------------------------------------------------------------------------- iş
@@ -462,10 +722,13 @@ class Toplama:
         return s
 
     def _yaz(self):
+        # Windows: os.replace hedef dosya başka süreç/okuyucu tarafından kısa süre açıkken (ya da
+        # antivirüs tararken) PermissionError (WinError 5/32) verir → kısa aralıklarla yeniden dene.
         self.dizin.mkdir(parents=True, exist_ok=True)
         gec = self.yol.with_suffix(".tmp")
-        gec.write_text(json.dumps(self.v, ensure_ascii=False, indent=1), encoding="utf-8")
-        os.replace(gec, self.yol)
+        with self._kilit:
+            gec.write_text(json.dumps(self.v, ensure_ascii=False, indent=1), encoding="utf-8")
+            kv.replace_dayanikli(gec, self.yol)
 
     def _olay(self, metin):
         with self._kilit:
@@ -703,8 +966,9 @@ class Toplama:
             return
         tek.sort(key=lambda c: (c["durum"] == "elendi", -c.get("puan", 0), c["kullanim"] != "acik"))
         kalan = [c for c in tek if c["durum"] == "aday"]
-        # arXiv lisansı yalnız elemeyi geçen ilk 10 eser için okunur (servis istek aralığı istiyor)
-        for i, c in enumerate([c for c in kalan if c["site"] == "arXiv"][:10]):
+        # arXiv lisansı yalnız elemeyi geçen ilk 10 eser için okunur (servis istek aralığı istiyor);
+        # HuggingFace Papers kayıtları da arXiv makalesidir (sayfa_url .../papers/<id>), aynı OAI kaydı.
+        for i, c in enumerate([c for c in kalan if c["site"] in ("arXiv", "HuggingFace")][:10]):
             if i and self._dur.wait(1.5):
                 return
             try:
@@ -753,7 +1017,8 @@ class Toplama:
 
     # ---- indirme + doğrulama + teslim
     def _http_indir(self, url, hedef):
-        r = pbi._indir(url, hedef, pbi.Ayarlar(gelen_dir=hedef.parent, tekrar=1, maks_bayt=MAKS_BAYT), self._kapi)
+        r = pbi._indir(url, hedef, pbi.Ayarlar(gelen_dir=hedef.parent, tekrar=1, maks_bayt=MAKS_BAYT), self._kapi,
+                       basliklar=indirme_basliklari(url))
         return r["ok"], r.get("not") or ""
 
     def _indir_hepsi(self, sec):
@@ -770,10 +1035,15 @@ class Toplama:
             try:
                 self._bir_eser(c, gelen, shalar)
             except Exception as e:
-                c.update(durum="elle", **{"not": _temiz(e, 120) or type(e).__name__})
+                # Teslim tamamlandıktan sonra (ör. bildirim yazımı hata verdi) durum 'elle'ye dönmez.
+                if c.get("durum") != "teslim":
+                    c.update(durum="elle", **{"not": _temiz(e, 120) or type(e).__name__})
             with self._kilit:
                 say["n"] += 1
-                self._adim("indirme", "suruyor", f"{say['n']} / {len(sec)}")
+                try:
+                    self._adim("indirme", "suruyor", f"{say['n']} / {len(sec)}")
+                except OSError:
+                    pass
         with cf.ThreadPoolExecutor(3) as ex:
             list(ex.map(_bir, sec))
         if self._dur.is_set():
@@ -813,7 +1083,8 @@ class Toplama:
             "grind": ([sys.executable, str(sd / "kovan_grind.py"), "--space", str(self.space),
                        "--inbox", str(self.space / "inbox"), "--once"], OTONOM_SURE["grind"]),
             "pack": ([sys.executable, str(sd / "space_pack.py"), str(self.space)], OTONOM_SURE["pack"]),
-            "korpus": ([sys.executable, str(sd / "korpus_paketi.py"), "--space", str(self.space)], OTONOM_SURE["korpus"]),
+            "korpus": ([sys.executable, str(sd / "korpus_paketi.py"), "--space", str(self.space), "--eksikleri-atla"],
+                       OTONOM_SURE["korpus"]),
         }
 
     def _otonom_baslat(self):
@@ -955,24 +1226,62 @@ class Toplama:
                 qs = [(k, v) for k, v in urllib.parse.parse_qsl(u.query, keep_blank_values=True) if k != "api_key"]
                 qs.append(("api_key", anahtar))
                 ind_url = urllib.parse.urlunsplit((u.scheme, u.netloc, u.path, urllib.parse.urlencode(qs), u.fragment))
-        hedef = gelen / f"{c['id']}.pdf"
+        hedef = gelen / f"{c['id']}.part"   # içerik türü sezilene kadar uzantısız geçici ad
         ok, notu = self._indir_fn(ind_url, hedef)
         if not ok:
+            try:
+                hedef.unlink(missing_ok=True)
+            except OSError:
+                pass
             raise ToplamaHatasi(notu or "indirilemedi")
-        if not kv.pdf_basligi_gecerli(hedef):
-            raise ToplamaHatasi("inen dosya PDF değil")
-        bilgi, sha = kv.pdf_bilgi(hedef), kv.dosya_sha256(hedef)
-        c.update(dosya=str(hedef), sha256=sha, sayfa=bilgi["sayfa"])
+        # PDF dışındaki içerik de kabul edilir: gerçek tür ilk baytlardan sezilir (HTML sayfa = belge değil).
+        uzanti, etiket = icerik_turu(hedef, uzanti_ipucu(ind_url))
+        if etiket == "HTML sayfa":
+            try:
+                hedef.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise ToplamaHatasi("inen içerik belge değil (HTML sayfa)")
+        if not uzanti:
+            try:
+                hedef.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise ToplamaHatasi(f"inen içerik tanınamadı ({etiket})")
+        dosya = hedef.with_suffix(uzanti)
+        kv.replace_dayanikli(hedef, dosya)
+        sha = kv.dosya_sha256(dosya)
+        sayfa, bicim = None, etiket.lower()
+        if uzanti == ".pdf":
+            if not kv.pdf_basligi_gecerli(dosya):     # sezgi %PDF dedi; yine de doğrula
+                raise ToplamaHatasi("inen dosya PDF değil")
+            bilgi = kv.pdf_bilgi(dosya)
+            sayfa, ilk3, ilk8, dogrulanabilir = bilgi["sayfa"], bilgi["ilk3"], bilgi["ilk8"], True
+        elif uzanti in _METIN_COZULEBILIR:
+            metin = belge_metni(dosya, uzanti)
+            if len(metin.split()) >= 12:              # başlık doğrulaması için yeterli metin var
+                ilk3, ilk8, dogrulanabilir = metin[:9000], metin[:24000], True
+            else:
+                ilk3 = ilk8 = ""
+                dogrulanabilir = False
+        else:                                         # ZIP/arşiv/görsel/eski Office/ikili: metin çıkarılamaz
+            ilk3 = ilk8 = ""
+            dogrulanabilir = False
+        c.update(dosya=str(dosya), sha256=sha, sayfa=sayfa, bicim=bicim)
         with self._kilit:
             kopya = sha.lower() in shalar
             shalar.add(sha.lower())
         if kopya:
             c.update(durum="elendi", **{"not": "Aynı dosya kitaplıkta var"})
             return
-        karar, _ = pbi.kimlik_karari(c["eser"], c["yazar"], bilgi["ilk3"], bilgi["ilk8"])
+        if not dogrulanabilir:
+            c.update(durum="kontrol", **{"not": f"{etiket} belge indirildi; başlık otomatik doğrulanamadı"})
+            self._olay(f"Kontrol gerekiyor: {c['eser']}")
+            return
+        karar, _ = pbi.kimlik_karari(c["eser"], c["yazar"], ilk3, ilk8)
         if karar == "dogrulandi":
             self._teslim(c, karar)
-        elif karar == "reddedildi" and len(bilgi["ilk8"].split()) > 100:
+        elif karar == "reddedildi" and len(ilk8.split()) > 100:
             c.update(durum="elendi", **{"not": "Dosyanın içi başlıkla uyuşmuyor"})
             self._olay(f"Reddedildi, içerik başka: {c['eser']}")
         else:           # taranmış/okunamayan sayfa ya da yarım eşleşme: kullanıcı baksın
@@ -980,12 +1289,13 @@ class Toplama:
             self._olay(f"Kontrol gerekiyor: {c['eser']}")
 
     def _teslim(self, c, karar):
-        """Dosyayı inbox'a taşır, kimlik ve lisansını kimlikler.json'a yazar."""
+        """Dosyayı inbox'a taşır (uzantısı korunur), kimlik ve lisansını kimlikler.json'a yazar."""
         with self._kilit:
             kok = km.slugify(c["eser"])[:70].strip("-") or c["id"]
             inbox, slug, n = self.space / "inbox", kok, 2
-            while any(p.exists() for p in (inbox / f"{slug}.pdf", self.space / "cleaned" / slug,
-                                           self.space / "sources" / "raw" / f"{slug}.pdf")):
+            uzanti = Path(c["dosya"]).suffix.lower() or ".pdf"
+            while (any(inbox.glob(f"{slug}.*")) or (self.space / "cleaned" / slug).exists()
+                   or any((self.space / "sources" / "raw").glob(f"{slug}.*"))):
                 slug, n = f"{kok}-{n}", n + 1
             inbox.mkdir(parents=True, exist_ok=True)
             kim = self.space / "kimlikler.json"
@@ -996,9 +1306,16 @@ class Toplama:
                                       "kanit_sayfa": None, "durum": karar}
                 gec = kim.with_suffix(".json.tmp")
                 gec.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
-                os.replace(gec, kim)
-            os.replace(c["dosya"], inbox / f"{slug}.pdf")
+                kv.replace_dayanikli(gec, kim)      # Windows: okuyucu açıkken WinError 5 → kısa retry
+            kv.replace_dayanikli(c["dosya"], inbox / f"{slug}{uzanti}")
             c.update(durum="teslim", dosya=None, **{"not": ""})
-            self._adim("teslim", "bitti" if self.v["aktif"]["durum"] != "suruyor" else "suruyor",
-                       f"{sum(x['durum'] == 'teslim' for x in self.v['adaylar'])} eser")
-            self._olay(f"Kitaplık kuyruğuna eklendi: {c['eser']}")
+            # Bildirim yazımı başarısız olsa bile teslim tamamlanmıştır; durum 'elle'ye dönmez.
+            try:
+                self._adim("teslim", "bitti" if self.v["aktif"]["durum"] != "suruyor" else "suruyor",
+                           f"{sum(x['durum'] == 'teslim' for x in self.v['adaylar'])} eser")
+            except OSError:
+                pass
+            try:
+                self._olay(f"Kitaplık kuyruğuna eklendi: {c['eser']}")
+            except OSError:
+                pass

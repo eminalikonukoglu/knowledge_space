@@ -558,8 +558,13 @@ def dogrula(petek, kapsam_set: set, yasak_set: set | None = None, skill_metni: s
 # Üretim
 # --------------------------------------------------------------------------- #
 def korpus_uret(space, kapsam: str = "oto", hedef=None, sessiz: bool = False,
-                dogrula_zorunlu: bool = True) -> dict:
-    """Korpusu üretir (staging → doğrula → atomik yayım + zip). Rapor sözlüğü döner."""
+                dogrula_zorunlu: bool = True, eksikleri_atla: bool = False) -> dict:
+    """Korpusu üretir (staging → doğrula → atomik yayım + zip). Rapor sözlüğü döner.
+
+    eksikleri_atla=True: kapsamdaki (ör. Collecting ile yeni eklenmiş, henüz öğütülmemiş) bir eserin
+    cleaned/<eser>/<eser>.md dosyası yoksa hata vermek yerine o eserler korpusa alınmaz (uyarı yazılır);
+    kalan eserlerle korpus üretilir. Varsayılan False: eksik varsa KorpusHatasi (eski davranış).
+    """
     t0 = time.time()
     space = Path(space).expanduser().resolve()
     if not space.is_dir():
@@ -580,7 +585,19 @@ def korpus_uret(space, kapsam: str = "oto", hedef=None, sessiz: bool = False,
         yasak_set = {str(s) for s in kimlikler["eserler"].keys()} - kapsam_set
 
     eksik = [s for s in sorted(kapsam_set) if not (space / "cleaned" / s / f"{s}.md").is_file()]
-    if eksik:
+    if eksik and eksikleri_atla:
+        # Henüz işlenmemiş (inbox/kuyrukta bekleyen) eserler korpusa alınmaz; işlenmiş kalanlarla üretilir.
+        kapsam_set -= set(eksik)
+        yasak_set |= set(eksik)
+        # Uyarıya eser adları YAZILMAZ: manifest.json'a girer ve kapsam dışı slug taramasını (dogrula) takardı.
+        uyarilar.append(f"{len(eksik)} eser henüz işlenmedi (cleaned/<eser>/<eser>.md yok); korpusa alınmadı")
+        if not kapsam_set:
+            raise KorpusHatasi("kapsamdaki eserlerin hiçbiri henüz işlenmemiş (cleaned yok): " + ", ".join(eksik[:5]))
+        plan["paylasim"] = {**plan["paylasim"], "paylasilabilir_eser": len(kapsam_set)}
+        plan["kapsam_notu"] = (f"açık lisanslı eserler (yalnız kullanim=acik; {len(kapsam_set)} eser korpusa alındı; "
+                               f"{len(eksik)} eser henüz işlenmedi, korpusa alınmadı; kaynak petekte "
+                               f"{plan['paylasim'].get('disarida', 0)} eser kapsam dışı) — paylaşım için güvenli")
+    elif eksik:
         raise KorpusHatasi("kaynak petek eksik: cleaned/<eser>/<eser>.md yok: " + ", ".join(eksik[:5]))
     meta_k = space / "index" / "vector" / "_all.meta.jsonl"
     if not meta_k.is_file():
@@ -959,6 +976,8 @@ def main(argv=None) -> int:
     ap.add_argument("--hedef", default=None, help="korpus çıktı kökü (varsayılan: <petek>/outputs/korpus; "
                                                    "KOVAN_KORPUS_DIR)")
     ap.add_argument("--dogrula", action="store_true", help="doğrulamayı ayrıca yazdır (üretimde zaten zorunlu)")
+    ap.add_argument("--eksikleri-atla", action="store_true",
+                    help="cleaned dosyası henüz olmayan kapsam eserlerini korpusa almadan üret (kalanlarla)")
     ap.add_argument("--liste", action="store_true", help="korpusları listele (üretim yapmaz)")
     ap.add_argument("--json", action="store_true", help="raporu JSON yazdır")
     ap.add_argument("--sessiz", action="store_true")
@@ -974,7 +993,8 @@ def main(argv=None) -> int:
                       + (f" · HATA {k['hata']}" if k.get("hata") else ""))
         return 0
     try:
-        rapor = korpus_uret(args.space, kapsam=args.kapsam, hedef=args.hedef, sessiz=args.sessiz)
+        rapor = korpus_uret(args.space, kapsam=args.kapsam, hedef=args.hedef, sessiz=args.sessiz,
+                            eksikleri_atla=args.eksikleri_atla)
     except KorpusHatasi as e:
         print(f"HATA: {e}", file=sys.stderr)
         return 1

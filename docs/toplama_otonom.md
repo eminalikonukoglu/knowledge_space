@@ -207,3 +207,96 @@ korpus `outputs/korpus/` altında paylaşılabilir korpus zip'ini üretir (`docs
   denemez; ağ çağrısı yapılmaz.
 - **Kalıcılık:** `otonom` alanı `arastirma.json` ile saklanır; eski (alanları eksik) dosyalar okunurken
   tamamlanır. `kapat()` sonrası son `otonom` kaydı dosyada kalır, yeni iş başlayınca `None` olur.
+
+---
+
+## 8. Lead güncellemesi — 28 Aralık 2026 17:05–17:35: "İnmedi" (126 HAL) düzeltmesi, arXiv/HuggingFace, PDF dışı belgeler, Paylaş korpusu
+
+**Belirti (kullanıcı; "Difüzyon Modelleri Araştırma Kapsamı" işi):** 475 eser → 172 uygun → "İndirme 172/172"
+görünmesine karşın kitaplığa 43 eser girmişti; **126 HAL kaydı `elle` ("İnmedi")** ve notu "inen dosya PDF
+değil"; günlükte **`arXiv: 0 sonuç (HTTPError, bazı aramalar cevapsız)`**; HuggingFace diye bir kaynak yoktu;
+Paylaş'ta "Yeniden üret" hata veriyordu (aşağıda 6).
+
+### 8.1 Kök nedenler ve düzeltmeler
+
+1. **HAL — "inen dosya PDF değil" (126 kayıt):** `pdf_bul_ve_indir._indir` tarayıcı taklidi UA
+   (`Mozilla/5.0 … Chrome/126`) gönderiyordu; HAL (Anubis bot denetimi) bu UA'ya PDF yerine `text/html`
+   "Making sure you're not a bot!" sayfası döndürüyordu → `kv.pdf_basligi_gecerli` başarısız → `elle`.
+   Oysa HAL, Collecting'in kendi bildirdiği `bal-toplama/1.0` UA'sına doğrudan `%PDF` veriyor.
+   - `pdf_bul_ve_indir._indir(..., basliklar=None)`: çağıranın ek HTTP başlığı vermesine izin verir
+     (varsayılan davranış ve `pdf_bul_ve_indir` indiricisi değişmedi).
+   - `toplama.indirme_basliklari(url)`: `hal.science`, `*.hal.science`, `*.archives-ouvertes.fr` için
+     `{"User-Agent": "bal-toplama/1.0", "Accept": "*/*"}`; diğer hostlar `None`.
+   - `Toplama._http_indir`: `pbi._indir(..., basliklar=indirme_basliklari(url))`.
+   - **Doğrulama (canlı, 17:20–17:23):** 126 `elle` URL'sinin tamamı `bal-toplama/1.0` ile `%PDF-1.4`
+     döndü (126/126, 91,8 sn); panelden `POST /api/toplama {"islem":"indir","idler":[126 id]}` ile yeniden
+     indirildi: **121 teslim** + 5 geçici hata (aşağıda 4) → hata düzeltildikten sonra kalan 4 teslim,
+     1'i "Aynı dosya kitaplıkta var" (zaten teslim edilmişti) → **126/126 çözüldü**.
+2. **arXiv — 0 sonuç:** `_getir` 15 sn zaman aşımlıydı; `ara_arxiv` 429 (`Rate exceeded.`) ya da zaman
+   aşımında tekrar denemiyordu; `_kaynak_tara` üst üste 2 hatada kaynağı bırakıyordu.
+   - `ara_arxiv`: `_esnek_getir(getir, url, 40.0)` (uzun zaman aşımı; tek argümanlı test sahteleriyle
+     uyumlu), 429/408/425/5xx/zaman aşımında 3,0/6,0 sn (429) ya da 1,5/3,0 sn bekleyip toplam 3 deneme;
+     kalıcı 4xx (ör. 400) tekrar denenmez. Canlı (17:22): `ara_arxiv("denoising diffusion models")` →
+     10 aday (0,2 sn).
+3. **HuggingFace Papers — yeni kaynak (`toplama_kopru.ara_huggingface`):**
+   `https://huggingface.co/api/papers/search?q=<sorgu>&limit=10` → `{paper: {id (arXiv), title, summary,
+   authors, publishedAt}}`; aday `site="HuggingFace"`, PDF `https://arxiv.org/pdf/<id>`, sayfa
+   `https://huggingface.co/papers/<id>`, `izinli_hostlar=["arxiv.org"]`, lisans `Belirsiz/belirsiz`
+   (eleme sonrası ilk 10 arXiv/HuggingFace adayının lisansı arXiv OAI'den okunur; `lisans_arxiv` artık
+   `/papers/<id>` biçimini de çözer). `kaynaklar()` sırası: DOAJ, HuggingFace, [OpenAlex].
+   Canlı (17:22): 10 aday (0,4 sn). Aynı başlık arXiv kaynağından da gelirse tekilleştirmede ilk kaynak
+   (arXiv) kalır; HF, arXiv'ın döndürmediği/kaçırdığı makaleleri ekler.
+4. **Windows `os.replace` yarışı (5 geçici `elle`):** 126'lık toplu indirmede 4 öğe
+   `kimlikler.json.tmp → kimlikler.json`, 1 öğe `arastirma.tmp → arastirma.json` adımında
+   `[WinError 5] Erişim engellendi` aldı (Windows'ta hedef dosya bir okuyucu/antivirüs tarafından açıkken
+   `os.replace` PermissionError verir; panel `/api/durum` her yoklamada `kimlikler.json`'ı okuyor).
+   - `Toplama._yaz` ve `_teslim` artık `kaynak_veri.replace_dayanikli` kullanır (PermissionError'da ~2,7 sn
+     kısa aralıklı retry); `_teslim` içindeki bildirim yazımı (`_adim`/`_olay`) OSError'da yutulur, teslim
+     tamamlandıysa durum `elle`ye dönmez (`_bir` de `durum == "teslim"` ise üzerine yazmaz).
+   - Düzeltme sonrası kalan 5 kayıt yeniden indirildi: 4 `teslim`, 1 `elendi` ("Aynı dosya kitaplıkta
+     var"). **Son durum: 475 eser → 168 `teslim`, 2 `kontrol`, 305 `elendi` (303 konu dışı, 1 içerik
+     uyuşmuyor, 1 aynı dosya), 0 `elle`; inbox 169 PDF.**
+5. **PDF dışı belgeler de indirilip teslim edilebilir:**
+   - `toplama.icerik_turu(yol, ipucu)`: ilk baytlardan gerçek tür — `%PDF` → PDF; ZIP tabanlı
+     docx/xlsx/pptx/epub/odt/ods/odp; ZIP; OLE (.doc/.xls/.ppt); RTF; düz metin (.txt/.md/.tex/.bib/
+     .csv/.tsv/.json/.xml; URL ipucu varsa o uzantı); HTML sayfa; PNG/JPEG/GIF/TIFF/WEBP; gzip/bzip2/xz/7z/RAR/TAR.
+   - `toplama.belge_metni(yol, uzantı)` (stdlib): metin türleri + docx/xlsx/pptx/epub/odt/ods/odp
+     XML'inden başlık doğrulaması için metin çıkarır; `kimlik_karari` PDF ile aynı kuralla çalışır.
+   - `_bir_eser`: indirme `gelen/<id>.part` dosyasına yapılır → tür sezilir → `<id><uzantı>`'ya taşınır.
+     PDF aynı yoldan (`kv.pdf_bilgi`) doğrulanır. Metin/ofis/kitap türleri metin çıkarılabiliyorsa
+     (≥12 kelime) doğrulanır → `teslim` / `elendi` ("Dosyanın içi başlıkla uyuşmuyor") / `kontrol`;
+     metni çıkarılamayan ikililer (ZIP/arşiv/görsel/OLE) → `kontrol` ("ZIP belge indirildi; başlık
+     otomatik doğrulanamadı" — arayüzdeki "Yine de ekle" ile kitaplığa alınır). HTML sayfa → `elle`
+     ("inen içerik belge değil (HTML sayfa)") — bot doğrulama/iniş sayfaları belge sanılmaz.
+   - `_teslim`: dosyayı uzantısıyla `inbox/<slug><uzantı>` olarak taşır; slug çakışması `inbox/<slug>.*` ve
+     `sources/raw/<slug>.*` üzerinden denetlenir; `kimlikler.json` kaydı aynı alanlarla yazılır.
+   - `ara_zenodo`: PDF yoksa kayıttaki belge dosyalarını da (docx/doc/odt/rtf/pptx/xlsx/epub/txt/md/tex/
+     csv/tsv/json/xml) değerlendirir (`zenodo_dosya_sec`: en büyük PDF > en büyük belge; `MAKS_BAYT` üstü
+     dosya aday yapılmaz; ZIP/görsel gibi belge olmayan dosyalar seçilmez).
+   - Grinder intake zaten docx/txt/csv/html/epub vb. destekliyor; `inbox/<slug>.docx` gibi teslimler
+     doğrudan işlenir.
+6. **Paylaş / korpus — "yeni korpus oluşmuyor":** İki neden vardı:
+   - `korpus_uret` kapsamdaki (açık lisanslı) her eserin `cleaned/<eser>/<eser>.md` dosyasını şart koşuyor;
+     Collecting ile eklenen 128 açık eserin çoğu henüz öğütülmemişti (inbox'ta sırada) →
+     `KorpusHatasi: kaynak petek eksik: cleaned/... yok` → panelde "Üretilemedi".
+     Düzeltme: `korpus_uret(..., eksikleri_atla=False)` yeni parametre (varsayılan eski davranış). Panel
+     `/api/korpus/uret` ve `/api/korpus/indir` ile otonom işleyici `--eksikleri-atla` kullanır: henüz
+     işlenmemiş eserler korpusa alınmaz, kapsam notuna "N eser henüz işlenmedi, korpusa alınmadı" yazılır,
+     kalan işlenmiş eserlerle korpus üretilir (uyarıya eser adları yazılmaz; `dogrula` yasak-slug taraması
+     takılmasın diye).
+   - Otonom işleyici `pack` + `korpus` adımlarını yalnız inbox boşalınca çalıştırıyordu; inbox 169 öğe
+     olunca tur tamamlanınca (kısmi) atlanıyordu. Düzeltme: `tek_tur` tur ilerlediyse (inbox boşaldı ya da
+     zorla/boş turda yeni öğe geldi) kısmi kalsa bile `space_pack` + `korpus_paketi --eksikleri-atla`
+     çalıştırır; hiç ilerlemeyen turda (inbox'ta aynı öğeler) çalıştırmaz. `toplama._otonom_komutlar` da
+     `--eksikleri-atla` geçirir.
+   - Korpusun yeni eserleri içermesi için eserlerin öğütülmüş (cleaned + vector/graph/cards) olması
+     gerekir; 26 eserlik tur 9 bitince (convert → vector → graph → norm → cards → pack) korpus işlenmiş
+     eserlerle tazelenir; kalan 169 inbox öğesi bir sonraki turda işlenir.
+7. **Testler:** `tests/test_toplama.py` **49 test** (14 yeni: içerik türü tablosu, docx/epub/metin
+   çıkarma, HAL başlıkları, docx→teslim, txt uyuşmazlığı→elendi, HTML→elle + ZIP→kontrol + `al`,
+   PDF yolu, Windows replace retry, arXiv 429/zaman aşımı tekrarları, zenodo belge seçimi, `lisans_arxiv`
+   HF URL); `tests/test_toplama_kopru.py` **14 test** (HuggingFace + kaynak listesi);
+   `tests/test_otonom_isleyici.py` **27 test** (kısmi turda pack+korpus, zorla turda yeni öğe → korpus);
+   `tests/test_korpus_paketi.py` **9 test** (+1: `eksikleri_atla`); `tests/test_panel.py` **57 test**.
+   İlgili paket (otonom + korpus + toplama + köprü + panel) birlikte **156 test OK**;
+   `discover` toplam **1372 test**.
