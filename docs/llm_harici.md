@@ -174,3 +174,19 @@ eden iki mevcut test dosyası ilk turda etkilenmişti; ikisi de düzeltildi ve y
 Doğrulama: `KovanLLMFilesTestleri` 2 OK, `TestHariciLLMEntegrasyon` 7 OK; tam paket
 (`unittest discover -s tests -q`) yeşildir. Kalan sınır: yalnız Anthropic-uyumlu uç canlı
 doğrulandı; gateway ve OpenAI-uyumlu uç bu turda yalnız birim testleriyle kapsandı.
+
+## Güncelleme — 28 Aralık 2026 18:00: düşünen modelde `max_tokens` ve `KOVAN_LLM_THINKING`
+
+- **Bulgu (tur 9 graf çıkarımı):** `batch_extract.py` 25 batch'in 22'sinde
+  `hata:gecersiz yanit: metin blogu yok (max_tokens kucuk olabilir)` aldı; 5 parçalık ~17,6 bin
+  karakterlik promptlarda modelin `thinking` bloğu 4096 `max_tokens` sınırını tüketince `text` bloğu
+  hiç gelmiyor. Aynı gerçek batch (ölçüm): `max_tokens=4096` → hata (50,5 sn); `max_tokens=16384` →
+  OK, 5 chunk (149,4 sn).
+- **Yeni ortam değişkeni `KOVAN_LLM_THINKING=disabled`:** Anthropic gövdesine
+  `"thinking": {"type": "disabled"}` eklenir (yalnız `anthropic` protokolü; boş/"default" → parametre
+  gönderilmez, eski davranış). Uç bu parametreyi destekliyor: aynı batch `thinking=disabled` ile
+  19,7 sn (4096) / 9,5 sn (16384), yanıtta yalnız `text` bloğu. Görsel tasviri (`gorsel_donustur`)
+  bu ayarla 7,1 sn'de metin döndürdü.
+- **`.env` (bu makine):** `KOVAN_LLM_MAX_TOKENS=16384`, `KOVAN_LLM_THINKING=disabled`. Canlı doğrulama
+  (18:02): gerçek graf batch'i 27,3 sn'de OK (5/5 chunk). `tests/test_kovan_llm.py` 30 test OK
+  (yeni test: `KOVAN_LLM_THINKING=disabled` gövdeye eklenir, varsayılan ve OpenAI protokolünde eklenmez).

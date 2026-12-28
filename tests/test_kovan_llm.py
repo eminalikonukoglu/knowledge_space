@@ -624,6 +624,19 @@ class HariciAnthropicTests(unittest.TestCase):
         self.assertIsNone(r["error"])
         self.assertEqual(state["istekler"][0]["govde"]["max_tokens"], 1234)
 
+    def test_thinking_disabled_env_govdeye_eklenir_varsayilan_yok(self):
+        with mock.patch.dict(os.environ, anthropic_env("https://ornek.test/deepseek"), clear=True):
+            _u, govde, _b = kl.KovanLLM()._harici_istek("selam")
+        self.assertNotIn("thinking", govde)                      # varsayilan: parametre gönderilmez
+        with mock.patch.dict(os.environ, anthropic_env("https://ornek.test/deepseek",
+                                                       KOVAN_LLM_THINKING=" Disabled "), clear=True):
+            _u, govde, _b = kl.KovanLLM()._harici_istek("selam")
+        self.assertEqual(govde["thinking"], {"type": "disabled"})
+        self.assertEqual(govde["messages"], [{"role": "user", "content": "selam"}])
+        with mock.patch.dict(os.environ, openai_env("https://ornek.test/v1", KOVAN_LLM_THINKING="disabled"), clear=True):
+            _u, govde, _b = kl.KovanLLM()._harici_istek("selam")
+        self.assertNotIn("thinking", govde)                      # OpenAI protokolünde eklenmez
+
     def test_files_anthropic_icerik_bloklari(self):
         url, state = self.stub(mode="text_only", answer="gorsel yorumu")
         with mock.patch.dict(os.environ, anthropic_env(url + "/deepseek"), clear=True):

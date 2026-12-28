@@ -41,7 +41,13 @@ HARICI MOD (tasinabilir paket / kullanici kendi anahtari; OpenAI ya da Anthropic
     KOVAN_LLM_MODEL        model adi (varsayilan gpt-4o-mini)
     KOVAN_LLM_TIMEOUT      saniye (varsayilan 120)
     KOVAN_LLM_TEMPERATURE  sicaklik (varsayilan 0.2; OpenAI protokolu)
-    KOVAN_LLM_MAX_TOKENS   Anthropic max_tokens (varsayilan 4096; gecersiz/<=0 -> 4096)
+    KOVAN_LLM_MAX_TOKENS   Anthropic max_tokens (varsayilan 4096; gecersiz/<=0 -> 4096).
+                           Dusunen modellerde (ornek deepseek-v4.1-flash) thinking butcesi bu siniri
+                           tuketirse yanitta yalniz thinking blogu gelir ("metin blogu yok" hatasi):
+                           uzun promptlarda 16384 gibi buyuk deger ya da KOVAN_LLM_THINKING=disabled.
+    KOVAN_LLM_THINKING     "disabled" (anthropic govdesine {"thinking": {"type": "disabled"}} eklenir;
+                           dusunme adimini kapatir, yanit belirgin hizlanir) | bos/"default" (parametre
+                           gonderilmez; sunucu varsayilani)
   Donus: {"text": metin, "seconds": yuvarlak_sn, "error": None} veya hata durumunda
   istisna firlatmadan {"text": "", "seconds": ..., "error": "<etiket>"}:
     "http-<kod>: <kisa govde>" | "zaman asimi" | "baglanti hatasi: ..." |
@@ -204,6 +210,8 @@ class KovanLLM:
             self.timeout = HARICI_TIMEOUT_VARSAYILAN
         self.temperature = _harici_float("KOVAN_LLM_TEMPERATURE", HARICI_TEMPERATURE_VARSAYILAN)
         self.max_tokens = _harici_int("KOVAN_LLM_MAX_TOKENS", HARICI_MAX_TOKENS_VARSAYILAN, en_az=1)
+        # "disabled": Anthropic govdesine thinking.type=disabled eklenir (dusunme adimi kapanir).
+        self.thinking = (os.environ.get("KOVAN_LLM_THINKING", "") or "").strip().lower()
 
     # ------------------------------------------------------- harici mod (OpenAI / Anthropic)
     def _harici_url(self):
@@ -269,10 +277,14 @@ class KovanLLM:
     def _harici_istek(self, text, files=None):
         """Protokole gore (url, govde, basliklar) uretir (ag cagrisi yapmaz)."""
         if self.protokol == "anthropic":
-            return (self._anthropic_url(),
-                    {"model": self.model,
+            govde = {"model": self.model,
                      "max_tokens": self.max_tokens,
-                     "messages": [{"role": "user", "content": self._anthropic_icerik(text, files)}]},
+                     "messages": [{"role": "user", "content": self._anthropic_icerik(text, files)}]}
+            if getattr(self, "thinking", "") in ("disabled", "kapali", "off"):
+                # Dusunme adimini kapat: dusunen modellerde thinking butcesi max_tokens'i tuketip
+                # metin blogu uretmemesini (ve yavasligi) onler. Sunucu parametreyi desteklemezse yok sayar.
+                govde["thinking"] = {"type": "disabled"}
+            return (self._anthropic_url(), govde,
                     {"x-api-key": self.api_key,
                      "anthropic-version": ANTHROPIC_SURUM,
                      "Content-Type": "application/json"})
