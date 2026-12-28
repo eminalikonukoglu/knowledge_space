@@ -805,6 +805,8 @@ mesajıyla yazılmıştır. `kaynak_katalog.json` içindeki
 | 2026-12-28 16:00:45–16:01:40 | `ara "kimlik" --kaynak hathitrust --hathi-kimlik <değer> --limit 2 … --json` (ISBN, OCLC, LCCN, HTID; önekli/öneksiz) | Öneksiz kimlikler (ör. `9780262033848`, `676726872`, `2005053026`, `mdp.39015009725481`): **HTTP 400** `query '<değer>' is invalid`. Önekli `oclc:424023`: adaptör `tamam=true, getirilen=0, toplam_eslesme=0` (0,5 sn) — oysa aynı uca doğrudan GET, `000578050` ("Infinite series") kaydını döndürüyor | `…\ajan7_ara_hathi*.json` | **Bulgu:** HathiTrust Bib API yanıtı sorgu anahtarıyla sarılı (`{"oclc:424023": {"records": {...}, "items": [...]}}`); adaptör `data["records"]` bekliyor → 0 kayıt. Kimlik öneki (`oclc:` vb.) da zorunlu (bkz. §12.3) |
 | 2026-12-28 15:57:20 | `kaynaklar --json` | 16 adaptör: 9 P0 `varsayilan=true` + 7 P1 `varsayilan=false`; ayarlar: `eposta=false`, `openalex_key=false`, `s2_key=false`, `core_key=false`, `googlebooks_key=false`, `ncbi_key=false`, `isci=4`, `zaman_asimi=25`, `maks_pdf_mb=500`, `maks_diger_mb=100`, `onbellek=true`; `kota=[]`; çıktıda API anahtarı değeri yok | `…\ajan7_kaynaklar.json` | Çıkış 0; 8858 bayt; `gelen_dir=D:\kovan\gelen`, `kaynak_dir=D:\kovan\kaynak_toplama` |
 | 2026-12-28 15:58–15:59 | `KOVAN_CANLI_TEST=1` + geçici `KOVAN_KAYNAK_DIR` / `KOVAN_GELEN_DIR` ile `python -m unittest tests.test_kaynak_canli -v` | **1 test OK** (4,517 sn): 16 adaptör / 9 varsayılan doğrulandı; crossref + arxiv + europepmc canlı arama (limit 2) başarılı, `tamam=true`, crossref ≥1 kayıt; geçici `kt`/`gelen` dizinleri oluşmadı | komut çıktısı (bu günlük) | Çıkış 0; gerçek `D:\kovan` yollarına yazılmadı |
+| 2026-12-28 16:17 (lead) | `ara "hathitrust" --kaynak hathitrust --hathi-kimlik oclc:424023 --limit 2 --json` | **hathitrust ok (düzeltme sonrası):** `tamam=true`, `getirilen=1`, `baslik="Infinite series"`, `yil=1962`, `kosul=belirsiz`, `hukuki_durum=onizleme` | komut çıktısı (`docs/kaynak_toplama_dogrulama.md` §11) | Gerçek zarf + önek normalizasyonu düzeltmesi sonrası ilk canlı doğrulama |
+| 2026-12-28 16:41–16:42 (lead) | Geçici `KOVAN_KAYNAK_DIR` / `KOVAN_GELEN_DIR` (`…\Temp\ivmex\b8_smoke`) + `topla … --kaynak zenodo --indir --indirme-limiti 1 --json`: "bees pollination" (limit 3), "aeroelastic flutter wing" (limit 5), arXiv "phugoid longitudinal stability aircraft" (limit 2) | **Zenodo ok + indirme doğrulandı:** 1. koşu 3 kayıt (3 `acik`) → `gelen/…complementary-2020.txt` (2.621 bayt, sha256 aynı); 2. koşu 5 kayıt (5 `acik`) → `gelen/…superson-2024.pdf` (4.634.116 bayt, `%PDF-`, 29 sayfa, `kimlik_uyumu=true`, `durum=dogrulandi`). arXiv o an `zaman aşımı` (51,4 sn, 0 kayıt); Zenodo 530 ms | `…\Temp\ivmex\b8_smoke\gelen\`, `b8_smoke\kaynak\isler\<job>\indirilenler.json` | Canlı `D:\kovan\gelen`'e dokunulmadı; `.part` yok; `--onbellek-yok` kullanılmadı (`KOVAN_KAYNAK_ONBELLEK=0`) |
 
 Kullanılan komutlar (PowerShell, `runtime` klasöründen; tekrar üretilebilir):
 
@@ -824,9 +826,12 @@ $env:KOVAN_CANLI_TEST = "1"; $env:KOVAN_KAYNAK_DIR = "$env:TEMP\kt_smoke"; $env:
 Remove-Item Env:KOVAN_CANLI_TEST, Env:KOVAN_KAYNAK_DIR, Env:KOVAN_GELEN_DIR
 ```
 
-İndirme smoke'u (`topla … --indir`) bu oturumda ayrıca koşturulmadı (opt-in `test_kaynak_canli` yalnız
-`ara` yolunu kapsıyor); indirme akışı yerel HTTP sunucusuyla `tests.test_kaynak_indir` (30 test) ve
-`tests.test_kaynak_akis` (22 test) içinde doğrulanır.
+İndirme smoke'u (`topla … --indir`) 28 Ara 2026 16:41–16:42'de lead tarafından geçici
+`KOVAN_KAYNAK_DIR`/`KOVAN_GELEN_DIR` ile Zenodo üzerinde koşturuldu (tablo §12.1: 1 TXT + 1 PDF teslim,
+ikisi de `dogrulandi`); `kovan_grind --once` zinciri bu smoke'a dahil değildi. Çevrimdışı indirme akışı
+yerel HTTP sunucusuyla `tests.test_kaynak_indir` (30 test) ve `tests.test_kaynak_akis` (22 test) içinde
+doğrulanır. Ajan 7'nin 15:57–16:01 ölçümlerindeki HathiTrust bulgusu (satır 16:00:45) lead'in düzeltmesiyle
+kapanmıştır (satır 16:17).
 
 ### 12.2 Kaynak başına canlı sonuç (28 Aralık 2026)
 

@@ -410,6 +410,70 @@ class YarimKalanTest(Temel):
         self.assertEqual(d["pid"], 4242)
         self.assertIn("bekleyen", d)
 
+    def test_zaman_asimi_ortamdan_uzatilir(self):
+        from unittest import mock
+        varsayilan = float(oi.KOMUT_ZAMAN_ASIMI["grind"])
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("KOVAN_OTONOM_GRIND_TIMEOUT", None)
+            self.assertEqual(oi._zaman_asimi("grind"), varsayilan)
+        with mock.patch.dict(os.environ, {"KOVAN_OTONOM_GRIND_TIMEOUT": "21600"}):
+            self.assertEqual(oi._zaman_asimi("grind"), 21600.0)
+            self.assertEqual(oi._zaman_asimi("pack"), float(oi.KOMUT_ZAMAN_ASIMI["pack"]))
+        with mock.patch.dict(os.environ, {"KOVAN_OTONOM_GRIND_TIMEOUT": "abc"}):
+            self.assertEqual(oi._zaman_asimi("grind"), varsayilan)
+        with mock.patch.dict(os.environ, {"KOVAN_OTONOM_GRIND_TIMEOUT": "-5"}):
+            self.assertEqual(oi._zaman_asimi("grind"), varsayilan)
+        self._durum_yaz({"intake": {"ok": True}, "verify": {"ok": True}})
+        self.calistirici.davranis = {"kovan_grind.py": lambda k: (self._tam_yap(), (0, "ok", ""))[1],
+                                     "korpus_paketi.py": self._korpus_zip_uret}
+        with mock.patch.dict(os.environ, {"KOVAN_OTONOM_GRIND_TIMEOUT": "21600"}):
+            o = self._isleyici()
+            r = o.tek_tur(zorla=True, sebep="yarim")
+        self.assertTrue(r["tamam"], r)
+        self.assertEqual(self.calistirici.cagrilar[0]["timeout"], 21600.0)
+
+    def test_hata_sonrasi_geri_cekilme_dolunca_yarim_tur_yeniden_denenir(self):
+        # grind zaman aşımına uğramış: son_durum=hata, ardisik_hata=1, bekleme_sn>0; inbox boş, tur yarım.
+        self._durum_yaz({"intake": {"ok": True}, "verify": {"ok": True}})
+        deneme = {"n": 0}
+
+        def grind(_k):
+            deneme["n"] += 1
+            self._tam_yap()
+            return (0, "ok", "")
+
+        self.calistirici.davranis = {"kovan_grind.py": grind, "korpus_paketi.py": self._korpus_zip_uret}
+        o = self._isleyici()
+        o._ardisik_hata = 1
+        with o._kilit:
+            o.v.update(son_durum="hata", asama="grind", ardisik_hata=1, bekleme_sn=0.5, aktif=False,
+                       son_hata="zaman aşımı (10800 sn)")
+        o.basla()
+        try:
+            ok = self._bekle(lambda: o.durum()["son_durum"] == "bitti", 8.0)
+            self.assertTrue(ok, o.durum())
+            adlar = [c["ad"] for c in self.calistirici.cagrilar]
+            self.assertEqual(adlar, ["kovan_grind.py", "space_pack.py", "korpus_paketi.py"])
+            self.assertEqual(deneme["n"], 1)
+        finally:
+            o.durdur(2.0)
+
+    def test_hata_sonrasi_yarim_yoksa_bekler(self):
+        # Hata var, geri çekilme doldu ama yarım tur yok: grind kendiliğinden başlatılmaz.
+        self._durum_yaz({a: {"ok": True} for a in oi.ASAMA_SIRASI})
+        o = self._isleyici()
+        o._ardisik_hata = 1
+        with o._kilit:
+            o.v.update(son_durum="hata", asama="grind", ardisik_hata=1, bekleme_sn=0.0, aktif=False)
+        o.basla()
+        try:
+            import time as _t
+            _t.sleep(0.6)
+            self.assertEqual(self.calistirici.cagrilar, [])
+            self.assertEqual(o.durum()["son_durum"], "hata")
+        finally:
+            o.durdur(2.0)
+
 
 if __name__ == "__main__":
     unittest.main()

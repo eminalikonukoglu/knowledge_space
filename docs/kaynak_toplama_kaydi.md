@@ -138,7 +138,7 @@ tekrarlanmıştır. Canlı panel/grinder süreçleri çalışırken ölçülmü�
 | `python -m unittest tests.test_paket_modu.TestHariciLLMEntegrasyon` | 7 test OK | 3,099 sn | Harici LLM entegrasyonu (401 davranışı dahil) |
 | `python scripts/kaynak_topla.py kaynaklar --json` | 16 adaptör (9 P0 `varsayilan=true` + 7 P1), çıkış 0 | — | 8858 bayt; ayarlar: `eposta=false`, tüm API anahtarı bayrakları `false`, `isci=4`, `zaman_asimi=25`; çıktıda API anahtarı değeri yok |
 | Canlı kaynak smoke (16 adaptör, ayrıntı §5.2) | 11 adaptör yanıt verdi (10'unda kayıt var, biorxiv 0 eşleşme); 5 hata/atlama: openalex 429, semanticscholar 429, googlebooks 429, gutendex zaman aşımı, core anahtarsız atlandı; hathitrust adaptör kusuru (API 200, adaptör 0 kayıt) | ~46 sn (en uzun: doaj 45,8 sn) | Bkz. §5.2 ve `docs/kaynak_toplama_dogrulama.md` |
-| CI (`.github/workflows/ci.yml`) | **Bu oturumda koşulmadı / sonucu görülmedi** | — | Bulut CI sonucu bu kayda işlenmedi; yerel tam suite yeşil. Lead GitHub Actions sonucunu işlemeli |
+| CI (`.github/workflows/ci.yml`) | **OK** — CI #28, commit `9282157`, **başarılı** (28 Ara 2026, GitHub Actions) | 1 dk 48 sn | Lead güncellemesi: push sonrası bulut CI koşusu yeşil (§8) |
 
 Özet (bu kayıtta ölçülen): kaynak toplama tarafı **167 test** (166 OK + 1 opt-in atlandı; 8 dosya) +
 Collecting/otonom/LLM/panel/regresyon tarafı **158 test OK** (toplama 35 + köprü 12 + otonom 17 + LLM 29
@@ -245,7 +245,7 @@ Get-Item D:\kovan\spaces\aero-control\outputs\korpus\aero-control-korpus.zip | S
 | 2026-12-28 16:01:38 → 16:08:50 | Korpus paketi | `D:\kovan\spaces\aero-control\outputs\korpus\aero-control-korpus.zip` — **39.652.161 bayt**, mtime **2026-12-25 15:57:58** (bu koşuda henüz güncellenmedi) | `Get-Item` | İşlem bitmedi; `pack`/`korpus` adımları grind tamamlanınca çalışacak |
 | **2026-12-28 16:12:54** | **OLAY — süreç canlılık kontrolü (Ajan 7 hatası)** | **FAIL:** `os.kill(pid, 0)` Windows'ta hedef süreci sonlandırdığı için PID 29456 (`otonom_isleyici.py`), PID 11796 (`kovan_grind.py`) ve PID 15908 (`kovan_panel.py`) öldü; panel `http://127.0.0.1:8090` kapandı (port dinlemiyor); 26 PDF'lik iş 8/26'da kesildi. Yetim `marker_runner` (PID 33508→35228) 16:13:40'ta hâlâ canlı; `otonom_isleyici.lock` (pid 29456) ve `grind.lock` (pid 11796) bayat kaldı. Süreçler talimat gereği **yeniden başlatılmadı** | 16:13:40 `Get-Process`/`Get-NetTCPConnection`/`Get-CimInstance`; `grind.log` son satır 16:03:53 (`native-ok … 6.2 dk`); `otonom_isleyici.json` mtime 15:55:51; `aero-control-korpus.zip` 25 Ara 15:57:58, 39.652.161 bayt | Kurtarma adımları `docs/kaynak_toplama_dogrulama.md` §6.6'da; lead'in otonom işleyiciyi ve paneli yeniden başlatması gerekiyor |
 | — | Panel üzerinden yeni soru → indirme → otomatik işleme (uçtan uca) | **Bu oturumda canlıda yeni başlatılmadı** (canlı sürece dokunmama kuralı; yalnız GET) | — | Akış 28 Ara 2026'da başka bir oturumda başlatılmıştı ve 16:08:50'ye kadar sürüyordu (yukarıdaki satırlar); 16:12:54 olayıyla kesildi; yeni bir uçtan uca koşu için lead onayı gerekir |
-| — | CLI `topla --indir` → `gelen/` → `kovan_grind --once` | **Bu oturumda canlı indirme smoke'u koşturulmadı** | — | İndirme akışı yerel HTTP sunucusu + fixture'larla `test_kaynak_indir` (30) ve `test_kaynak_akis` (22) içinde doğrulanıyor; canlı indirme için geçici `KOVAN_KAYNAK_DIR`/`KOVAN_GELEN_DIR` ile `topla … --indir` koşulabilir |
+| 2026-12-28 16:42 (lead) | CLI `topla --indir` → `gelen/` (geçici dizinler) | **OK** — `KOVAN_KAYNAK_DIR`/`KOVAN_GELEN_DIR` = `…\Temp\ivmex\b8_smoke\{kaynak,gelen}`: "bees pollination" (Zenodo, limit 3) → 1 TXT (2.621 bayt) teslim; "aeroelastic flutter wing" (Zenodo, limit 5) → 1 PDF (4.634.116 bayt, 29 sayfa) teslim; ikisi de `dogrulandi`, sha256 dosya özetiyle aynı, `.part` yok, canlı `D:\kovan\gelen`'e dokunulmadı | `b8_smoke\gelen\`, `b8_smoke\kaynak\isler\<job>\indirilenler.json` | Ayrıntı §8; arXiv araması o an `zaman aşımı` (51,4 sn) verdi, Zenodo 530 ms |
 
 ## 6. Bilinen sınırlar
 
@@ -319,40 +319,32 @@ Ajan 7 tarafından tamamlananlar (28 Ara 2026):
 
 Lead'in yapması gerekenler:
 
-- [ ] **ACİL — 16:12:54 olayı (Ajan 7 hatası):** Otonom işleyici (PID 29456), `kovan_grind.py` (PID 11796)
-      ve panel (PID 15908) `os.kill(pid, 0)` çağrısıyla yanlışlıkla sonlandırıldı; iş 8/26'da kesildi,
-      panel 8090 kapandı, yetim `marker_runner` (PID 33508/35228) hâlâ canlı, `otonom_isleyici.lock`
-      (pid 29456) ve `grind.lock` (pid 11796) bayat. Önce yetim `marker_runner` ve bayat kilitler
-      konusunda karar ver, sonra otonom işleyiciyi ve paneli yeniden başlat; adımlar ve komutlar:
-      `docs/kaynak_toplama_dogrulama.md` §6.6. Windows'ta canlılık kontrolü için `os.kill(pid, 0)`
-      kullanılmamalı (`Get-Process -Id` / `OpenProcess`+`GetExitCodeProcess`).
-- [ ] **HathiTrust adaptörü:** Canlı API yanıt zarfını (`{sorgu: {records, items}}`) okuyacak ve kimliğe
-      önek ekleyecek düzeltme (kod: `scripts/kaynak_toplama/adaptorler/hathitrust.py` + fixture/test
-      güncellemesi); düzeltmeden sonra `kaynak_katalog.json` `hathitrust.durum` ve `son_dogrulama`
-      yeniden değerlendirilmeli.
-- [ ] **Otonom işleyici durum dosyası:** Panel içi işleyici ile bağımsız sürecin aynı
-      `otonom_isleyici.json` dosyasına yazmasını önle (kilit sahibi dışındakiler durumu ezmesin; panel
-      kilitliyse kayıtlı durumu göstersin) ve `otonom_isleyici.py --durum` komutunun kayıtlı durumu
-      birleştirmesini düzelt (kod: `scripts/otonom_isleyici.py`, `scripts/kovan_panel.py`; bu oturumda
-      kod dosyalarına dokunulmadı).
-- [ ] **Kesilen işi teyit et:** 28 Ara 2026 16:08:50 (ve 16:12:54) anlık görüntüsünde 26 PDF'den 8'i
-      bitmiş, 1'i işleniyor (`kernelized-activation-steering`), 17'si sıradaydı; `aero-control-korpus.zip`
-      hâlâ 25 Aralık 15:57:58 tarihliydi (39.652.161 bayt). Süreçler 16:12:54 olayıyla durdu; yeniden
-      başlattıktan sonra işin kaldığı yerden sürdüğünü, iş bitince `kuyruk` (`bitti=26`),
-      `otonom_isleyici` son durumunu, `korpus_paketi` çıktısını ve zip mtime/boyutunu kontrol et.
-- [ ] **`docs/llm_harici.md`:** Sonundaki "Bilinen açık noktalar (bu görevin dosya kapsamı dışı)" bölümü
-      kaldırılmalı/güncellenmeli (andığı iki test dosyası düzeltildi ve yeşil).
-- [ ] **MCP köprüsü için kalıcı test:** `tests/test_kaynak_mcp.py` (veya mevcut bir dosyaya) stdio JSON
-      testleri eklenmeli; `test_kaynak_guvenlik.py` `HARIC` kümesindeki `mcp_araclari.py` de gölge alan
-      adı taramasına alınmalı.
-- [ ] **İsteğe bağlı canlı smoke'lar:** Geçici `KOVAN_KAYNAK_DIR`/`KOVAN_GELEN_DIR` ile
-      `topla … --indir` (indirme), anahtar tanımlıysa OpenAlex/CORE/Semantic Scholar/Google Books ve
-      `ILETISIM_EPOSTASI` ile Unpaywall; sonuçlar `docs/kaynak_toplama.md` §12.1'e ve katalog
-      `son_dogrulama` alanlarına işlenmeli.
-- [ ] **CI:** GitHub Actions koşusu varsa sonucu bu kayda işle (bu oturumda görülmedi).
+- [x] **ACİL — 16:12:54 olayı (Ajan 7 hatası):** Kurtarıldı (lead, 16:17–16:25): yetim `marker_runner`
+      (PID 35228/33508) `Stop-Process` ile durduruldu, bayat `grind.lock` (pid 11796) ve
+      `otonom_isleyici.lock` (pid 29456) silindi, `grind_status.json` korundu; otonom işleyici v1.1
+      `yarim_kalmis_mi()` + `tek_tur(zorla=True, sebep="yarim")` ile tur 9'u 16:19:13'te kendisi
+      başlattı, panel 8090 yeni kodla açıldı. Ayrıntı: `docs/kaynak_toplama_dogrulama.md` §11.
+- [x] **HathiTrust adaptörü:** Düzeltildi (gerçek zarf + önek normalizasyonu; fixture/test güncel;
+      canlı `oclc:424023` → "Infinite series", 1962; katalog `son_dogrulama` güncel) — §8.
+- [x] **Otonom işleyici durum dosyası:** Düzeltildi (kilit sahibi olmayan kopya durum dosyasını ezmez;
+      `durum()` kilit sahibi başka süreçse onun durumunu gösterir; `--durum` kayıtlı gerçek durumu basar) — §8.
+- [ ] **Kesilen işi teyit et:** Kurtarma sonrası tur 9 (cycle 9, pid 37512) 16:19:13'te başladı; 16:39
+      anlık görüntüsü: 9/26 bitti, işleniyor `kvcmas-efficient-kv-cache-correction-for-shared-context-in-multi-agent`,
+      16 sırada; `aero-control-korpus.zip` hâlâ 25 Aralık 15:57:58 (39.652.161 bayt). İş bitince
+      `kuyruk` (`bitti=26`), `otonom_isleyici` son durumu, `korpus_paketi` çıktısı ve zip mtime/boyutu
+      kontrol edilecek (işlem arka planda sürüyor).
+- [x] **`docs/llm_harici.md`:** Son bölüm güncellendi (andığı iki test yeşil) — §8.
+- [x] **MCP köprüsü için kalıcı test:** `tests/test_kaynak_mcp.py` (9 test) eklendi;
+      `test_kaynak_guvenlik.py` `HARIC` kümesinden `mcp_araclari.py` çıkarıldı (artık taranıyor).
+      `test_kaynak_mcp` + `test_kaynak_guvenlik` birlikte 25 OK.
+- [x] **Canlı indirme smoke'u (`topla … --indir`):** Geçici `KOVAN_KAYNAK_DIR`/`KOVAN_GELEN_DIR`
+      (`…\Temp\ivmex\b8_smoke`) ile 28 Ara 2026 16:42'de koşturuldu (Zenodo: 1 TXT + 1 PDF teslim,
+      ikisi de doğrulandı) — ayrıntı tablo §5 ve §8. Anahtar gerektiren kaynaklar (OpenAlex/CORE/S2/Google
+      Books) ve `ILETISIM_EPOSTASI` ile Unpaywall denenmedi (anahtar/eposta tanımlı değil).
+- [x] **CI:** GitHub Actions CI #28 (commit `9282157`) **başarılı** (1 dk 48 sn).
 - [x] **Commit/push:** Değişiklikler ve yeni dosyalar lead tarafından `main` dalına commit + push edildi (§8).
 - [ ] **Anahtar rotasyonu:** `docs/llm_harici.md` güvenlik notundaki öneri geçerli — `.env`'deki
-      sağlayıcı anahtarı için rotasyon düşünülmeli.
+      sağlayıcı anahtarı için rotasyon düşünülmeli (kullanıcı "token aynı kalsın" dedi; karar kullanıcının).
 
 ---
 
@@ -376,9 +368,34 @@ Lead'in yapması gerekenler:
   iş dosyası listeleme/durum, stdio hata sözleşmesi) ve `mcp_araclari.py` güvenlik taramasına dahil
   edildi: `test_kaynak_mcp` + `test_kaynak_guvenlik` birlikte 25 OK; `discover` güncel toplam
   **1350 test** (B6 kapandı).
-- **Commit/push:** Bu değişiklikler lead tarafından `main` dalına commit + push edildi; `.env` (token)
-  `.gitignore` kapsamında dışarıda bırakıldı (266 aday dosyada token öneki taraması: 0 eşleşme).
-- **Açık kalanlar:** Canlı indirme smoke'u (B8), CI koşusu, anahtar rotasyonu (kullanıcı kararı; token
-  şimdilik aynı kaldı). 26 PDF'in işlenmesi devam ediyor; bitince pack + korpus otomatik çalışacak ve
+- **Commit/push:** Bu değişiklikler lead tarafından `main` dalına commit + push edildi (commit `9282157`);
+  `.env` (token) `.gitignore` kapsamında dışarıda bırakıldı (266 aday dosyada token öneki taraması: 0 eşleşme).
+- **CI:** Push sonrası GitHub Actions **CI #28** (commit `9282157`, `main`) **başarılı** — 1 dk 48 sn
+  (28 Ara 2026; GitHub Actions "All workflow runs" sayfasından okundu).
+- **Canlı indirme smoke'u (B8, 28 Ara 2026 16:42):** Geçici `KOVAN_KAYNAK_DIR`/`KOVAN_GELEN_DIR`
+  (`…\Temp\ivmex\b8_smoke\{kaynak,gelen}`, `KOVAN_KAYNAK_ONBELLEK=0`; canlı `D:\kovan\gelen`'e
+  dokunulmadı — son 10 dk içinde değişen dosya yok) ile `scripts/kaynak_topla.py topla … --kaynak zenodo
+  --indir --indirme-limiti 1 --json`:
+  - "bees pollination" (limit 3): 3 kayıt (3 `acik`), Zenodo 530 ms → 1 indirme:
+    `gelen/data-from-crop-pollination-services-complementary-2020.txt` (2.621 bayt, sha256
+    `9055b267…4d4b50` dosya özetiyle aynı, `.part` yok).
+  - "aeroelastic flutter wing" (limit 5): 5 kayıt (5 `acik`) → 1 indirme:
+    `gelen/cfd-based-comparison-of-flutter-effect-in-superson-2024.pdf` (4.634.116 bayt, `%PDF-`,
+    29 sayfa, `kimlik_uyumu=true`, `durum=dogrulandi`, not "indirildi ve doğrulandı (kimlik uyumu)",
+    sha256 `3bfeed67…c081cc5`).
+  - arXiv denemesi ("phugoid longitudinal stability aircraft", limit 2): o an `zaman aşımı` (51,4 sn,
+    `tamam=false`, 0 kayıt) — adaptör hatası değil, uç nokta yavaşlığı; görev `tamam=true` ile kapandı.
+  - `kovan_grind --once` zinciri bu smoke'ta koşturulmadı; teslim kutusu → dönüştürme akışı canlı
+    sistemdeki otomatik işleyiciyle ve `test_kaynak_akis` (22 test) ile doğrulanıyor.
+- **Otonom işleyici dayanıklılığı (v1.1+):** `KOVAN_OTONOM_GRIND_TIMEOUT` / `_PACK_TIMEOUT` /
+  `_KORPUS_TIMEOUT` ortam değişkenleri aşama zaman aşımını uzatır (`_zaman_asimi`; varsayılan
+  10800/900/1800 sn). `_dongu` düzeltmesi: inbox boşken grind zaman aşımına uğrar ya da hata verirse ve
+  tur yarım kalmışsa, geri çekilme süresi (`bekleme_sn`) dolunca `tek_tur(zorla=True, sebep="yarim")`
+  yeniden denenir (önceden `ardisik_hata` yüzünden "hata" durumunda takılı kalıyordu).
+  `tests/test_otonom_isleyici.py` **25 test OK** (3 yeni test: ortam zaman aşımı, hata sonrası yeniden
+  deneme, yarım tur yoksa bekleme); `tests/test_panel.py` **57 test OK**; `discover` toplam **1353 test**.
+- **Açık kalanlar:** Anahtar rotasyonu (kullanıcı kararı; token şimdilik aynı kaldı); anahtar
+  gerektiren canlı smoke'lar (OpenAlex/CORE/Semantic Scholar/Google Books, Unpaywall için
+  `ILETISIM_EPOSTASI`). 26 PDF'in işlenmesi devam ediyor; bitince pack + korpus otomatik çalışacak ve
   `aero-control-korpus.zip` mtime'ı güncellenecek. Önceki bölümlerdeki "Ajan 7 / lead" işaretli
   maddelerden yukarıda sayılanlar bu bölümle kapanmıştır; kalanlar geçerlidir.

@@ -15,6 +15,10 @@ Panel entegrasyonu: PanelSunucu bu sınıfı arka plan thread'i olarak başlatı
 durum `durum()` veya `<space>/outputs/logs/otonom_isleyici.json` üzerinden okunur.
 Tek başına: `python scripts/otonom_isleyici.py --space <petek> [--poll 5]`.
 
+Ortam: `KOVAN_OTONOM_GRIND_TIMEOUT` / `KOVAN_OTONOM_PACK_TIMEOUT` / `KOVAN_OTONOM_KORPUS_TIMEOUT`
+aşama zaman aşımlarını (sn) değiştirir (varsayılan 10800 / 900 / 1800); ör. çok görselli büyük
+PDF'lerin dönüştürme + graf turu 3 saati aşabiliyorsa `KOVAN_OTONOM_GRIND_TIMEOUT=21600`.
+
 Yalnız stdlib; ağ çağrısı yapmaz. Çalıştırılan komutlar kendi alt süreçlerinde koşar.
 """
 from __future__ import annotations
@@ -35,6 +39,23 @@ VARSAYILAN_POLL = 5.0
 KOMUT_ZAMAN_ASIMI = {"grind": 3 * 3600, "pack": 900, "korpus": 1800}
 # Öğütücünün bir turda tamamlaması beklenen aşamalar (grind_status.json'daki "status" hariç)
 ASAMA_SIRASI = ("intake", "verify", "convert", "vector", "graph", "norm", "cards", "pack")
+
+
+def _zaman_asimi(ad: str) -> float:
+    """Aşama zaman aşımı (sn): KOVAN_OTONOM_<AD>_TIMEOUT ortam değişkeni > KOMUT_ZAMAN_ASIMI.
+
+    Uzun süren (ör. çok sayıda görselli PDF) turlarda grind süresi ortamdan uzatılabilir:
+    KOVAN_OTONOM_GRIND_TIMEOUT=21600 gibi. Geçersiz/<=0 değer yok sayılır.
+    """
+    ham = (os.environ.get(f"KOVAN_OTONOM_{ad.upper()}_TIMEOUT") or "").strip()
+    if ham:
+        try:
+            sn = float(ham)
+            if sn > 0:
+                return sn
+        except ValueError:
+            pass
+    return float(KOMUT_ZAMAN_ASIMI[ad])
 
 
 # --------------------------------------------------------------------------- yardımcılar
@@ -398,7 +419,7 @@ class OtonomIsleyici:
                 self._guncelle(asama="grind")
                 komut = [self.python, str(self.scripts_dir / "kovan_grind.py"), "--space", str(self.space),
                          "--inbox", str(inbox), "--once"]
-                rc, out, err = self._calistir(komut, KOMUT_ZAMAN_ASIMI["grind"])
+                rc, out, err = self._calistir(komut, _zaman_asimi("grind"))
                 grind_rc = int(rc)
                 adimlar["grind"] = {"durum": "bitti" if rc == 0 else "hata", "rc": int(rc), "tur": tur,
                                     "not": self._kisa(err or out)}
@@ -429,11 +450,11 @@ class OtonomIsleyici:
             if self.otomatik_korpus:
                 self._guncelle(asama="pack")
                 komut = [self.python, str(self.scripts_dir / "space_pack.py"), str(self.space)]
-                rc, out, err = self._calistir(komut, KOMUT_ZAMAN_ASIMI["pack"])
+                rc, out, err = self._calistir(komut, _zaman_asimi("pack"))
                 adimlar["pack"] = {"durum": "bitti" if rc == 0 else "hata", "rc": int(rc), "not": self._kisa(err or out)}
                 self._guncelle(asama="korpus")
                 komut = [self.python, str(self.scripts_dir / "korpus_paketi.py"), "--space", str(self.space)]
-                rc2, out2, err2 = self._calistir(komut, KOMUT_ZAMAN_ASIMI["korpus"])
+                rc2, out2, err2 = self._calistir(komut, _zaman_asimi("korpus"))
                 adimlar["korpus"] = {"durum": "bitti" if rc2 == 0 else "hata", "rc": int(rc2),
                                     "not": self._kisa(err2 or out2), "zip": _son_korpus_zip(self.space)}
                 if adimlar["pack"]["durum"] == "hata" or adimlar["korpus"]["durum"] == "hata":
@@ -493,11 +514,16 @@ class OtonomIsleyici:
                             bekle = min(self.poll, 1.0)
                     else:
                         self._guncelle(bekleme_sn=max(0, float(self.v.get("bekleme_sn") or 0) - self.poll))
-                elif n <= 0 and not grinder_calisiyor(self.space) and not self._ardisik_hata and yarim_kalmis_mi(self.space):
-                    # Süreç yarıda ölmüş (ör. convert sırasında): inbox boş olsa da kalan aşamaları otomatik sürdür.
-                    self._guncelle(bekleyen=0)
-                    r = self.tek_tur(zorla=True, sebep="yarim")
-                    bekle = max(self.poll, 2.0) if r.get("tamam") else max(self.poll, float(self.v.get("bekleme_sn") or 30))
+                elif n <= 0 and not grinder_calisiyor(self.space) and yarim_kalmis_mi(self.space):
+                    # Süreç yarıda kalmış (ör. convert sırasında öldü ya da zaman aşımına uğradı): inbox boş
+                    # olsa da kalan aşamaları otomatik sürdür. Önceki deneme hata verdiyse geri çekilme
+                    # süresi (bekleme_sn) dolunca yeniden denenir; hata sonrası sonsuza dek takılı kalmaz.
+                    if self._ardisik_hata and float(self.v.get("bekleme_sn") or 0) > 0:
+                        self._guncelle(bekleme_sn=max(0, float(self.v.get("bekleme_sn") or 0) - self.poll))
+                    else:
+                        self._guncelle(bekleyen=0)
+                        r = self.tek_tur(zorla=True, sebep="yarim")
+                        bekle = max(self.poll, 2.0) if r.get("tamam") else max(self.poll, float(self.v.get("bekleme_sn") or 30))
                 elif self.v.get("son_durum") in ("suruyor",):
                     self._guncelle(aktif=False, son_durum="bekliyor", asama=None)
             except Exception as e:  # döngü asla çökmesin

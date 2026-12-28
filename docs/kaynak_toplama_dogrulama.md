@@ -502,7 +502,33 @@ kilitler yerinde. Kurtarma lead'in yeniden başlatmasına bağlıdır.
    `tests/test_kaynak_mcp.py` (9 test) eklendi ve `mcp_araclari.py` güvenlik taramasına dahil edildi:
    `test_kaynak_mcp` + `test_kaynak_guvenlik` birlikte 25 OK; `discover` güncel toplam **1350 test**
    (B6 kapandı).
-7. **Devam eden:** 26 PDF'in işlenmesi (cycle 9 convert; 8/26 bitmiş durumda) ve ardından pack + korpus
-   otomatik tamamlanacak; korpus zip mtime'ının güncellenmesi iş bitince teyit edilmeli. Kalan işler:
-   canlı indirme smoke'u (B8), CI koşusu, anahtar rotasyonu (kullanıcı kararı). B6 (MCP testleri) ve
-   commit/push bu turda tamamlandı.
+7. **Canlı indirme smoke'u (B8, 16:41–16:42):** Geçici `KOVAN_KAYNAK_DIR`/`KOVAN_GELEN_DIR`
+   (`…\Temp\ivmex\b8_smoke\{kaynak,gelen}`, `KOVAN_KAYNAK_ONBELLEK=0`) ile `kaynak_topla.py topla …
+   --kaynak zenodo --indir --indirme-limiti 1 --json` koşturuldu; canlı `D:\kovan\gelen`'e dokunulmadı:
+   - "bees pollination" (limit 3): 3 kayıt (3 `acik`), 1 indirme → `gelen/data-from-crop-pollination-services-complementary-2020.txt`
+     (2.621 bayt, sha256 `9055b267…4d4b50` dosya özetiyle aynı, `.part` yok).
+   - "aeroelastic flutter wing" (limit 5): 5 kayıt (5 `acik`), 1 indirme → `gelen/cfd-based-comparison-of-flutter-effect-in-superson-2024.pdf`
+     (4.634.116 bayt, `%PDF-`, 29 sayfa, `kimlik_uyumu=true`, `durum=dogrulandi`, sha256 `3bfeed67…c081cc5`).
+   - arXiv "phugoid longitudinal stability aircraft" (limit 2): o an `zaman aşımı` (51,4 sn, 0 kayıt) —
+     uç nokta yavaşlığı; görev `tamam=true` ile kapandı. `kovan_grind --once` zinciri bu smoke'a dahil
+     edilmedi (teslim → dönüştürme akışı canlı otomatik işleyiciyle ve `test_kaynak_akis` ile doğrulanıyor).
+8. **CI:** Push sonrası GitHub Actions **CI #28** (commit `9282157`, `main`) **başarılı** — 1 dk 48 sn
+   (GitHub Actions "All workflow runs" sayfası; 28 Ara 2026).
+9. **Otonom işleyici dayanıklılığı (v1.1+):** `KOVAN_OTONOM_GRIND_TIMEOUT` / `_PACK_TIMEOUT` /
+   `_KORPUS_TIMEOUT` ortam değişkenleri aşama zaman aşımını uzatır (`_zaman_asimi`; varsayılan
+   10800/900/1800 sn). `_dongu`: inbox boşken grind zaman aşımına uğrar ya da hata verirse ve tur yarım kalmışsa geri
+   çekilme (`bekleme_sn`) dolunca `tek_tur(zorla=True, sebep="yarim")` yeniden denenir (önceden
+   `ardisik_hata` yüzünden "hata"da takılı kalıyordu). `tests/test_otonom_isleyici.py` **25 OK** (3 yeni
+   test), `tests/test_panel.py` **57 OK**, `discover` toplam **1353 test**. Not: 16:19'da başlatılan
+   canlı işleyici bu değişiklikten önceki kodu yüklü taşır; 3 saatlik grind zaman aşımı (19:19:13) dolarsa
+   kurtarma planı: `grind_status.json` + `otonom_isleyici.jsonl` oku → yetim alt süreç kaldıysa durdur →
+   bayat `grind.lock` sil → yeni kodla işleyici (gerekirse `KOVAN_OTONOM_GRIND_TIMEOUT` ile) başlat;
+   `yarim_kalmis_mi` turu kaldığı yerden sürdürür.
+10. **Devam eden:** 26 PDF'in işlenmesi (cycle 9 convert). 16:39 anlık görüntüsü: 9/26 bitti;
+   16:46: 11/26 (`latent-communication-in-artificial-neural-networks` işleniyor). Kalan 15 PDF için
+   PyMuPDF taramasıyla kaba tahmin ~88 dk convert (bitiş ~18:12); ardından vector/graph/norm/cards/pack.
+   3 saatlik grind zaman aşımı 19:19:13'te dolar — graf aşaması uzarsa yukarıdaki kurtarma planı
+   uygulanır. İş bitince pack + korpus otomatik tamamlanacak; korpus zip mtime'ının güncellenmesi iş
+   bitince teyit edilmeli. Kalan işler: anahtar rotasyonu (kullanıcı "token aynı kalsın" dedi; karar
+   kullanıcının), anahtar gerektiren canlı smoke'lar. B6 (MCP testleri), B8 (indirme smoke'u), CI,
+   commit/push tamamlandı.
