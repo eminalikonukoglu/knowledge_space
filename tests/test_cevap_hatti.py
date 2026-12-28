@@ -1422,5 +1422,76 @@ class TestKabulDortSenaryo(CevapTemel):
         print("\nKABUL (sahte LLM):\n  " + "\n  ".join(satirlar))
 
 
+class TestCeviriOnbellek(unittest.TestCase):
+    """D9 (2026-12-28): sorgu başına kalıcı çeviri önbelleği (outputs/cache/ceviri_onbellek.json).
+
+    2. tur terimleri LLM çevirisinden gelir ve her çağrıda farklı örneklenebiliyordu (aynı soru için
+    cascade/cascaded, velocity/airspeed…). Aynı sorunun çevirisi önbellekten dönünce 2. tur terimleri
+    ve rerank skoru tekrarlı koşularda sabitlenir; LLM çağrısı da bir kez yapılır.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.kok = Path(self._tmp.name)
+        (self.kok / "config.yaml").write_text("query:\n  cache: true\n", encoding="utf-8")
+        self.cagri = []
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _sahte_llm(self, cevaplar):
+        cagri = self.cagri
+
+        class SahteLLM:
+            def __init__(self, *a, **k):
+                pass
+
+            def ask(self, prompt):
+                cagri.append(prompt)
+                if callable(cevaplar):
+                    return cevaplar(len(cagri) - 1)
+                return cevaplar
+
+        return SahteLLM
+
+    def test_ayni_soru_ikinci_kez_llm_cagirmaz(self):
+        cevap = {"text": "phugoid, longitudinal stability", "seconds": 0.01, "error": None}
+        with mock.patch("kovan_llm.KovanLLM", self._sahte_llm(cevap)):
+            t1 = HA.ceviri_terimleri("uçak kararlılığı nedir?", root=self.kok)
+            t2 = HA.ceviri_terimleri("uçak kararlılığı nedir?", root=self.kok)
+        self.assertEqual(t1, ["phugoid", "longitudinal", "stability"])
+        self.assertEqual(t2, t1)
+        self.assertEqual(len(self.cagri), 1)
+        p = self.kok / "outputs" / "cache" / "ceviri_onbellek.json"
+        self.assertTrue(p.is_file())
+        d = json.loads(p.read_text(encoding="utf-8"))
+        self.assertEqual(len(d), 1)
+        # başka soru → yeni LLM çağrısı; önbellek büyür
+        with mock.patch("kovan_llm.KovanLLM", self._sahte_llm(cevap)):
+            t3 = HA.ceviri_terimleri("başka bir soru", root=self.kok)
+        self.assertEqual(len(self.cagri), 2)
+        self.assertEqual(t3, t1)
+        self.assertEqual(len(json.loads(p.read_text(encoding="utf-8"))), 2)
+
+    def test_onbellek_kapali_llm_her_sefer(self):
+        cevap = {"text": "phugoid, stability", "seconds": 0.01, "error": None}
+        with mock.patch("kovan_llm.KovanLLM", self._sahte_llm(cevap)):
+            HA.ceviri_terimleri("uçak kararlılığı nedir?", root=self.kok, onbellek=False)
+            HA.ceviri_terimleri("uçak kararlılığı nedir?", root=self.kok, onbellek=False)
+        self.assertEqual(len(self.cagri), 2)
+        self.assertFalse((self.kok / "outputs" / "cache" / "ceviri_onbellek.json").exists())
+
+    def test_hata_onbelleklenmez_sonraki_cagri_yeniden_dener(self):
+        cevaplar = [{"text": "", "seconds": 0.01, "error": "http-500: x"},
+                    {"text": "phugoid, stability", "seconds": 0.01, "error": None}]
+        with mock.patch("kovan_llm.KovanLLM", self._sahte_llm(lambda i: cevaplar[i])):
+            self.assertIsNone(HA.ceviri_terimleri("hata sorusu", root=self.kok))
+            t = HA.ceviri_terimleri("hata sorusu", root=self.kok)
+        self.assertEqual(len(self.cagri), 2)
+        self.assertEqual(t, ["phugoid", "stability"])
+        p = self.kok / "outputs" / "cache" / "ceviri_onbellek.json"
+        self.assertEqual(len(json.loads(p.read_text(encoding="utf-8"))), 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

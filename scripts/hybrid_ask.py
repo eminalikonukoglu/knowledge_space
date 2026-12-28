@@ -32,7 +32,7 @@ Kullanim:
   py hybrid_ask.py --motor lightrag "soru" (LightRAG yedegi)
   py hybrid_ask.py --eval [--questions <yaml>] [--out <md>]
 """
-import argparse, asyncio, json, os, re, sys, time, unicodedata
+import argparse, asyncio, hashlib, json, os, re, sys, time, unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -63,6 +63,11 @@ CEVIRI_ISTEMI = (
     "3-8 kisa Ingilizce anahtar terime cevir. Yalnizca virgulle ayrilmis terimleri yaz; "
     "aciklama, numara veya tirnak ekleme.\nSORU: {q}\nTERIMLER:"
 )
+# D9 (2026-12-28): sorgu basina kalici ceviri onbellegi (LLM cevirisi tekrar orneklenmesin ->
+# 2. tur terimleri ve rr oynakligi azalir; LLM cagrisi tasarrufu). Cevap onbelleginden (cevap_onbellek.json)
+# ayri dosyadir: soguk cevap onbellegi temizliginde bu dosya SILINMEZ (ceviri sozlugu kalir).
+CEVIRI_ONBELLEK_DOSYA = Path("outputs") / "cache" / "ceviri_onbellek.json"
+CEVIRI_ONBELLEK_SINIR = 500
 # Turkce + Ingilizce yaygin soru/ilgi sozcukleri (FTS5 ve graf eslesmesinde gurultu olmasin)
 STOPWORDS = frozenset("""
 ve veya ile icin gibi ama fakat ancak cok daha en bir bu su o da de ki mi mu mı
@@ -466,8 +471,54 @@ def terim_ayikla(metin):
     return out
 
 
-def ceviri_terimleri(q):
-    """Turkce sorguyu KovanLLM ile Ingilizce arama terimlerine cevirir; hata/bos/zaman asimi -> None."""
+def _ceviri_onbellek_yolu(root=None):
+    return (Path(root) if root is not None else ROOT) / CEVIRI_ONBELLEK_DOSYA
+
+
+def _ceviri_onbellek_oku(root=None):
+    try:
+        p = _ceviri_onbellek_yolu(root)
+        if not p.is_file():
+            return {}
+        d = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _ceviri_onbellek_yaz(anahtar, terimler, root=None):
+    try:
+        p = _ceviri_onbellek_yolu(root)
+        d = _ceviri_onbellek_oku(root)
+        d[anahtar] = {"terimler": list(terimler), "zaman": time.strftime("%Y-%m-%dT%H:%M:%S")}
+        if len(d) > CEVIRI_ONBELLEK_SINIR:
+            for k in list(d.keys())[:len(d) - CEVIRI_ONBELLEK_SINIR]:
+                d.pop(k, None)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(p.name + f".tmp{os.getpid()}")
+        tmp.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, p)
+    except Exception:
+        pass
+
+
+def ceviri_terimleri(q, root=None, onbellek=None):
+    """Turkce sorguyu KovanLLM ile Ingilizce arama terimlerine cevirir; hata/bos/zaman asimi -> None.
+
+    D9 (2026-12-28): ayni soru icin LLM cevirisi `outputs/cache/ceviri_onbellek.json` dosyasindan
+    tekrar kullanilir (varsayilan: config.yaml query.cache acikken; `onbellek=False` kapatir).
+    Boylece 2. tur terimleri (ve rr) tekrarli kosularda degismez; ilk cevirisi alinamayan (hata)
+    sorgular onbelleklenmez, sonraki cagrida yeniden denenir.
+    """
+    ham_q = str(q or "").strip()
+    acik_mi = bool(_ayarlar(root).get("onbellek")) if onbellek is None else bool(onbellek)
+    anahtar = hashlib.sha256(ham_q.encode("utf-8")).hexdigest() if (acik_mi and ham_q) else None
+    if anahtar is not None:
+        kayit = _ceviri_onbellek_oku(root).get(anahtar)
+        if isinstance(kayit, dict) and isinstance(kayit.get("terimler"), list):
+            terimler = [str(t) for t in kayit["terimler"] if str(t).strip()]
+            if terimler:
+                return terimler
     try:
         from kovan_llm import KovanLLM
         r = KovanLLM().ask(CEVIRI_ISTEMI.format(q=q))
@@ -476,7 +527,10 @@ def ceviri_terimleri(q):
         metin = r.get("text")
         if not isinstance(metin, str) or not metin.strip():
             return None
-        return terim_ayikla(metin) or None
+        terimler = terim_ayikla(metin) or None
+        if terimler and anahtar is not None:
+            _ceviri_onbellek_yaz(anahtar, terimler, root=root)
+        return terimler
     except Exception:
         return None
 
@@ -719,7 +773,7 @@ def ikinci_tur(q, hits, root=None):
       rerank_ok     : reranker calisti mi
     """
     kok = Path(root) if root is not None else ROOT
-    ceviri = ceviri_terimleri(q)
+    ceviri = ceviri_terimleri(q, root=kok)
     terimler = arama_terimleri(q, ceviri)
     dis = _kullanilamaz(kok)
     uyarilar = []
