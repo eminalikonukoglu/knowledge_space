@@ -1,4 +1,4 @@
-# KOVAN Panel — hafif yerel arayüz (`scripts/kovan_panel.py`)
+# BAL (KOVAN paneli) — hafif yerel arayüz (`scripts/kovan_panel.py`)
 
 **Ne:** Tek dosyalık, stdlib tabanlı, çevrimdışı bir yerel web paneli: kuyruk (inbox), öğütücü durumu,
 kaynak kullanımı (CPU/RAM/sanal bellek/GPU/disk/süreçler + **kaynak geçmişi**), çıktı sayaçları
@@ -37,23 +37,36 @@ $env:PYTHONIOENCODING='utf-8'
 
 ## Sekmeler
 
-Üstte iki sekme vardır: **Petek** (aşağıdaki bölümler) ve **Collecting** (süren ya da sıradaki korpusun kaynak araştırması).
-Collecting menüsü: Araştırma (altı adım + son olaylar), Sıradakiler, Yöntemler, Bulunanlar.
+Üst menü işin akış sırasını izler; açılışta **Sor** gelir. Adres sekmeyi tutar (`#sor`, `#kitaplik`, `#collecting/sira` …).
 
-**Durum: yalnız arayüz.** Toplama işi henüz yazılmadı ve sunucu veri göndermiyor; ekranlar boş görünür, "Tasarımı örnek
-veriyle göster" düğmesi uydurma veriyi etiketli olarak açar. İş yazılınca `/api/durum` yanıtına şu alan eklenir:
+| Sekme | Ne yapılır |
+|---|---|
+| **Sor** | soru kutusu; soru **anahtar kelimelere ve araştırma konularına** ayrılır (konular tıklanarak seçilir), "Kaynak topla" Collecting'i başlatır; altında cevap (formüller MathML, atıf tıklanınca kaynak vurgulanır) |
+| **Collecting** | seçilen konular için açık kaynaklarda arama, eleme, onayla indirme, kimlik doğrulama; Bulunanlar, Sıradakiler, Kaynaklar, Olaylar |
+| **Kitaplık** | dosya / klasör / metin ekleme, kuyruk, tüm eserler (ad, yazar, sayfa, paylaşılabilir mi) ve arama |
+| **Paylaş** | korpusları indirme ve yeniden üretme |
+| **Sistem** | işlemci, RAM, sanal bellek, ekran kartı, disk; modelleri bellekten çıkarma; süreçler, geçmiş, son tur, çıktılar, katmanlar |
 
-```
-toplama: {
-  aktif: {ad, konu, durum: suruyor|sirada, baslangic, adimlar: {kapsam|arama|eleme|indirme|dogrulama|teslim: {durum, not}}},
-  sira: [{ad, konu, not}],
-  yontemler: [{ad, aciklama, durum, bulunan}],            # adım/yöntem durumu: bekliyor|suruyor|bitti|hata
-  bulunanlar: [{eser, site, yontem, lisans, durum, not}], # durum: aday|indiriliyor|dogrulandi|elle|elendi
-  gunluk: [{zaman, metin}]                                # en yeni üstte
-}
-```
+Kitaplık listesi `/api/durum → kitaplik` alanından gelir ve `cleaned/` altındaki **tüm** eserleri içerir
+(`ciktilar.kitaplar` yalnız manifest'teki paylaşılabilir eserlerdir).
 
-## Ekran bölümleri
+### Collecting (`scripts/toplama.py`)
+
+Adımlar: Kapsam → Arama → Eleme → **kullanıcı onayı** → İndirme → Doğrulama → Kitaplığa (`inbox/`).
+
+- **Kaynaklar (anahtarsız, açık erişim):** NASA NTRS, arXiv, HAL, Zenodo, Internet Archive (yalnız açık lisansı yazılı metinler).
+  Yalnız bu servislerin sunucularından, https ile indirilir; dosya başına üst sınır 200 MB.
+- **Eleme:** kitaplıkta olan başlıklar düşer; kalanları LLM puanlar (LLM yoksa sorgu kelimeleri). Açık lisanslı ve doğrudan
+  konuyla ilgili olanlar seçili gelir; "İndir" düğmesine basılmadan hiçbir dosya inmez.
+- **Doğrulama:** başlık/yazar PDF'in ilk sayfalarında aranır (`docs/kimlik.md`). Uymayan elenir, okunamayan "Kontrol gerekli" olur
+  ve ancak "Yine de ekle" ile kitaplığa girer.
+- **Lisans:** `kimlikler.json`'a `acik` / `kisisel` / `belirsiz` yazılır; son ikisi yalnız yerel aramada kullanılır, cevaplara girmez.
+  `kimlikler.json` olmayan petekte dosya oluşturulmaz.
+- **Kitaplığa giren dosya işlenmiş değildir:** kuyrukta bekler; öğütücüyü (`kovan_grind.py`) ayrıca çalıştırmak gerekir.
+- Durum `outputs/collecting/arastirma.json`, biten araştırmalar `outputs/collecting/gecmis/`.
+- API: `POST /api/ayir {soru}`; `POST /api/toplama {islem: baslat|indir|al|durdur|kapat|cikar, …}`; durum `/api/durum → toplama`.
+
+## Veri bölümleri ve kaynakları
 
 | Bölüm | Ne gösterir | Kaynak |
 |---|---|---|
@@ -62,7 +75,7 @@ toplama: {
 | **Çıktılar** | Eser, **Chunk**, Varlık, **İlişki (bağlantı)**, Kart, Sembol, Tablo, Slayt, Repo, Kod dosya/satır; tür dağılımı; sayfaya eşleşen kenar %; kart→sayfa %; dosya boyutları (chips) | `manifest.json` (v2; yoksa dosyalardan kaba sayım), `edge_pages.tsv`, `cards.pages.tsv`, dosya boyutları |
 | **Korpuslar** | sunulan petekler (mevcut petek + aynı üst klasördeki KOVAN petekleri): kapsam (acik / filtre-yok), eser, chunk, kart, zip MB, durum (hazır / güncel değil — Yenile / henüz üretilmedi); **İndir** (`<slug>-korpus.zip`: kökte `SKILL.md` + `<slug>-korpus/` klasörü — metinler, lexical indeks, kartlar, graf, `arac/space_explore.py`) ve **Yenile/Üret** düğmeleri | `korpus_paketi.py` (`<space>/outputs/korpus/`; `docs/korpus_paketi.md`) |
 | **Katmanlar** | metin, vector, graph, cards, symbols, tables, slides, repo_map, package — var/yok, sayı, yol | `manifest.json → layers` |
-| **Eserler** | tüm eserler (tür, chunk, sayfa, ham var mı) + anlık arama | `manifest.json → books` (yoksa `cleaned/`) |
+| **Eserler** | tüm eserler (ad, yazar, yıl, sayfa, paylaşılabilir mi) + anlık arama | `cleaned/` + `kimlikler.json` |
 
 Yenileme: tarayıcı 2,5 sn'de bir `GET /api/durum` çeker (tek JSON). Kuyruk yüzdesi = `eser / (eser + bekleyen)` × 100
 (bekleyen yoksa %100). `son_tur_yuzde` = son turda başarılı aşama / o turda denenmiş aşama (grinder çalışırken 8 aşamaya oran).

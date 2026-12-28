@@ -94,6 +94,23 @@ class DurumToplaTestleri(unittest.TestCase):
         self.assertTrue(all(a["durum"] == "ok" for a in k["asamalar"]))
         self.assertEqual(k["son_tur"]["cycle"], 4)
 
+    def test_kitaplik_tum_eserler(self):
+        """Kitaplık, manifest'te olmayan (paylaşılamaz) eserleri de kimlik bilgisiyle listeler."""
+        mf = self.sp / "manifest.json"
+        m = json.loads(mf.read_text(encoding="utf-8"))
+        m["books"] = m["books"][:1]
+        m["local_counts"] = {"books": 2, "chunks": 77}
+        mf.write_text(json.dumps(m), encoding="utf-8")
+        (self.sp / "kimlikler.json").write_text(json.dumps({"eserler": {
+            "kitap-a": {"baslik": "Kitap A", "yazar": "Yazar", "yil": 1999, "kullanim": "acik"}, "kitap-b": None}}),
+            encoding="utf-8")
+        d = kp.durum_topla(self.sp)
+        self.assertEqual(len(d["ciktilar"]["kitaplar"]), 1)
+        a, b = d["kitaplik"]["eserler"]
+        self.assertEqual((a["slug"], a["baslik"], a["kullanim"]), ("kitap-a", "Kitap A", "acik"))
+        self.assertEqual((b["slug"], b["baslik"]), ("kitap-b", None))
+        self.assertEqual(d["kitaplik"]["sayilar"]["chunks"], 77)
+
     def test_ciktilat_manifest_v2(self):
         d = kp.durum_topla(self.sp)
         c = d["ciktilar"]
@@ -377,7 +394,7 @@ class HttpTestleri(unittest.TestCase):
         kod, html_b = self._istek("/", anahtar=False)
         html = html_b.decode("utf-8")
         self.assertEqual(kod, 200)
-        self.assertIn("KOVAN Panel", html)
+        self.assertIn("<title>BAL</title>", html)
         self.assertIn("Kuyruğa ekle", html)
         self.assertIn("/api/durum", html)
         self.assertIn("Çıktılar", html)
