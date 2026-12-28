@@ -1,0 +1,26 @@
+{
+  "totalHits": 4,
+  "results": [
+    {
+      "id": "core-7001",
+      "title": "Synthetic CORE article on microplastics",
+      "authors": [{"name": "Core Author"}],
+      "yearPublished": 2021,
+      "publisher": "Example Repository",
+      "doi": "10.1000/core.7001",
+      "abstract": "A synthetic abstract about microplastics from a repository.",
+      "downloadUrl": "https://core.example.org/downloads/7001.pdf",
+      "sourceFulltextUrls": "https://core.example.org/downloads/7001.pdf",
+      "documentType": "research"
+    },
+    {
+      "id": "core-7002",
+      "title": "Synthetic CORE record without download",
+      "authors": [{"name": "NoFile Author"}],
+      "yearPublished": 2019,
+      "publisher": "Example Repository",
+      "doi": "10.1000/core.7002",
+      "abstract": "A synthetic record without a download link."
+    }
+  ]
+}

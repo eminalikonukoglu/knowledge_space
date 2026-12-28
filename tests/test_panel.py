@@ -3,6 +3,9 @@
 import io
 import json
 import os
+import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -336,6 +339,9 @@ class HttpTestleri(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.sp = _sentetik_space(Path(self._tmp.name))
         kp._CACHE.clear()
+        # Sentetik peteğin inbox'ı dolu: sunucunun otonom işleyicisi test sırasında gerçek grind başlatmasın.
+        self._otonom_kapali = mock.patch.dict(os.environ, {kp.OTONOM_ENV: "0"})
+        self._otonom_kapali.start()
         self.srv = kp.sunucu_kur(self.sp, "127.0.0.1", 0)
         self.anahtar = self.srv.anahtar
         self.port = self.srv.server_address[1]
@@ -349,6 +355,7 @@ class HttpTestleri(unittest.TestCase):
             self.srv.server_close()
         finally:
             self.thread.join(timeout=2)
+            self._otonom_kapali.stop()
             self._tmp.cleanup()
 
     def _url(self, yol):
@@ -429,6 +436,69 @@ class HttpTestleri(unittest.TestCase):
         kod, _ = self._istek("/api/olmayan", yontem="POST", veri=b"x")
         self.assertEqual(kod, 404)
 
+    def _json_post(self, yol, veri):
+        return self._istek(yol, json.dumps(veri).encode("utf-8"), {"Content-Type": "application/json"},
+                           yontem="POST")
+
+    def test_durum_otonom_isleyici_kapaliyken_none(self):
+        kod, govde = self._istek("/api/durum")
+        self.assertEqual(kod, 200)
+        d = json.loads(govde.decode("utf-8"))
+        self.assertIn("otonom_isleyici", d)
+        self.assertIsNone(d["otonom_isleyici"])
+
+    def test_toplama_baslat_anahtar_kelimeleri_iletir(self):
+        cagri = {}
+
+        class SahteToplama:
+            def baslat(self, konu, konular, anahtar_kelimeler=None):
+                cagri.update(konu=konu, konular=konular, anahtar_kelimeler=anahtar_kelimeler)
+                return {"sirada": False}
+
+            def durum(self):
+                return {"aktif": {"id": "is1", "durum": "suruyor"}, "bulunanlar": []}
+
+        self.srv.toplama = SahteToplama()
+        kelimeler = ["microplastics", "marine pollution", "sediment"]
+        konular = [{"ad": "Mikroplastik", "sorgu": "microplastics review"}]
+        kod, govde = self._json_post("/api/toplama", {"islem": "baslat", "konu": "Mikroplastikler",
+                                                      "konular": konular, "anahtar_kelimeler": kelimeler})
+        self.assertEqual(kod, 200, govde[:300])
+        y = json.loads(govde.decode("utf-8"))
+        self.assertTrue(y["ok"])
+        self.assertEqual(cagri, {"konu": "Mikroplastikler", "konular": konular, "anahtar_kelimeler": kelimeler})
+        self.assertEqual(y["toplama"]["aktif"]["id"], "is1")
+
+    def test_toplama_baslat_anahtar_kelimesiz_eski_cagri(self):
+        cagri = []
+
+        class EskiToplama:
+            def baslat(self, konu, konular):
+                cagri.append((konu, konular))
+                return {"sirada": True}
+
+            def durum(self):
+                return {}
+
+        self.srv.toplama = EskiToplama()
+        konular = [{"ad": "a", "sorgu": "b"}]
+        # anahtar_kelimeler yok → 2 argümanlı çağrı
+        kod, govde = self._json_post("/api/toplama", {"islem": "baslat", "konu": "k", "konular": konular})
+        self.assertEqual(kod, 200, govde[:300])
+        self.assertEqual(cagri[-1], ("k", konular))
+        self.assertTrue(json.loads(govde.decode("utf-8")).get("sirada"))
+        # liste değilse (bozuk veri) yine 2 argümanlı çağrı
+        kod, govde = self._json_post("/api/toplama", {"islem": "baslat", "konu": "k2", "konular": konular,
+                                                      "anahtar_kelimeler": "microplastics"})
+        self.assertEqual(kod, 200, govde[:300])
+        self.assertEqual(cagri[-1], ("k2", konular))
+        # eski imza + anahtar_kelimeler listesi → TypeError yakalanır, 2 argümanlı çağrıya düşülür
+        kod, govde = self._json_post("/api/toplama", {"islem": "baslat", "konu": "k3", "konular": konular,
+                                                      "anahtar_kelimeler": ["x"]})
+        self.assertEqual(kod, 200, govde[:300])
+        self.assertEqual(cagri[-1], ("k3", konular))
+        self.assertEqual(len(cagri), 3)
+
 
 class PanelGuvenlikTestleri(unittest.TestCase):
     """H11: Host/Origin denetimi, oturum anahtarı, boyut sınırı, yarım yükleme."""
@@ -437,6 +507,9 @@ class PanelGuvenlikTestleri(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.sp = _sentetik_space(Path(self._tmp.name))
         kp._CACHE.clear()
+        # Sentetik peteğin inbox'ı dolu: sunucunun otonom işleyicisi test sırasında gerçek grind başlatmasın.
+        self._otonom_kapali = mock.patch.dict(os.environ, {kp.OTONOM_ENV: "0"})
+        self._otonom_kapali.start()
         # H11 anahtar denetimi testleri: mekanizmayı açıkça etkinleştir (varsayılan artık KAPALI — araç modu)
         self.srv = kp.sunucu_kur(self.sp, "127.0.0.1", 0, max_boyut=256, sifre_gerekli=True)
         self.anahtar = self.srv.anahtar
@@ -451,6 +524,7 @@ class PanelGuvenlikTestleri(unittest.TestCase):
             self.srv.server_close()
         finally:
             self.thread.join(timeout=2)
+            self._otonom_kapali.stop()
             self._tmp.cleanup()
 
     def _url(self, yol):
@@ -847,6 +921,9 @@ class KorpusHttpTestleri(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.sp = _sentetik_space(Path(self._tmp.name))
         kp._CACHE.clear()
+        # Sentetik peteğin inbox'ı dolu: sunucunun otonom işleyicisi test sırasında gerçek grind başlatmasın.
+        self._otonom_kapali = mock.patch.dict(os.environ, {kp.OTONOM_ENV: "0"})
+        self._otonom_kapali.start()
         self.srv = kp.sunucu_kur(self.sp, "127.0.0.1", 0)  # varsayılan: şifre denetimi kapalı
         self.port = self.srv.server_address[1]
         self.thread = threading.Thread(target=self.srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
@@ -859,6 +936,7 @@ class KorpusHttpTestleri(unittest.TestCase):
             self.srv.server_close()
         finally:
             self.thread.join(timeout=2)
+            self._otonom_kapali.stop()
             self._tmp.cleanup()
 
     def _istek(self, yol, yontem=None, veri=None):
@@ -966,6 +1044,356 @@ class SpaceBulTestleri(unittest.TestCase):
         for parca in ("Kuyruk", "Kaynaklar", "Katmanlar", "Eserler", "api/yukle", "klasorSec", "webkitdirectory",
                       "Sanal bellek", "gecmisTbl", "gecmisiCiz", "CPU % (anlık)", "Korpuslar", "korpusTbl"):
             self.assertIn(parca, kp.SAYFA_HTML)
+
+
+def _js_denge(js: str) -> bool:
+    """node yoksa yedek JS denge denetimi: dize/yorumlar ayıklanıp (), {}, [] eşleşmesine bakılır."""
+    yigin, kapanis = [], {")": "(", "}": "{", "]": "["}
+    i, n = 0, len(js)
+    while i < n:
+        c = js[i]
+        if c == "/" and i + 1 < n and js[i + 1] == "/":
+            j = js.find("\n", i)
+            i = n if j < 0 else j + 1
+            continue
+        if c == "/" and i + 1 < n and js[i + 1] == "*":
+            j = js.find("*/", i + 2)
+            if j < 0:
+                return False
+            i = j + 2
+            continue
+        if c in "'\"`":
+            i += 1
+            while i < n and js[i] != c:
+                if js[i] == "\\":
+                    i += 1
+                i += 1
+            if i >= n:
+                return False
+            i += 1
+            continue
+        if c in "({[":
+            yigin.append(c)
+        elif c in ")}]":
+            if not yigin or yigin.pop() != kapanis[c]:
+                return False
+        i += 1
+    return not yigin
+
+
+class ArayuzYeniTestleri(unittest.TestCase):
+    """Sor düzenleme alanları, Bulunanlar toplu seçimi, otonom/sağlık görünümü ve JS sözdizimi."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.html = kp.sayfa_html_uret("test-anahtar")
+        m = re.search(r"<script>([\s\S]*?)</script>", cls.html)
+        assert m is not None, "<script> bloğu bulunamadı"
+        cls.js = m.group(1)
+
+    def test_sor_duzenleme_ogeleri(self):
+        for parca in ('id="ayKelimeGirdi"', 'id="ayKelimeEkle"', 'id="ayKonuAd"', 'id="ayKonuSorgu"',
+                      'id="ayKonuEkle"', 'id="aySayac"', 'id="ayKelime"', 'id="ayKonu"', 'id="ayDurum"',
+                      'id="btnTopla"', "<b>Anahtar kelimeler</b>", "<b>Araştırma konuları</b>",
+                      '<button id="ayKelimeEkle" type="button">Ekle</button>',
+                      '<button id="ayKonuEkle" type="button">Ekle</button>',
+                      "Kaynak topla", "LLM bağlı değil, konular sorudan alındı", "anahtar kelime", "seçili",
+                      "Yeni anahtar kelime", "Konu adı", "microplastics review; microplastics methods"):
+            self.assertIn(parca, self.html, parca)
+        self.assertIn("anahtar_kelimeler: ayrim.anahtar_kelimeler", self.js)
+        self.assertIn("AY_KELIME_EN_COK = 24", self.js)
+        self.assertIn("AY_KONU_EN_COK = 20", self.js)
+        self.assertIsNone(re.search(r"\.innerHTML\s*=", self.js))   # kullanıcı verisi innerHTML ile basılmaz
+
+    def test_bulunanlar_toplu_secim_ogeleri(self):
+        for parca in ('id="tTumunuSec"', 'id="tSecimiTemizle"', "Tümünü seç", "Seçimi temizle"):
+            self.assertIn(parca, self.html, parca)
+        # otomatik seçim tüm uygun/aday kayıtları alır; seçilebilirlik aday/elle/uygun
+        self.assertIn("x.uygun === true || x.durum === 'aday'", self.js)
+        self.assertIn("x.durum === 'aday' || x.durum === 'elle' || x.uygun === true", self.js)
+        self.assertIn("tSecIs !== a.id", self.js)
+
+    def test_otonom_ve_saglik_ogeleri(self):
+        for parca in ('id="tOtonom"', "otonom_isleyici", "otonomCiz(v, so)", "saglik",
+                      "disk_bos_gb", "llm_harici", "LLM harici/gateway", "Sağlık:",
+                      "Otomatik işleme tamamlandı", "Kitaplığa otomatik işlendi", "Grind", "Pack", "Korpus",
+                      "Otomatik işleyici çalışıyor", "aşama: ", "sorgu: "):
+            self.assertIn(parca, self.html, parca)
+        # Kuyruk: otonom açıkken eski "işleyici kapalı" metni yalnız otonom durumu yokken kullanılır
+        self.assertIn("function kuyrukOzetMetni(k, oi)", self.js)
+        for parca in ("Otomatik işleniyor", "işleyici otomatik başlatacak", "işleyici hatası",
+                      "işleyici kapalı"):
+            self.assertIn(parca, self.js, parca)
+        self.assertIn("if (!oi) return n + ' öğe bekliyor, işleyici kapalı';", self.js)
+
+    def test_js_sozdizimi(self):
+        node = shutil.which("node")
+        if node:
+            with tempfile.TemporaryDirectory() as t:
+                yol = Path(t) / "panel.js"
+                yol.write_text(self.js, encoding="utf-8")
+                r = subprocess.run([node, "--check", str(yol)], capture_output=True, text=True, timeout=60,
+                                   encoding="utf-8", errors="replace")
+                self.assertEqual(r.returncode, 0, "node --check hatası:\n" + (r.stderr or r.stdout or "")[:2000])
+        else:
+            self.assertTrue(_js_denge(self.js), "JS parantez/süslü parantez dengesi bozuk (node yok)")
+
+
+class PanelOtonomTestleri(unittest.TestCase):
+    """Sunucu düzeyindeki otonom işleyici: KOVAN_PANEL_OTONOM, PanelSunucu kurulumu, /api/durum, kapanış."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.sp = Path(self._tmp.name) / "bos-petek"   # inbox yok/boş: gerçek işleyici alt süreç çalıştırmaz
+        self.sp.mkdir(parents=True, exist_ok=True)
+        kp._CACHE.clear()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    @staticmethod
+    def _env(deger=None):
+        p = mock.patch.dict(os.environ, {}, clear=False)
+        p.start()
+        os.environ.pop(kp.OTONOM_ENV, None)
+        if deger is not None:
+            os.environ[kp.OTONOM_ENV] = deger
+        return p
+
+    @staticmethod
+    def _sahte_siniflar(kayit):
+        class SahteToplama:
+            def __init__(self, *a, **kw):
+                kayit.setdefault("toplama", []).append((a, kw))
+
+            def durum(self):
+                return {"aktif": None, "bulunanlar": [], "otonom": None, "saglik": {}}
+
+        class SahteOtonom:
+            def __init__(self, space, **kw):
+                kayit["otonom_kw"] = kw
+                kayit["otonom_space"] = Path(space)
+
+            def basla(self):
+                kayit["basla"] = kayit.get("basla", 0) + 1
+                return True
+
+            def durum(self):
+                return dict(kayit.get("durum", {"aktif": False, "son_durum": "bekliyor", "asama": None,
+                                                "bekleyen": 0, "sorgu": None, "son_tur": None}))
+
+            def durdur(self, zaman_asimi=5.0):
+                kayit["durdur"] = kayit.get("durdur", 0) + 1
+
+        return SahteToplama, SahteOtonom
+
+    def test_otonom_isle_acik_env_ayristirma(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(kp.OTONOM_ENV, None)
+            self.assertTrue(kp.otonom_isle_acik())
+            self.assertTrue(kp.otonom_isle_acik(None))
+            for deger in ("0", "false", "FALSE", "off", "Off", "hayir", "kapali"):
+                os.environ[kp.OTONOM_ENV] = deger
+                self.assertFalse(kp.otonom_isle_acik(), deger)
+            for deger in ("1", "true", "on", "evet", ""):
+                os.environ[kp.OTONOM_ENV] = deger
+                self.assertTrue(kp.otonom_isle_acik(), deger)
+        self.assertFalse(kp.otonom_isle_acik(False))
+        self.assertTrue(kp.otonom_isle_acik(True))
+
+    def test_varsayilan_acik_otonom_kurulur_toplama_otomatik_isle_almaz_ve_durur(self):
+        import toplama
+        import otonom_isleyici
+        kayit = {}
+        SahteToplama, SahteOtonom = self._sahte_siniflar(kayit)
+        p = self._env()   # env yok → varsayılan açık
+        try:
+            with mock.patch.object(toplama, "Toplama", SahteToplama), \
+                    mock.patch.object(otonom_isleyici, "OtonomIsleyici", SahteOtonom):
+                srv = kp.sunucu_kur(self.sp, "127.0.0.1", 0)
+                try:
+                    self.assertTrue(srv.otomatik_isle)
+                    self.assertIsInstance(srv.otonom, SahteOtonom)
+                    self.assertEqual(kayit.get("basla"), 1)
+                    self.assertEqual(kayit.get("otonom_space"), self.sp.resolve())
+                    self.assertEqual(kayit.get("otonom_kw", {}).get("poll"), kp.OTONOM_POLL)
+                    # toplama.Toplama YALNIZ (space) ile kurulur; otomatik_isle kwarg'ı GÖNDERİLMEZ
+                    self.assertEqual(len(kayit.get("toplama", [])), 1)
+                    a, kw = kayit["toplama"][0]
+                    self.assertEqual((len(a), kw), (1, {}))
+                    self.assertEqual(Path(a[0]).resolve(), self.sp.resolve())
+                    # panel kapanınca işleyici durdurulur (ikinci kapanışta tekrar çağrılmaz)
+                    srv.server_close()
+                    srv.server_close()
+                    self.assertEqual(kayit.get("durdur"), 1)
+                finally:
+                    srv.server_close()
+                self.assertEqual(kayit.get("durdur"), 1)
+        finally:
+            p.stop()
+
+    def test_env_ile_kapatilinca_otonom_none_ve_olusturulmaz(self):
+        import toplama
+        import otonom_isleyici
+        for deger in ("0", "false", "off"):
+            kayit = {}
+            SahteToplama, SahteOtonom = self._sahte_siniflar(kayit)
+            p = self._env(deger)
+            try:
+                with mock.patch.object(toplama, "Toplama", SahteToplama), \
+                        mock.patch.object(otonom_isleyici, "OtonomIsleyici", SahteOtonom):
+                    srv = kp.sunucu_kur(self.sp, "127.0.0.1", 0)
+                    try:
+                        self.assertFalse(srv.otomatik_isle, deger)
+                        self.assertIsNone(srv.otonom, deger)
+                        self.assertNotIn("basla", kayit, deger)
+                        self.assertNotIn("otonom_space", kayit, deger)   # işleyici hiç oluşturulmadı
+                    finally:
+                        srv.server_close()
+            finally:
+                p.stop()
+        # açık parametre env'i ezer
+        kayit = {}
+        SahteToplama, SahteOtonom = self._sahte_siniflar(kayit)
+        p = self._env("1")
+        try:
+            with mock.patch.object(toplama, "Toplama", SahteToplama), \
+                    mock.patch.object(otonom_isleyici, "OtonomIsleyici", SahteOtonom):
+                srv = kp.sunucu_kur(self.sp, "127.0.0.1", 0, otomatik_isle=False)
+                try:
+                    self.assertFalse(srv.otomatik_isle)
+                    self.assertIsNone(srv.otonom)
+                    self.assertNotIn("basla", kayit)
+                finally:
+                    srv.server_close()
+        finally:
+            p.stop()
+
+    def test_gercek_otonom_isleyici_bos_inboxla_baslar_ve_kapanista_durur(self):
+        import otonom_isleyici
+        p = self._env()
+        try:
+            srv = kp.sunucu_kur(self.sp, "127.0.0.1", 0)
+        finally:
+            p.stop()
+        try:
+            self.assertTrue(srv.otomatik_isle, srv.otonom_hata)
+            self.assertIsInstance(srv.otonom, otonom_isleyici.OtonomIsleyici)
+            d = srv.otonom.durum()
+            self.assertEqual(d["bekleyen"], 0)
+            self.assertFalse(d["aktif"])
+            self.assertIn(d["son_durum"], ("bekliyor", "bitti", "pasif"))
+        finally:
+            srv.server_close()
+        self.assertFalse(srv.otonom._is.is_alive())
+
+    def test_durum_ucu_otonom_isleyiciyi_dondurur(self):
+        import toplama
+        import otonom_isleyici
+        otonom_d = {"aktif": True, "son_durum": "suruyor", "asama": "grind", "bekleyen": 3,
+                    "sorgu": "Mikroplastikler", "son_tur": None, "son_hata": None, "bekleme_sn": 0,
+                    "adimlar": {"grind": None, "pack": None, "korpus": None}}
+        kayit = {"durum": otonom_d}
+        SahteToplama, SahteOtonom = self._sahte_siniflar(kayit)
+        p = self._env()
+        try:
+            with mock.patch.object(toplama, "Toplama", SahteToplama), \
+                    mock.patch.object(otonom_isleyici, "OtonomIsleyici", SahteOtonom):
+                srv = kp.sunucu_kur(self.sp, "127.0.0.1", 0)
+        finally:
+            p.stop()
+        th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        th.start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{srv.server_address[1]}/api/durum", timeout=15) as r:
+                d = json.loads(r.read().decode("utf-8"))
+            self.assertIn("otonom_isleyici", d)
+            self.assertEqual(d["otonom_isleyici"], otonom_d)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2)
+
+
+class KuyrukGorselTestleri(unittest.TestCase):
+    """Kuyruk işlenirken görselleştirme: aşama çipleri, ilerleme, öğe listesi."""
+
+    def _space(self, tmp, calisiyor=True):
+        sp = Path(tmp) / "petek"
+        logs = sp / "outputs" / "logs"
+        glog = "\n".join([
+            "2026-12-28 10:00:00 [tur 2] intake: alindi: eski.pdf -> sources/raw/eski.pdf (sha256=eee)",
+            "2026-12-28 10:00:01 [tur 3] intake: alindi: alpha.pdf -> sources/raw/alpha.pdf (sha256=aaa)",
+            "2026-12-28 10:00:01 [tur 3] intake: alindi: beta.pdf -> sources/raw/beta.pdf (sha256=bbb)",
+            "2026-12-28 10:00:01 [tur 3] intake: alindi: gamma.pdf -> sources/raw/gamma.pdf (sha256=ccc)",
+        ])
+        _yaz(logs / "grind.log", glog)
+        st = {"cycle": 3, "current_stage": "convert", "pid": os.getpid() if calisiyor else 99999999,
+              "updated_at": "2026-12-28T10:00:05",
+              "stages": {"intake": {"ok": True, "note": "alinan=3"}, "verify": {"ok": True, "note": "tamam"}}}
+        _yaz(logs / "grind_status.json", json.dumps(st))
+        if calisiyor:
+            _yaz(logs / "grind.lock", json.dumps({"pid": os.getpid()}))
+        _yaz(sp / "cleaned" / "alpha" / "alpha.md", "<!-- s.1 -->\nA")
+        return sp
+
+    def test_islenenler_ve_ilerleme_calisirken(self):
+        with tempfile.TemporaryDirectory() as t:
+            sp = self._space(t, calisiyor=True)
+            k = kp._kuyruk(sp)
+            self.assertTrue(k["grinder_calisiyor"])
+            self.assertEqual([x["slug"] for x in k["islenenler"]], ["alpha", "beta", "gamma"])  # eski tur (2) dışarıda
+            self.assertEqual([x["durum"] for x in k["islenenler"]], ["bitti", "isleniyor", "sirada"])
+            ip = k["ilerleme"]
+            self.assertEqual((ip["toplam"], ip["bitti"], ip["yuzde"], ip["asama"]), (3, 1, 33.3, "convert"))
+            self.assertTrue(ip["grinder_calisiyor"])
+            self.assertEqual(ip["isleniyor"], "beta")
+            self.assertEqual([a["ad"] for a in k["asamalar"]], ["intake", "verify", "convert"])
+            self.assertEqual(k["asamalar"][2]["durum"], "calisiyor")
+            self.assertIn("alpha", [x["slug"] for x in k["son_islenenler"]])
+
+    def test_calismiyorken_atlandi(self):
+        with tempfile.TemporaryDirectory() as t:
+            sp = self._space(t, calisiyor=False)
+            k = kp._kuyruk(sp)
+            self.assertFalse(k["grinder_calisiyor"])
+            self.assertEqual([x["durum"] for x in k["islenenler"]], ["bitti", "atlandi", "atlandi"])
+            self.assertFalse(k["ilerleme"]["grinder_calisiyor"])
+            self.assertIsNone(k["ilerleme"]["isleniyor"])
+
+    def test_devam_turunda_onceki_intake_ogeleri_korunur(self):
+        # Yarıda kalan turun devamı: yeni tur (4) intake'siz başlar; 26'lık liste önceki turdan gelmeli.
+        with tempfile.TemporaryDirectory() as t:
+            sp = self._space(t, calisiyor=True)
+            st = {"cycle": 4, "current_stage": "convert", "pid": os.getpid(),
+                  "updated_at": "2026-12-28T10:10:00", "stages": {"intake": {"ok": True}, "verify": {"ok": True}}}
+            _yaz(sp / "outputs" / "logs" / "grind_status.json", json.dumps(st))
+            _yaz(sp / "outputs" / "logs" / "grind.log",
+                 (sp / "outputs" / "logs" / "grind.log").read_text(encoding="utf-8")
+                 + "\n2026-12-28 10:10:00 [tur 4] verify: basliyor\n")
+            k = kp._kuyruk(sp)
+            self.assertEqual([x["slug"] for x in k["islenenler"]], ["alpha", "beta", "gamma"])
+            self.assertEqual([x["durum"] for x in k["islenenler"]], ["bitti", "isleniyor", "sirada"])
+            self.assertEqual(k["ilerleme"]["tur"], 3)
+            self.assertEqual(k["ilerleme"]["toplam"], 3)
+            self.assertEqual(k["ilerleme"]["yuzde"], 33.3)
+
+    def test_eski_log_yoksa_bos_alanlar(self):
+        with tempfile.TemporaryDirectory() as t:
+            sp = Path(t) / "bos"
+            (sp / "inbox").mkdir(parents=True)
+            (sp / "outputs" / "logs").mkdir(parents=True)
+            k = kp._kuyruk(sp)
+            self.assertEqual(k["islenenler"], [])
+            self.assertIsNone(k["ilerleme"])
+            self.assertEqual(k["son_islenenler"], [])
+
+    def test_html_ve_js_kuyruk_gorseli(self):
+        h = kp.sayfa_html_uret("x")
+        for parca in ("kuyrukAsama", "kuyrukIlerleme", "kuyrukBar", "kuyrukBarKutu", "kuyrukIslenenler", "kuyrukSon", "ky-asama", "ky-bar"):
+            self.assertIn(parca, h)
+        for parca in ("KY_ASAMA", "İşleniyor…", "isleniyor", "işleniyor: ", "Son işlenenler:"):
+            self.assertIn(parca, h)
 
 
 if __name__ == "__main__":

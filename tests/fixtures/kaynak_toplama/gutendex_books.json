@@ -1,0 +1,24 @@
+{
+  "count": 3,
+  "results": [
+    {
+      "id": 11,
+      "title": "Synthetic Gutenberg Classic",
+      "authors": [{"name": "Verne, Example"}],
+      "languages": ["en"],
+      "subjects": ["Fiction"],
+      "formats": {
+        "text/plain; charset=utf-8": "https://www.gutenberg.org/files/11/11-0.txt",
+        "application/epub+zip": "https://www.gutenberg.org/ebooks/11.epub.images",
+        "text/html": "https://www.gutenberg.org/files/11/11-h/11-h.htm"
+      }
+    },
+    {
+      "id": 12,
+      "title": "Synthetic Gutenberg Without UTF8",
+      "authors": [{"name": "Doe, Jane"}],
+      "languages": ["en"],
+      "formats": {"text/plain": "https://www.gutenberg.org/files/12/12.txt"}
+    }
+  ]
+}

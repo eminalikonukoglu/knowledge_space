@@ -1,0 +1,63 @@
+{
+  "hits": {
+    "total": 8,
+    "hits": [
+      {
+        "id": 5001,
+        "doi": "10.1000/zenodo.5001",
+        "metadata": {
+          "title": "Synthetic open dataset on microplastics",
+          "creators": [{"name": "Kaya, Deniz"}],
+          "publication_date": "2024-03-01",
+          "resource_type": {"type": "dataset"},
+          "description": "<p>Synthetic dataset description about microplastics.</p>",
+          "license": {"id": "cc-by-4.0"},
+          "keywords": ["microplastics", "dataset"],
+          "access_right": "open",
+          "publisher": "Zenodo"
+        },
+        "links": {
+          "self_html": "https://zenodo.org/records/5001",
+          "self": "https://zenodo.org/api/records/5001",
+          "doi": "https://doi.org/10.1000/zenodo.5001"
+        },
+        "files": [
+          {"key": "data.pdf", "size": 2048, "links": {"self": "https://zenodo.org/api/records/5001/files/data.pdf/content"}},
+          {"key": "notes.txt", "size": 100, "links": {"self": "https://zenodo.org/api/records/5001/files/notes.txt/content"}},
+          {"key": "big.zip", "size": 999999999, "links": {"self": "https://zenodo.org/api/records/5001/files/big.zip/content"}}
+        ]
+      },
+      {
+        "id": 5002,
+        "doi": "10.1000/zenodo.5002",
+        "metadata": {
+          "title": "Synthetic closed record",
+          "creators": [{"name": "Closed, Author"}],
+          "publication_date": "2023-01-01",
+          "resource_type": {"type": "publication", "subtype": "article"},
+          "access_right": "closed",
+          "publisher": "Zenodo"
+        },
+        "links": {"self_html": "https://zenodo.org/records/5002"},
+        "files": []
+      },
+      {
+        "id": 5003,
+        "doi": "10.1000/zenodo.5003",
+        "metadata": {
+          "title": "Synthetic open report without license",
+          "creators": [{"name": "Report, Author"}],
+          "publication_date": "2022-06-01",
+          "resource_type": {"type": "report"},
+          "access_right": "open",
+          "description": "A synthetic open report with no explicit license.",
+          "publisher": "Zenodo"
+        },
+        "links": {"self_html": "https://zenodo.org/records/5003"},
+        "files": [
+          {"key": "report.pdf", "size": 512, "links": {"self": "https://zenodo.org/api/records/5003/files/report.pdf/content"}}
+        ]
+      }
+    ]
+  }
+}

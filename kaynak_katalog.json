@@ -1,0 +1,888 @@
+{
+ "surum": "1.0",
+ "guncelleme": "2026-12-28",
+ "kaynaklar": [
+  {
+   "id": "openalex",
+   "ad": "OpenAlex",
+   "kategori": "makale (çok alanlı metadata + barındırılan içerik)",
+   "oncelik": "P0",
+   "durum": "rate_limited",
+   "son_dogrulama": "2026-12-28: GET https://api.openalex.org/works (search=microplastics, per_page=2, anahtarsız) → HTTP 429 Rate limit exceeded / Insufficient budget; 0 kayıt",
+   "kaynak_url": "https://api.openalex.org",
+   "aciklama": "Açık akademik grafik: metadata + OA PDF/TEI içerik",
+   "api": [
+    {
+     "yontem": "GET",
+     "url": "https://api.openalex.org/works",
+     "parametreler": [
+      "search: arama ifadesi",
+      "per_page: 1-100 (adaptör min(kalan, 100) gönderir)",
+      "mailto: ILETISIM_EPOSTASI (varsa; polite pool)",
+      "filter: is_oa:true; from_publication_date:YYYY-01-01; to_publication_date:YYYY-12-31; language:<dil>; type:<tür>|... (virgülle AND)"
+     ],
+     "not": "Yanıt JSON: results[], meta.count. OPENALEX_API_KEY varsa Authorization: Bearer başlığı gönderilir; URL'ye anahtar yazılmaz. Kanıt URL'si: https://api.openalex.org/works/{id}."
+    }
+   ],
+   "auth": {
+    "gerekli": false,
+    "env": ["OPENALEX_API_KEY", "ILETISIM_EPOSTASI"],
+    "baslik": "Authorization: Bearer <OPENALEX_API_KEY>",
+    "not": "OPENALEX_API_KEY önerilir (ücretsiz hesap); yoksa paylaşımlı kota nedeniyle 429 beklenir ve adaptör tek deneme yapar. mailto polite pool içindir. content_urls adayları (auth=openalex) indirilirken URL'ye api_key eklenir; maskele(url) loglarda *** gösterir."
+   },
+   "kota_notu": "Anahtarsız ortak günlük kota çok düşük (bu ağda 429); ücretsiz hesapla günde 1 USD. Arama çağrısı ~0,001 USD tahminiyle kota sayacına yazılır (onbellek.sqlite; yalnız başarılı 2xx yanıtlarda). KOVAN_KAYNAK_GUNLUK_BUTCE_USD (varsayılan 0,80) ayar/özet alanıdır; bu sürümde otomatik durdurma uygulanmaz. per_page 1-100.",
+   "tam_metin": {
+    "formatlar": ["pdf", "xml-tei"],
+    "adaylar": [
+     "best_oa_location.pdf_url → pdf, acik=true, saglayici=openalex_external",
+     "content_urls.pdf → pdf, acik=true, saglayici=openalex_content, auth=openalex",
+     "content_urls.grobid_xml → xml-tei, acik=true, saglayici=openalex_content, auth=openalex"
+    ],
+    "not": "Yalnız açık OA konumları aday olur. content_urls adayları OPENALEX_API_KEY ister (yoksa neden=anahtar-yok). İndirmede biçim önceliği PDF → TEI XML; TEI XML, jats.py ile Markdown'a çevrilir."
+   },
+   "lisans_notu": "best_oa_location.license veya primary_location.license → lisans.ifade (kaynak=openalex); sınıflandırma L1-L13'e göre: CC/PD → acik; lisanssız OA → kisisel; bilinmiyor → belirsiz.",
+   "ozel": false,
+   "ipuclari": [
+    "429: OpenAlex anahtarsız ortak günlük kota bitti (429); OPENALEX_API_KEY ayarla (ücretsiz hesap günde 1 USD).",
+    "403: OpenAlex içerik erişimi reddedildi (403): anahtar/kota; content_urls için OpenAlex kredisi.",
+    "400 (filter): filtre sözdizimini denetle (is_oa:true, from_publication_date:YYYY-MM-DD, language:xx, type:article|book|...).",
+    "abstract_inverted_index ters çevrilerek ozet üretilir (en fazla 4000 kar)."
+   ],
+   "testler": ["tests/test_kaynak_adaptorleri.py"],
+   "kaynakca": [
+    "scripts/kaynak_toplama/adaptorler/openalex.py",
+    "tests/fixtures/kaynak_toplama/openalex_works.json"
+   ]
+  },
+  {
+   "id": "crossref",
+   "ad": "Crossref",
+   "kategori": "makale/kitap/rapor DOI metadata",
+   "oncelik": "P0",
+   "durum": "active",
+   "son_dogrulama": "2026-12-28: GET https://api.crossref.org/works (query=microplastics, rows=2) → ok, 2 kayıt, toplam 29807 eşleşme",
+   "kaynak_url": "https://api.crossref.org",
+   "aciklama": "DOI metadata, lisans, yayıncı bağlantıları",
+   "api": [
+    {
+     "yontem": "GET",
+     "url": "https://api.crossref.org/works",
+     "parametreler": [
+      "query: arama ifadesi",
+      "rows: 1-100 (adaptör min(kalan, 100))",
+      "select: DOI,title,author,issued,type,URL,abstract,link,resource,container-title,publisher,license,is-referenced-by-count (sabit liste)",
+      "mailto: ILETISIM_EPOSTASI veya CROSSREF_MAILTO (varsa; polite pool)",
+      "filter: from-pub-date:YYYY-01-01; until-pub-date:YYYY-12-31; type:journal-article,proceedings-article|book|book-chapter|posted-content|..."
+     ],
+     "not": "Yanıt JSON: message.items[], message.total-results. Zaman aşımı en fazla 30 sn, 2 deneme."
+    }
+   ],
+   "auth": {
+    "gerekli": false,
+    "env": ["ILETISIM_EPOSTASI", "CROSSREF_MAILTO"],
+    "baslik": null,
+    "not": "API anahtarı yok; mailto ile polite pool."
+   },
+   "kota_notu": "Anahtarsız; mailto ile polite pool. rows 1-100; zaman aşımı en fazla 30 sn, 2 deneme.",
+   "tam_metin": {
+    "formatlar": ["pdf"],
+    "adaylar": [
+     "link[] içinde content-type application/pdf (veya URL .pdf) VE kayıtta CC/PD lisansı varsa → pdf, acik=true, saglayici=crossref_link"
+    ],
+    "not": "Lisanssız link aday olarak eklenmez; yalnız url alanına yazılır. Tam metin çoğunlukla yayıncı sayfasındadır."
+   },
+   "lisans_notu": "license[].URL → lisans_birlestir: creativecommons.org veya publicdomain/(zero|mark) tanınırsa acik aday; tanınmayan/çoklu lisans → belirsiz. acik_erisim yalnız CC/PD varsa true, aksi null.",
+   "ozel": false,
+   "ipuclari": [
+    "400: Crossref 400: select/filter alanı geçersiz olabilir.",
+    "429: Crossref 429: ILETISIM_EPOSTASI (mailto) ayarla; polite pool'a geç.",
+    "Yanıt yavaşsa zaman aşımı 30 sn'dir."
+   ],
+   "testler": ["tests/test_kaynak_adaptorleri.py"],
+   "kaynakca": [
+    "scripts/kaynak_toplama/adaptorler/crossref.py",
+    "tests/fixtures/kaynak_toplama/crossref_works.json"
+   ]
+  },
+  {
+   "id": "arxiv",
+   "ad": "arXiv",
+   "kategori": "ön baskı (fizik, matematik, bilgisayar, istatistik)",
+   "oncelik": "P0",
+   "durum": "active",
+   "son_dogrulama": "2026-12-28: GET https://export.arxiv.org/api/query (search_query=all:microplastics, max_results=2) → ok, 2 kayıt, toplam 115 eşleşme",
+   "kaynak_url": "https://arxiv.org",
+   "aciklama": "Ön baskılar (fizik, matematik, bilgisayar, istatistik)",
+   "api": [
+    {
+     "yontem": "GET",
+     "url": "https://export.arxiv.org/api/query",
+     "parametreler": [
+      "search_query: all:\"<ifade>\" (tırnaklı tek ifade)",
+      "start: 0",
+      "max_results: 1-200 (adaptör min(kalan, 200))"
+     ],
+     "not": "Yanıt Atom XML (entry, totalResults, link, arxiv:doi, arxiv:journal_ref, arxiv:license). Zaman aşımı 20-40 sn, 2 deneme."
+    }
+   ],
+   "auth": {
+    "gerekli": false,
+    "env": [],
+    "baslik": null,
+    "not": "API anahtarı yok."
+   },
+   "kota_notu": "Anahtarsız. Nazik kullanım: adaptör tek iş parçacığında sıralı istek atar (1 eşzamanlı istek); birden çok ifadede arama öncesi 3 sn bekleme (kodda). max_results 1-200; zaman aşımı 20-40 sn, 2 deneme.",
+   "tam_metin": {
+    "formatlar": ["pdf"],
+    "adaylar": [
+     "<link title=\"pdf\"> veya type=\"application/pdf\" → pdf, acik=true, saglayici=arxiv"
+    ],
+    "not": "rel=alternate link url olur; sürüm eki (vN) dis_kimlikler.arxiv içinde korunur."
+   },
+   "lisans_notu": "arxiv:license URL'si lisans.url'ye yazılır (ifade boşsa politika 'arXiv non-exclusive license' atar); arXiv dağıtım lisansı veya CC → L6/L3/L4; CC-ND tespit edilirse L5 (lisans_kisitli → belirsiz, otomatik inmez).",
+   "ozel": false,
+   "ipuclari": [
+    "429/503: arXiv geçici olarak yanıt vermedi (429/503); çağrılar arası birkaç saniye bekleyip tekrar dene.",
+    "Boş sonuç: search_query=all:\"ifade\" biçimi kullanılır; --tur preprint değilse adaptör boş döner."
+   ],
+   "testler": ["tests/test_kaynak_adaptorleri.py"],
+   "kaynakca": [
+    "scripts/kaynak_toplama/adaptorler/arxiv.py",
+    "tests/fixtures/kaynak_toplama/arxiv_feed.xml"
+   ]
+  },
+  {
+   "id": "europepmc",
+   "ad": "Europe PMC",
+   "kategori": "biyomedikal/yaşam bilimi makale",
+   "oncelik": "P0",
+   "durum": "active",
+   "son_dogrulama": "2026-12-28: GET https://www.ebi.ac.uk/europepmc/webservices/rest/search (query=microplastics, pageSize=2) → ok, 2 kayıt, toplam 33755 eşleşme",
+   "kaynak_url": "https://europepmc.org",
+   "aciklama": "Biyomedikal/yaşam bilimi metadata + JATS tam metin XML",
+   "api": [
+    {
+     "yontem": "GET",
+     "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/search",
+     "parametreler": [
+      "query: arama ifadesi",
+      "format: json",
+      "pageSize: 1-100",
+      "resultType: core"
+     ],
+     "not": "Yanıt JSON: resultList.result[], hitCount. Zaman aşımı 25 sn, 2 deneme."
+    },
+    {
+     "yontem": "GET",
+     "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/{PMCID}/fullTextXML",
+     "parametreler": ["PMCID: PMC + rakam (yol parametresi)"],
+     "not": "Açık erişimli ve inEPMC=Y kayıtlar için JATS XML tam metin adayı; jats.py → Markdown."
+    }
+   ],
+   "auth": {
+    "gerekli": false,
+    "env": [],
+    "baslik": null,
+    "not": "API anahtarı yok."
+   },
+   "kota_notu": "Anahtarsız; pageSize 1-100; arama 2 deneme. Tam metin XML bazen 500/timeout verir → retry; PDF render çoğu ağda 403.",
+   "tam_metin": {
+    "formatlar": ["xml-jats", "pdf"],
+    "adaylar": [
+     "https://www.ebi.ac.uk/europepmc/webservices/rest/{PMCID}/fullTextXML → xml-jats, acik=true, saglayici=europepmc (koşul: isOpenAccess=Y + pmcid + inEPMC=Y)",
+     "fullTextUrlList.fullTextUrl içinde documentStyle=pdf ve availabilityCode OA|F ise → pdf, acik=true, saglayici=europepmc",
+     "pmcid varsa ve lisans tanınıyorsa (ND değilse) zenginleştirme xml_adayi_ekle fullTextXML adayını ekler"
+    ],
+    "not": "JATS XML → temiz Markdown olarak gelen/<id>.md teslim edilir; ham XML iş klasöründe ham/ altına saklanır (--ham-sakla)."
+   },
+   "lisans_notu": "isOpenAccess=Y + lisans CC/PD → acik; isOpenAccess=N → yalnız metadata (belirsiz/abonelik_gerekli); lisanssız OA → kisisel.",
+   "ozel": false,
+   "ipuclari": [
+    "429/503: Europe PMC geçici hata/timeout verdi; birkaç saniye sonra tekrar dene.",
+    "PDF 403 → XML adayını dene (fullTextXML).",
+    "0 sonuç → daha geniş veya İngilizce anahtar kelimelerle dene."
+   ],
+   "testler": ["tests/test_kaynak_adaptorleri.py", "tests/test_kaynak_jats.py"],
+   "kaynakca": [
+    "scripts/kaynak_toplama/adaptorler/europepmc.py",
+    "tests/fixtures/kaynak_toplama/europepmc_search.json",
+    "tests/fixtures/kaynak_toplama/sample_jats.xml"
+   ]
+  },
+  {
+   "id": "doaj",
+   "ad": "DOAJ",
+   "kategori": "hakemli açık erişim dergi makalesi",
+   "oncelik": "P0",
+   "durum": "active",
+   "son_dogrulama": "2026-12-28: GET https://doaj.org/api/search/articles/microplastics (pageSize=2) → ok, 2 kayıt, toplam 7559 eşleşme; yanıt 45,8 sn (yavaş)",
+   "kaynak_url": "https://doaj.org",
+   "aciklama": "Hakemli açık erişim dergi makaleleri",
+   "api": [
+    {
+     "yontem": "GET",
+     "url": "https://doaj.org/api/search/articles/{ifade}",
+     "parametreler": [
+      "ifade: URL yolunda URL-encode edilmiş arama ifadesi",
+      "pageSize: 1-100"
+     ],
+     "not": "Yanıt JSON: results[], total. Zaman aşımı 25 sn, 2 deneme."
+    }
+   ],
+   "auth": {
+    "gerekli": false,
+    "env": [],
+    "baslik": null,
+    "not": "API anahtarı yok."
+   },
+   "kota_notu": "Anahtarsız; pageSize 1-100; 2 deneme.",
+   "tam_metin": {
+    "formatlar": ["pdf"],
+    "adaylar": [
+     "link[] içinde type=fulltext ve content_type pdf (veya URL .pdf) → pdf, acik=true, saglayici=doaj"
+    ],
+    "not": "Tam metin bağlantısı yoksa yalnız künye kalır."
+   },
+   "lisans_notu": "license[] → lisans_birlestir; CC/PD → acik; lisanssız OA dergi → kisisel (acik_erisim_lisanssiz); çoklu lisans → belirsiz.",
+   "ozel": false,
+   "ipuclari": [
+    "0 sonuç → DOAJ yalnız hakemli OA dergileri kapsar.",
+    "429 → yavaşla; --tur article dışındaysa adaptör boş döner."
+   ],
+   "testler": ["tests/test_kaynak_adaptorleri.py"],
+   "kaynakca": [
+    "scripts/kaynak_toplama/adaptorler/doaj.py",
+    "tests/fixtures/kaynak_toplama/doaj_search.json"
+   ]
+  },
+  {
+   "id": "openlibrary",
+   "ad": "Open Library",
+   "kategori": "kitap künyesi",
+   "oncelik": "P0",
+   "durum": "active",
+   "son_dogrulama": "2026-12-28: GET https://openlibrary.org/search.json (q=microplastics, limit=2) → ok, 2 kayıt, toplam 118 eşleşme",
+   "kaynak_url": "https://openlibrary.org",
+   "aciklama": "Kitap künyeleri; açık/ödünç erişim durumu (IA'ya devir)",
+   "api": [
+    {
+     "yontem": "GET",
+     "url": "https://openlibrary.org/search.json",
+     "parametreler": [
+      "q: arama ifadesi",
+      "limit: 1-100",
+      "fields: key,title,author_name,first_publish_year,isbn,ia,ebook_access,edition_key,cover_i,subject,publisher,language"
+     ],
+     "not": "Yanıt JSON: docs[], numFound. Zaman aşımı 25 sn, 2 deneme."
+    }
+   ],
+   "auth": {
+    "gerekli": false,
+    "env": [],
+    "baslik": null,
+    "not": "API anahtarı yok."
+   },
+   "kota_notu": "Anahtarsız; limit 1-100; 2 deneme.",
+   "tam_metin": {
+    "formatlar": [],
+    "adaylar": [
+     "Doğrudan dosya adayı yok; ebook_access=public ve ia[] varsa zenginleştirme archive /metadata/{id} üzerinden açık PDF/TXT/EPUB adaylarını ekler (saglayici=archive)."
+    ],
+    "not": "borrowable/printdisabled → erisim_ipucu=odunc, dosya eklenmez; no_ebook → dosya yok. ISBN-10 → ISBN-13 normalize edilir (ilk 5)."
+   },
+   "lisans_notu": "ebook_access=public → acik_erisim=true (açık item varsayımı IA metadata zenginleştirmesiyle doğrulanır); borrowable/printdisabled → belirsiz/odunc_kisitli; no_ebook → belirsiz/bilinmiyor.",
+   "ozel": false,
+   "ipuclari": [
+    "Kitap için archive, gutendex, googlebooks ile çapraz ara.",
+    "Ödünç (borrowable) kayıtlar otomatik inmez; onay kuyruğuna düşer."
+   ],
+   "testler": ["tests/test_kaynak_adaptorleri.py"],
+   "kaynakca": [
+    "scripts/kaynak_toplama/adaptorler/openlibrary.py",
+    "tests/fixtures/kaynak_toplama/openlibrary_search.json"
+   ]
+  },
+  {
+   "id": "archive",
+   "ad": "Internet Archive",
+   "kategori": "kitap/dergi/rapor (açık item)",
+   "oncelik": "P0",
+   "durum": "active",
+   "son_dogrulama": "2026-12-28: GET https://archive.org/advancedsearch.php (q=microplastics, rows=2) → ok, 2 kayıt, toplam 148 eşleşme",
+   "kaynak_url": "https://archive.org",
+   "aciklama": "Açık item'lar (kitap/dergi/rapor); ödünç item'lar otomatik inmez",
+   "api": [
+    {
+     "yontem": "GET",
+     "url": "https://archive.org/advancedsearch.php",
+     "parametreler": [
+      "q: (<ifade>) AND mediatype:texts",
+      "fl[]: identifier,title,creator,date,year,language,mediatype,licenseurl,collection,format,downloads,description",
+      "sort[]: downloads desc",
+      "rows: 1-100",
+      "page: 1",
+      "output: json"
+     ],
+     "not": "Yanıt JSON: response.docs[], response.numFound. Zaman aşımı en fazla 30 sn, 2 deneme."
+    },
+    {
+     "yontem": "GET",
+     "url": "https://archive.org/metadata/{identifier}",
+     "parametreler": ["identifier: item kimliği (yol parametresi, URL-encode)"],
+     "not": "Zenginleştirme: açık item'da private olmayan PDF/TXT/EPUB dosyaları; 3 gün önbellek, 20 sn zaman aşımı, 2 deneme."
+    },
+    {
+     "yontem": "GET",
+     "url": "https://archive.org/download/{identifier}/{yol}",
+     "parametreler": ["identifier: item kimliği", "yol: dosya adı (her parça URL-encode)"],
+     "not": "İndirme adresi (aday olarak eklenir; politika ve kara liste denetiminden geçer)."
+    }
+   ],
+   "auth": {
+    "gerekli": false,
+    "env": [],
+    "baslik": null,
+    "not": "API anahtarı yok."
+   },
+   "kota_notu": "Anahtarsız; rows 1-100; arama ve metadata 2 deneme.",
+   "tam_metin": {
+    "formatlar": ["pdf", "txt", "epub"],
+    "adaylar": [
+     "/metadata/{id} içindeki private olmayan .pdf dosyası (format 'Text PDF' öncelikli) → pdf, saglayici=archive",
+     "*_djvu.txt (yoksa ilk .txt) → txt, saglayici=archive",
+     ".epub → epub, saglayici=archive"
+    ],
+    "not": "Açıklık: licenseurl CC/PD ise veya koleksiyon gutenberg/opensource/publicdomain/project_gutenberg içindeyse acik=true aday; aksi null (erisim_ipucu=odunc). Ödünç item'ların private dosyaları seçilmez; otomatik indirme yapılmaz."
+   },
+   "lisans_notu": "licenseurl → lisans_birlestir; açık koleksiyon (lisanssız) → erisim_ipucu=kamu_mali (acik/kamu_mali); lisanssız IA metinleri çoğunlukla ödünç/telifli → erisim_ipucu=odunc (belirsiz/odunc_kisitli).",
+   "ozel": false,
+   "ipuclari": [
+    "0 sonuç → arama sözdizimi: (<ifade>) AND mediatype:texts.",
+    "metadata 403/timeout → retry.",
+    "Açık item yoksa yalnız ödünç kaydı kalır; ödünç item'lara dosya eklenmez."
+   ],
+   "testler": ["tests/test_kaynak_adaptorleri.py"],
+   "kaynakca": [
+    "scripts/kaynak_toplama/adaptorler/archive.py",
+    "tests/fixtures/kaynak_toplama/archive_search.json",
+    "tests/fixtures/kaynak_toplama/archive_metadata.json"
+   ]
+  },
+  {
+   "id": "zenodo",
+   "ad": "Zenodo",
+   "kategori": "veri seti / yazılım / rapor / makale",
+   "oncelik": "P0",
+   "durum": "active",
+   "son_dogrulama": "2026-12-28: GET https://zenodo.org/api/records (q=microplastics, size=2) → ilk deneme zaman aşımı (31,5 sn); ikinci deneme ok, 2 kayıt, toplam 3380 eşleşme (21,8 sn) — aralıklı yavaş",
+   "kaynak_url": "https://zenodo.org",
+   "aciklama": "Açık veri setleri, yazılım, rapor, makale",
+   "api": [
+    {
+     "yontem": "GET",
+     "url": "https://zenodo.org/api/records",
+     "parametreler": [
+      "q: arama ifadesi",
+      "size: 1-50",
+      "sort: bestmatch",
+      "Accept başlığı: application/json"
+     ],
+     "not": "Yanıt JSON: hits.hits[], hits.total. Zaman aşımı 15 sn, 2 deneme."
+    }
+   ],
+   "auth": {
+    "gerekli": false,
+    "env": [],
+    "baslik": null,
+    "not": "API anahtarı yok."
+   },
+   "kota_notu": "Anahtarsız; size 1-50; 15 sn zaman aşımı, 2 deneme; aralıklı 403/429/503/timeout → retry.",
+   "tam_metin": {
+    "formatlar": ["pdf", "xml-jats", "epub", "txt"],
+    "adaylar": [
+     "files[].links.self → uzantıdan bicim (pdf, xml, epub, txt), acik=true, saglayici=zenodo, boyut=files[].size (yalnız access_right=open ise)"
+    ],
+    "not": "Büyük veri dosyaları boyut sınırı (KOVAN_KAYNAK_MAKS_DIGER_MB, varsayılan 100 MB) nedeniyle inmez; yalnız pdf/xml/epub/txt aday olur."
+   },
+   "lisans_notu": "license.id/title/url → lisans_birlestir; access_right=open + CC/PD → acik; open lisanssız → kisisel; restricted/embargoed → erisim_ipucu=abonelik; closed → acik_erisim=false (belirsiz/abonelik_gerekli).",
+   "ozel": false,
+   "ipuclari": [
+    "403/429/503: Zenodo zaman zaman 403/timeout verir; birkaç saniye sonra tekrar dene.",
+    "Yalnız access_right=open kayıtlara dosya adayı eklenir."
+   ],
+   "testler": ["tests/test_kaynak_adaptorleri.py"],
+   "kaynakca": [
+    "scripts/kaynak_toplama/adaptorler/zenodo.py",
+    "tests/fixtures/kaynak_toplama/zenodo_records.json"
+   ]
+  },
+  {
+   "id": "datacite",
+   "ad": "DataCite",
+   "kategori": "veri seti / yazılım / rapor DOI metadata",
+   "oncelik": "P0",
+   "durum": "active",
+   "son_dogrulama": "2026-12-28: GET https://api.datacite.org/dois (query=microplastics, page[size]=2) → ok, 2 kayıt, toplam 11172 eşleşme",
+   "kaynak_url": "https://api.datacite.org",
+   "aciklama": "Araştırma çıktısı DOI metadata'sı (veri seti, yazılım, rapor)",
+   "api": [
+    {
+     "yontem": "GET",
+     "url": "https://api.datacite.org/dois",
+     "parametreler": [
+      "query: arama ifadesi",
+      "page[size]: 1-100",
+      "Accept başlığı: application/json"
+     ],
+     "not": "Yanıt JSON: data[].attributes, meta.total. Zaman aşımı 15 sn, tek deneme (yavaş olabilir)."
+    }
+   ],
+   "auth": {
+    "gerekli": false,
+    "env": [],
+    "baslik": null,
+    "not": "API anahtarı yok."
+   },
+   "kota_notu": "Anahtarsız; page[size] 1-100; 15 sn zaman aşımı; tek deneme (yavaş yanıt).",
+   "tam_metin": {
+    "formatlar": ["pdf"],
+    "adaylar": [
+     "attributes.contentUrl .pdf ile bitiyorsa → pdf, acik=true, saglayici=datacite"
+    ],
+    "not": "PDF dışı contentUrl/url aday olarak eklenmez; url kayda yazılır."
+   },
+   "lisans_notu": "rightsList (ilk 3) → lisans_birlestir; lisans tanınıyorsa acik_erisim=true; aksi null → politika belirsiz/bilinmiyor.",
+   "ozel": false,
+   "ipuclari": [
+    "DataCite yavaş yanıt veriyor olabilir; --kaynak listesinden çıkarabilir veya sonra tekrar deneyebilirsin.",
+    "Zenodo ile aynı DOI → tekilleştirme doi anahtarıyla birleştirir."
+   ],
+   "testler": ["tests/test_kaynak_adaptorleri.py"],
+   "kaynakca": [
+    "scripts/kaynak_toplama/adaptorler/datacite.py",
+    "tests/fixtures/kaynak_toplama/datacite_dois.json"
+   ]
+  },
+  {
+   "id": "pubmed",
+   "ad": "PubMed",
+   "kategori": "biyomedikal metadata",
+   "oncelik": "P1",
+   "durum": "active",
+   "son_dogrulama": "2026-12-28: GET https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi + esummary.fcgi (microplastics, retmax=2) → ok, 2 kayıt, toplam 25401 eşleşme",
+   "kaynak_url": "https://pubmed.ncbi.nlm.nih.gov",
+   "aciklama": "Biyomedikal metadata (PMID, MeSH, özet); PMC → Europe PMC XML",
+   "api": [
+    {
+     "yontem": "GET",
+     "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
+     "parametreler": [
+      "db: pubmed",
+      "term: arama ifadesi",
+      "retmode: json",
+      "retmax: 1-100",
+      "sort: relevance",
+      "tool: kovan",
+      "email: ILETISIM_EPOSTASI (varsa)",
+      "api_key: NCBI_API_KEY (varsa)"
+     ],
+     "not": "Yanıt JSON: esearchresult.idlist[], esearchresult.count. Zaman aşımı 25 sn, 2 deneme."
+    },
+    {
+     "yontem": "GET",
+     "url": "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi",
+     "parametreler": [
+      "db: pubmed",
+      "id: virgülle PMID listesi",
+      "retmode: json",
+      "tool: kovan",
+      "email: ILETISIM_EPOSTASI (varsa)",
+      "api_key: NCBI_API_KEY (varsa)"
+     ],
+     "not": "Yanıt JSON: result.uids[], result[uid]. Birden çok ifadede çağrılar arasında 0,4 sn bekleme."
+    }
+   ],
+   "auth": {
+    "gerekli": false,
+    "env": ["NCBI_API_KEY", "ILETISIM_EPOSTASI"],
+    "baslik": null,
+    "not": "NCBI_API_KEY opsiyonel (3 → 10 istek/sn); tool=kovan sabittir."
+   },
+   "kota_notu": "Anahtarsız 3 istek/sn; NCBI_API_KEY ile 10 istek/sn. Zaman aşımı 25 sn, 2 deneme.",
+   "tam_metin": {
+    "formatlar": [],
+    "adaylar": [
+     "Kendi başına indirme yapmaz; PMC kimliği (articleids idtype=pmc) varsa kayıt Europe PMC zenginleştirmesine aday olur — lisans tanındığında xml_adayi_ekle fullTextXML adayını ekler."
+    ],
+    "not": "PDF adayı üretilmez; tam metin için Europe PMC adaptörü/zenginleştirmesi kullanılır."
+   },
+   "lisans_notu": "esummary lisans vermez → acik_erisim=null; tek başına politika belirsiz/bilinmiyor (onay kuyruğu); Europe PMC'den gelen lisansla birleşince sınıflanır.",
+   "ozel": false,
+   "ipuclari": [
+    "429: NCBI 429: NCBI_API_KEY ayarla (3 → 10 istek/sn) veya çağrıları seyrelt.",
+    "0 sonuç → sorguyu genişlet; esummary kısmi hata verirse kayıt bazında boş alan kalır."
+   ],
+   "testler": ["tests/test_kaynak_adaptorleri.py"],
+   "kaynakca": [
+    "scripts/kaynak_toplama/adaptorler/pubmed.py",
+    "tests/fixtures/kaynak_toplama/pubmed_esearch.json",
+    "tests/fixtures/kaynak_toplama/pubmed_esummary.json"
+   ]
+  },
+  {
+   "id": "core",
+   "ad": "CORE",
+   "kategori": "kurumsal depo / açık erişim agregatörü",
+   "oncelik": "P1",
+   "durum": "key_required",
+   "son_dogrulama": "2026-12-28: CORE_API_KEY tanımlı değil → istek atılmadı, hata \"CORE_API_KEY yok\" (ağa çıkılmadı)",
+   "kaynak_url": "https://core.ac.uk",
+   "aciklama": "Kurumsal depolar ve açık erişim tam metinleri (CORE_API_KEY)",
+   "api": [
+    {
+     "yontem": "GET",
+     "url": "https://api.core.ac.uk/v3/search/works",
+     "parametreler": [
+      "q: arama ifadesi",
+      "limit: 1-100",
+      "Authorization başlığı: Bearer <CORE_API_KEY>"
+     ],
+     "not": "Yanıt JSON: results[], totalHits. Zaman aşımı en fazla 30 sn, 2 deneme."
+    }
+   ],
+   "auth": {
+    "gerekli": true,
+    "env": ["CORE_API_KEY"],
+    "baslik": "Authorization: Bearer <CORE_API_KEY>",
+    "not": "CORE_API_KEY yoksa adaptör ağa çıkmadan hata='CORE_API_KEY yok' + ipucu döndürür."
+   },
+   "kota_notu": "Anahtarsız istek atılmaz (CORE_API_KEY zorunlu, ücretsiz). Anahtarla 30 sn zaman aşımı, 2 deneme.",
+   "tam_metin": {
+    "formatlar": ["pdf"],
+    "adaylar": [
+     "downloadUrl (yoksa links[0].url) http(s) ise → pdf (URL .pdf değilse other), acik=true, saglayici=core"
+    ],
+    "not": "fullText alanı alınmaz; indirme politika ve URL güvenlik denetiminden geçer."
+   },
+   "lisans_notu": "CORE yanıtındaki lisans alanı eşlenmez; downloadUrl varsa acik_erisim=true (lisanssız OA → kisisel), aksi null → belirsiz.",
+   "ozel": false,
+   "ipuclari": [
+    "401/403/429: CORE ücretsiz CORE_API_KEY ister (Authorization: Bearer); anahtarsız 429 döner.",
+    "CORE_API_KEY yok: CORE kaynağı atlanır (akis uyarısı: 'CORE_API_KEY yok: CORE kaynağı atlanır.')."
+   ],
+   "testler": ["tests/test_kaynak_adaptorleri.py"],
+   "kaynakca": [
+    "scripts/kaynak_toplama/adaptorler/core.py",
+    "tests/fixtures/kaynak_toplama/core_search.json"
+   ]
+  },
+  {
+   "id": "semanticscholar",
+   "ad": "Semantic Scholar",
+   "kategori": "metadata + atıf + dış kimlikler",
+   "oncelik": "P1",
+   "durum": "rate_limited",
+   "son_dogrulama": "2026-12-28: GET https://api.semanticscholar.org/graph/v1/paper/search (query=microplastics, limit=2, anahtarsız) → HTTP 429 Too Many Requests",
+   "kaynak_url": "https://www.semanticscholar.org",
+   "aciklama": "Özet, atıf grafiği, dış kimlikler, OA PDF bağlantısı",
+   "api": [
+    {
+     "yontem": "GET",
+     "url": "https://api.semanticscholar.org/graph/v1/paper/search",
+     "parametreler": [
+      "query: arama ifadesi",
+      "limit: 1-100",
+      "fields: title,authors,year,abstract,openAccessPdf,externalIds,url,venue,citationCount,isOpenAccess,publicationTypes",
+      "x-api-key başlığı: S2_API_KEY (varsa)"
+     ],
+     "not": "Yanıt JSON: data[], total. Zaman aşımı 25 sn; anahtarlı 3 deneme, anahtarsız 1 deneme."
+    }
+   ],
+   "auth": {
+    "gerekli": false,
+    "env": ["S2_API_KEY", "SEMANTIC_SCHOLAR_API_KEY"],
+    "baslik": "x-api-key: <S2_API_KEY>",
+    "not": "S2_API_KEY ücretsizdir; yoksa anonim uç nokta sık 429 verir."
+   },
+   "kota_notu": "Anonim kullanımda sık 429 (1 deneme); S2_API_KEY ile 3 deneme. limit 1-100; 25 sn zaman aşımı.",
+   "tam_metin": {
+    "formatlar": ["pdf"],
+    "adaylar": [
+     "openAccessPdf.url → pdf, acik=true, saglayici=semanticscholar"
+    ],
+    "not": "openAccessPdf yoksa dosya adayı yoktur."
+   },
+   "lisans_notu": "Lisans alanı eşlenmez; isOpenAccess/openAccessPdf → acik_erisim; lisanssız OA → kisisel, bilinmeyen → belirsiz.",
+   "ozel": false,
+   "ipuclari": [
+    "429: Semantic Scholar anonim uç nokta sık 429 verir; ücretsiz S2_API_KEY al (x-api-key)."
+   ],
+   "testler": ["tests/test_kaynak_adaptorleri.py"],
+   "kaynakca": [
+    "scripts/kaynak_toplama/adaptorler/semanticscholar.py",
+    "tests/fixtures/kaynak_toplama/s2_search.json"
+   ]
+  },
+  {
+   "id": "biorxiv",
+   "ad": "bioRxiv / medRxiv",
+   "kategori": "ön baskı (tarih aralığı firehose'u)",
+   "oncelik": "P1",
+   "durum": "active",
+   "son_dogrulama": "2026-12-28: GET https://api.biorxiv.org/details/biorxiv/2026-12-01/2026-12-28/0 → ok, toplam 6169 kayıt; yerel \"microplastics\" süzgeci ilk 5 sayfada (500 kayıt) 0 eşleşme",
+   "kaynak_url": "https://www.biorxiv.org",
+   "aciklama": "Tarih aralığı ön baskıları (konu süzgeci yerelde); --tarih-baslangic/--tarih-bitis gerekir",
+   "api": [
+    {
+     "yontem": "GET",
+     "url": "https://api.biorxiv.org/details/{sunucu}/{YYYY-MM-DD}/{YYYY-MM-DD}/{cursor}",
+     "parametreler": [
+      "sunucu: biorxiv | medrxiv (CLI --biorxiv-sunucu, varsayılan biorxiv)",
+      "baslangic: YYYY-MM-DD (CLI --tarih-baslangic)",
+      "bitis: YYYY-MM-DD (CLI --tarih-bitis)",
+      "cursor: 0'dan başlar, her sayfada koleksiyon uzunluğu kadar artar (en fazla 5 sayfa)"
+     ],
+     "not": "Yanıt JSON: messages[0].status/total, collection[]. Konu araması API'de yoktur; sorgu kelimeleri başlık+özet üzerinde yerelde süzülür. Zaman aşımı 30 sn, 2 deneme."
+    }
+   ],
+   "auth": {
+    "gerekli": false,
+    "env": [],
+    "baslik": null,
+    "not": "API anahtarı yok."
+   },
+   "kota_notu": "Anahtarsız; tarih aralığı firehose'u (konu araması yok); en fazla 5 sayfa. Özel adaptör: 'hepsi' seçiminde yer almaz, yalnız --kaynak biorxiv|medrxiv ile ve tarih aralığı verilerek çalışır.",
+   "tam_metin": {
+    "formatlar": ["xml-jats"],
+    "adaylar": [
+     "jatsxml http(s) ise → xml-jats, acik=true, saglayici=biorxiv"
+    ],
+    "not": "jatsxml yoksa dosya adayı yoktur; yayın bilgisi notlar alanına yazılır."
+   },
+   "lisans_notu": "license alanı (alt çizgiler boşluğa çevrilir) lisans.ifade'ye yazılır; CC-BY → acik; CC-BY-NC-ND gibi ND'li lisanslar → belirsiz/lisans_kisitli (L5).",
+   "ozel": true,
+   "ipuclari": [
+    "tarih aralığı yok: bioRxiv konu araması yapmaz; --tarih-baslangic ve --tarih-bitis (YYYY-MM-DD) verin.",
+    "429/503: bioRxiv API geçici hata verdi; aralığı daraltıp sonra tekrar dene.",
+    "medRxiv için --kaynak biorxiv --biorxiv-sunucu medrxiv kullan."
+   ],
+   "testler": ["tests/test_kaynak_adaptorleri.py"],
+   "kaynakca": [
+    "scripts/kaynak_toplama/adaptorler/biorxiv.py",
+    "tests/fixtures/kaynak_toplama/biorxiv_details.json"
+   ]
+  },
+  {
+   "id": "googlebooks",
+   "ad": "Google Books",
+   "kategori": "kitap künyesi / önizleme",
+   "oncelik": "P1",
+   "durum": "rate_limited",
+   "son_dogrulama": "2026-12-28: GET https://www.googleapis.com/books/v1/volumes (q=microplastics, maxResults=2, anahtarsız) → HTTP 429 Quota exceeded (günlük kota)",
+   "kaynak_url": "https://books.google.com",
+   "aciklama": "Kitap künyesi/önizleme; kamu malı ALL_PAGES kitaplarda PDF/EPUB",
+   "api": [
+    {
+     "yontem": "GET",
+     "url": "https://www.googleapis.com/books/v1/volumes",
+     "parametreler": [
+      "q: arama ifadesi",
+      "maxResults: 1-40",
+      "printType: books",
+      "key: GOOGLE_BOOKS_API_KEY (varsa)"
+     ],
+     "not": "Yanıt JSON: items[], totalItems. Zaman aşımı 20 sn; anahtarlı 2 deneme, anahtarsız 1 deneme."
+    }
+   ],
+   "auth": {
+    "gerekli": false,
+    "env": ["GOOGLE_BOOKS_API_KEY"],
+    "baslik": null,
+    "not": "Anahtar 'key' sorgu parametresiyle gider; URL maskeleme kapsamındadır. Anahtar önerilir."
+   },
+   "kota_notu": "Anahtarsız ortak kota çabuk dolar (429); GOOGLE_BOOKS_API_KEY önerilir. maxResults 1-40.",
+   "tam_metin": {
+    "formatlar": ["pdf", "epub"],
+    "adaylar": [
+     "accessInfo.viewability == ALL_PAGES ve accessInfo.pdf/epub.isAvailable + downloadLink → pdf/epub, acik=true, saglayici=googlebooks"
+    ],
+    "not": "PARTIAL/SAMPLE/NO_PAGES → erisim_ipucu=onizleme, dosya eklenmez; yalnız önizleme bağlantısı (url) kalır."
+   },
+   "lisans_notu": "ALL_PAGES + indirilebilir dosya → acik_erisim=true (kamu malı tam görünüm); önizleme → belirsiz/onizleme (L10); diğer → belirsiz/bilinmiyor.",
+   "ozel": false,
+   "ipuclari": [
+    "429: Google Books anahtarsız ortak kota çabuk dolar; GOOGLE_BOOKS_API_KEY ekle."
+   ],
+   "testler": ["tests/test_kaynak_adaptorleri.py"],
+   "kaynakca": [
+    "scripts/kaynak_toplama/adaptorler/googlebooks.py",
+    "tests/fixtures/kaynak_toplama/googlebooks_volumes.json"
+   ]
+  },
+  {
+   "id": "gutendex",
+   "ad": "Gutendex / Gutenberg",
+   "kategori": "kamu malı kitap",
+   "oncelik": "P1",
+   "durum": "unverified",
+   "son_dogrulama": "2026-12-28: GET https://gutendex.com/books/ (search=microplastics) → zaman aşımı (25,4 sn)",
+   "kaynak_url": "https://www.gutenberg.org",
+   "aciklama": "Kamu malı kitaplar (TXT/EPUB/HTML; ABD telif kuralı)",
+   "api": [
+    {
+     "yontem": "GET",
+     "url": "https://gutendex.com/books/",
+     "parametreler": [
+      "search: arama ifadesi"
+     ],
+     "not": "Yanıt JSON: results[], count. Zaman aşımı 12 sn, 2 deneme."
+    }
+   ],
+   "auth": {
+    "gerekli": false,
+    "env": [],
+    "baslik": null,
+    "not": "API anahtarı yok."
+   },
+   "kota_notu": "Anahtarsız; 12 sn zaman aşımı, 2 deneme. Uç nokta yavaş/zaman aşımı verebilir; durum 'unverified' (canlı smoke bekliyor, bkz. docs/kaynak_toplama.md canlı doğrulama günlüğü).",
+   "tam_metin": {
+    "formatlar": ["txt", "epub", "pdf"],
+    "adaylar": [
+     "formats: text/plain; charset=utf-8 (yoksa ilk text/plain) → txt, saglayici=gutendex",
+     "formats: application/epub+zip → epub, saglayici=gutendex",
+     "formats: application/pdf → pdf, saglayici=gutendex"
+    ],
+    "not": "PDF her kitapta yoktur; TXT/EPUB önceliklidir. URL: https://www.gutenberg.org/ebooks/{id}."
+   },
+   "lisans_notu": "Kamu malı (ABD) / Project Gutenberg → erisim_ipucu=kamu_mali, acik_erisim=true → L1 acik/kamu_mali. Telif süresi ülkeye göre değişir (not).",
+   "ozel": false,
+   "ipuclari": [
+    "Gutendex yavaş/zaman aşımı verebilir; sonra tekrar dene veya --kaynak listesinden çıkar.",
+    "Kamu malı klasik kitaplar için archive ve openlibrary ile de ara."
+   ],
+   "testler": ["tests/test_kaynak_adaptorleri.py"],
+   "kaynakca": [
+    "scripts/kaynak_toplama/adaptorler/gutendex.py",
+    "tests/fixtures/kaynak_toplama/gutendex_books.json"
+   ]
+  },
+  {
+   "id": "hathitrust",
+   "ad": "HathiTrust",
+   "kategori": "kitap katalog künyesi (yalnız kimlikle)",
+   "oncelik": "P1",
+   "durum": "active",
+   "son_dogrulama": "2026-12-28: önce adaptör zarf uyuşmazlığı bulundu; düzeltme sonrası canlı: GET .../json/oclc:424023 → HTTP 200, 1 kayıt: 'Infinite series' (1962, Limited/onizleme, belirsiz). Önekli kimlik gerekir (oclc:, lccn:, isbn:, htid:); öneksiz kısa sayı oclc: sayılır, öneksiz 8-9 hane de oclc: tahmin edilir (LCCN için lccn: yazın).",
+   "kaynak_url": "https://www.hathitrust.org",
+   "aciklama": "Kimlikle katalog künyesi (OCLC/ISBN/LCCN/HTID); tam metin indirme yok",
+   "api": [
+    {
+     "yontem": "GET",
+     "url": "https://catalog.hathitrust.org/api/volumes/brief/json/{identifier}",
+     "parametreler": [
+      "identifier: önekli kimlik — oclc:424023, lccn:62009520, isbn:9780306406157, htid:mdp.39015025315527 (CLI --hathi-kimlik; yol parametresi, ':' korunur). Öneksizse: ISBN 10/13 → isbn:, noktalı harfli → htid:, 1-9 hane → oclc:, diğer → lccn:."
+     ],
+     "not": "Canlı yanıt zarfı: {\"<kimlik>\": {\"records\": {\"<rid>\": {recordURL, titles, publishDates, isbns, oclcs, lccns, ...}}, \"items\": [{fromRecord, htid, itemURL, usRightsString, ...}]}}. Hata zarfı: {\"message\": \"query '...' is invalid\"} → hata + önek ipucu. 24 saat önbellek, 20 sn zaman aşımı, 2 deneme."
+    }
+   ],
+   "auth": {
+    "gerekli": false,
+    "env": [],
+    "baslik": null,
+    "not": "API anahtarı yok."
+   },
+   "kota_notu": "Anahtarsız; yalnız kimlikle künye (anahtar kelime araması yok); 24 saat önbellek. Özel adaptör: 'hepsi' seçiminde yer almaz, yalnız --kaynak hathitrust --hathi-kimlik <id> ile çalışır.",
+   "tam_metin": {
+    "formatlar": [],
+    "adaylar": [],
+    "not": "Dosya indirme yoktur; 'Full view' olsa bile otomatik indirme yerine kullanıcıya kayıt bağlantısı (recordURL) verilir."
+   },
+   "lisans_notu": "items[].usRightsString: 'Full view' → erisim_ipucu=kamu_mali (acik/kamu_mali); 'Limited (search-only)' → erisim_ipucu=onizleme (belirsiz/onizleme, onay kuyruğu). Haklar notu kayıt notlarında 'haklar: ...' olarak yazılır.",
+   "ozel": true,
+   "ipuclari": [
+    "HathiTrust anahtar kelime araması yok: kimlikle künye için --hathi-kimlik oclc:424023|lccn:...|isbn:...|htid:... verin; dosya indirilmez. Öneksiz değerlerde kısa sayı oclc:, 10/13 hane isbn:, noktalı harfli htid: sayılır.",
+    "Tam görünüm (Full view) bile olsa otomatik indirme yapılmaz; kullanıcıyı kayıt bağlantısına yönlendir."
+   ],
+   "testler": ["tests/test_kaynak_adaptorleri.py"],
+   "kaynakca": [
+    "scripts/kaynak_toplama/adaptorler/hathitrust.py",
+    "tests/fixtures/kaynak_toplama/hathitrust_brief.json"
+   ]
+  }
+ ],
+ "zenginlestiriciler": [
+  {
+   "id": "unpaywall",
+   "ad": "Unpaywall",
+   "kategori": "zenginleştirici (DOI → yasal açık erişim konumu)",
+   "oncelik": "P0",
+   "durum": "key_required",
+   "son_dogrulama": null,
+   "kaynak_url": "https://api.unpaywall.org",
+   "aciklama": "DOI → yasal açık erişim konumu (best_oa_location, oa_locations); ayrı bir --kaynak değildir, zenginleştirme adımında çalışır",
+   "api": [
+    {
+     "yontem": "GET",
+     "url": "https://api.unpaywall.org/v2/{DOI}",
+     "parametreler": [
+      "DOI: kaydın normalize edilmiş DOI'si (yol parametresi, URL-encode)",
+      "email: ILETISIM_EPOSTASI (zorunlu)"
+     ],
+     "not": "Yanıt JSON: is_oa, oa_status, best_oa_location, oa_locations[], journal_name, publisher, year, doi_url. 15 sn zaman aşımı, 2 deneme; yanıt 3 gün önbellekte."
+    }
+   ],
+   "auth": {
+    "gerekli": true,
+    "env": ["ILETISIM_EPOSTASI"],
+    "baslik": null,
+    "not": "email sorgu parametresi zorunludur (API anahtarı değil, gerçek e-posta). ILETISIM_EPOSTASI yoksa istek atılmaz, zenginleştirme atlanır ve durum.json'a uyarı yazılır."
+   },
+   "kota_notu": "DOI başına tek istek; yanıt 3 gün önbellekte (onbellek.sqlite); 15 sn zaman aşımı, 2 deneme. Yalnız doi dolu, acik_erisim=true + açık PDF adayı olmayan ya da lisans bilgisi eksik kayıtlara uygulanır; lisans.upw bayrağıyla idempotenttir.",
+   "tam_metin": {
+    "formatlar": ["pdf"],
+    "adaylar": [
+     "best_oa_location.url_for_pdf → pdf, acik=true, saglayici=unpaywall",
+     "oa_locations[] içindeki url_for_pdf (ilk 4) → ek PDF adayları, saglayici=unpaywall"
+    ],
+    "not": "Hata durumunda kayıt dokunulmadan bırakılır."
+   },
+   "lisans_notu": "best_oa_location.license (ve license_url) yalnız kaydın lisansı boşsa yazılır (kaynak=unpaywall); is_oa → acik_erisim, oa_status (gold/green/hybrid/bronze/closed) → acik_erisim_durumu; dergi adı ve yıl boşsa doldurulur.",
+   "ozel": false,
+   "ipuclari": [
+    "ILETISIM_EPOSTASI yok: Unpaywall zenginleştirmesi atlanır; gerçek bir e-posta adresi ayarla (polite pool).",
+    "E-posta yoksa istek atılmaz (test_eposta_yoksa_istek_yok).",
+    "--zenginlestirme-yok ile kapatılabilir."
+   ],
+   "testler": ["tests/test_kaynak_adaptorleri.py"],
+   "kaynakca": [
+    "scripts/kaynak_toplama/adaptorler/unpaywall.py",
+    "tests/fixtures/kaynak_toplama/unpaywall_doi.json"
+   ]
+  }
+ ],
+ "yardimcilar": [
+  {
+   "id": "jats",
+   "ad": "JATS / TEI → Markdown",
+   "kategori": "yardımcı (XML → Markdown dönüştürücü; adaptör değil)",
+   "aciklama": "Europe PMC fullTextXML (JATS) veya OpenAlex grobid_xml (TEI/Grobid) → yapılandırılmış Markdown",
+   "girdi": ["xml-jats (kök article)", "xml-tei (kök TEI)"],
+   "cikti": "Markdown: '# Başlık', '## Özet', '## 1. ...' bölüm başlıkları, paragraflar, [Tablo: ...]/[Şekil: ...] altyazıları, '## Kaynaklar' (en fazla 200 atıf). gelen/<id>.md olarak teslim edilir; ham XML iş klasöründe ham/ altına saklanır (--ham-sakla).",
+   "islevler": [
+    "jats_md(xml_bytes) -> str",
+    "tei_md(xml_bytes) -> str",
+    "md_uret(xml_bytes, bicim=None) -> str (bicim='xml-jats'|'xml-tei'|None; None ise köke göre dener)",
+    "xml_guvenli_coz(xml_bytes) -> xml.etree.ElementTree.Element",
+    "XmlHatasi(ValueError)"
+   ],
+   "guvenlik": "DTD/ENTITY (XXE, billion laughs) reddedilir; boyut <= 50 MB, düğüm <= 2.000.000, derinlik <= 200; yalnız stdlib xml.etree; ağ çağrısı/çalıştırma yoktur. Ayrıştırılamayan XML → gelen/_red/<id>__xml-bozuk.xml (neden=xml-bozuk).",
+   "testler": ["tests/test_kaynak_jats.py"],
+   "kaynakca": [
+    "scripts/kaynak_toplama/jats.py",
+    "tests/fixtures/kaynak_toplama/sample_jats.xml",
+    "tests/fixtures/kaynak_toplama/sample_tei.xml",
+    "tests/fixtures/kaynak_toplama/xxe.xml"
+   ]
+  }
+ ]
+}

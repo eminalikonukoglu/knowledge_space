@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TEI xmlns="http://www.tei-c.org/ns/1.0">
+  <teiHeader>
+    <fileDesc>
+      <titleStmt>
+        <title>Synthetic TEI example</title>
+        <author>Example Author</author>
+      </titleStmt>
+      <publicationStmt><p>Open access example fixture</p></publicationStmt>
+      <sourceDesc><p>Generated for testing</p></sourceDesc>
+    </fileDesc>
+    <profileDesc>
+      <abstract><p>This TEI fixture tests conversion to Markdown.</p></abstract>
+    </profileDesc>
+  </teiHeader>
+  <text>
+    <body>
+      <div>
+        <head>Introduction</head>
+        <p>First paragraph of the synthetic TEI text.</p>
+        <p>Second paragraph for testing.</p>
+        <figure><figDesc>An example figure description.</figDesc></figure>
+      </div>
+      <div>
+        <head>Discussion</head>
+        <p>The discussion paragraph is also synthetic.</p>
+      </div>
+    </body>
+  </text>
+</TEI>

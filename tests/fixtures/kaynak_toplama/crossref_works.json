@@ -1,0 +1,38 @@
+{
+  "status": "ok",
+  "message-type": "work-list",
+  "message": {
+    "total-results": 77,
+    "items": [
+      {
+        "DOI": "10.1000/kovan.2022.001",
+        "title": ["Synthetic microplastics in coastal waters: a review"],
+        "author": [
+          {"given": "Ayşe", "family": "Yılmaz"},
+          {"given": "John", "family": "Smith"}
+        ],
+        "issued": {"date-parts": [[2022, 5, 1]]},
+        "type": "journal-article",
+        "URL": "https://doi.org/10.1000/kovan.2022.001",
+        "abstract": "<jats:p>This study examines synthetic microplastics in coastal waters.</jats:p>",
+        "link": [
+          {"URL": "https://example.org/pdf/1001.pdf", "content-type": "application/pdf"}
+        ],
+        "container-title": ["Journal of Synthetic Examples"],
+        "publisher": "Example Press",
+        "license": [{"URL": "https://creativecommons.org/licenses/by/4.0/"}],
+        "is-referenced-by-count": 40
+      },
+      {
+        "DOI": "10.1000/kovan.2024.003",
+        "title": ["Closed-access synthetic report"],
+        "author": [{"name": "Example Group"}],
+        "issued": {"date-parts": [[2024]]},
+        "type": "report",
+        "URL": "https://doi.org/10.1000/kovan.2024.003",
+        "publisher": "Example Press",
+        "is-referenced-by-count": 3
+      }
+    ]
+  }
+}

@@ -119,6 +119,13 @@ gibi ivmeX servis dosyalarından çalışan gateway'i **otomatik keşfeder** (ö
 `KOVAN_IVME_SERVICE_JSON`). Model, harness'ın varsayılan modelidir
 (2026-12-21: `genel/deepseek`; KovanLLM model seçmez).
 
+**Harici LLM modu (OpenAI / Anthropic uyumlu):** ivmeX harness yerine kullanıcının kendi model
+uç noktası kullanılabilir: `KOVAN_LLM_API_KEY` (anahtar; **yalnız `.env`'de tutulur**, repoya/sohbete
+yazılmaz), `KOVAN_LLM_API_URL`, `KOVAN_LLM_MODEL`, `KOVAN_LLM_PROTOKOL` (`openai` | `anthropic`),
+`KOVAN_LLM_MAX_TOKENS`, `KOVAN_LLM_TIMEOUT`, `KOVAN_LLM_TEMPERATURE`. `KOVAN_LLM_PROTOKOL=openai`
+(varsayılan) OpenAI-uyumlu `/chat/completions`, `anthropic` ise Anthropic-uyumlu `/v1/messages`
+ucuna gider (ayrıntı: [`docs/llm_harici.md`](docs/llm_harici.md), [`docs/tasinabilirlik_cpu_llm.md`](docs/tasinabilirlik_cpu_llm.md)).
+
 **Gizlilik — metinler dış LLM'e gider:** Cevap üretirken soruyla birlikte seçilen korpus
 parçaları (kitap metinleri) ve graf bilgi kartları yukarıdaki **harici** LLM kanalına
 (ivmeX harness → model sağlayıcısı) gönderilir; cevaplar yerel bir modelle üretilmez. Yerel
@@ -131,6 +138,13 @@ bütçeyi aşarsa atlanır), arka planda bekçi thread (RSS limiti aşınca `gc`
 `KOVAN_RAM_LIMIT_ASIM=durdur` ile çıkış). İsteğe bağlı sert tavan: `KOVAN_RAM_LIMIT_SERT=1`
 (Windows Job Object commit limiti; **CUDA süreçlerinde kullanılmaz** — torch yüksek commit rezerve
 eder). Ayrıntı: [`docs/ram_analizi.md`](docs/ram_analizi.md).
+
+**Collecting ve otonom işleme:** Panelin **Collecting** sekmesi bir soruyu 15+ anahtar kelime/konuya
+ayırır; konular ve kelimeler paneldeki düzenlenebilir çiplerle eklenip silinebilir. Bulunan eserlerden
+uygun olanlar otomatik seçilir, "Tümünü seç" düğmesi vardır ve indirme tek onayla başlar (onay
+verilmeden dosya inmez). İndirilenler kitaplığın `inbox/` kutusuna düşer; otomatik işleme
+(grind → pack → korpus) eseri kitaplığa/korpuslara işler (`KOVAN_PANEL_OTONOM=0` kapatır; testlerde
+kapalıdır). Ayrıntı: [`docs/toplama_otonom.md`](docs/toplama_otonom.md).
 
 ```bash
 # 4) Korpus hattı
@@ -203,6 +217,20 @@ python scripts/tasinabilir_paket.py --kaynak spaces/aero-control --hedef D:\kova
 #    BASLAT.bat: internetsiz kelime (FTS5) + anlamsal arama (CPU hızlı mod: cand 12, tek pencere ~4-5 sn/soru);
 #    atıflı cevap için paket kökündeki ayarlar.env'e KOVAN_LLM_API_KEY / KOVAN_LLM_API_URL / KOVAN_LLM_MODEL yazın
 #    tazelik içerik tabanlıdır (mtime değil): kopyalanan pakette lexical.sqlite hızlı yol açık kalır (docs/tasinabilir_paket.md)
+
+# 12) Kaynak toplama — çok kaynaklı, yalnız yasal (16 adaptör; varsayılan 9 P0 kaynağı, --kaynak hepsi = tümü)
+python scripts/kaynak_topla.py ara "microplastics" --limit 10        # yalnız ara (dosya yazmaz)
+python scripts/kaynak_topla.py topla "microplastics" --limit 30 --indir --indirme-limiti 10   # ara → politika → indir → gelen/ → raporlar
+python scripts/kaynak_topla.py indir --job <job-id>                  # tamamlanmış işin kalan indirmeleri
+python scripts/kaynak_topla.py devam --job <job-id>                  # yarım kalan işi sürdür
+python scripts/kaynak_topla.py onayla --job <job-id> --id <kayit-id> --kosul kisisel --not "gerekçe"   # belirsiz → kisisel|acik|reddet
+#    onayla: --not gerekçe zorunlu; --kosul acik için ayrıca --kanit-url <http(s) lisans kanıtı> zorunlu
+python scripts/kaynak_topla.py rapor --job <job-id>                  # rapor.md / durum.json / CSV / kuyruğu yenile
+python scripts/kaynak_topla.py kaynaklar                             # kayıtlı adaptörler + kota
+python scripts/kaynak_topla.py temizle                               # sahipsiz .part artıkları (--isler: eski iş klasörleri)
+#    teslim: uygun dosyalar gelen/ kutusuna düşer → mevcut öğütücü:
+python scripts/kovan_grind.py --space spaces/aero-control --inbox gelen --once
+#    gölge/korsan kütüphaneler (LibGen, Sci-Hub, Z-Library, Anna's Archive, WeLib…) yoktur; kara listeyle engellenir (docs/kaynak_toplama.md)
 ```
 
 **Devir teslim:** Space klasörünü (en az `cleaned/`, `index/` meta+jsonl+kartlar, `outputs/logs/graph_*_clean.jsonl`,
@@ -328,6 +356,12 @@ knowledge_space/
 | [`docs/tasinabilir_paket.md`](docs/tasinabilir_paket.md) | **Taşınabilir paket (`tasina_paket.py` + `tasinabilir_ara.py` + `BASLAT.bat`):** tek komutla veri+program+model+Python tek klasör (kapsam `acik` 26 eser ≈6 GB / `yerel` 139 eser ≈6,6 GB; `--runtime cpu|cuda`); internetsiz kelime+anlamsal arama; `ayarlar.env`'e LLM anahtarı → atıflı cevap; `--dogrula` sızıntı/tutarlılık denetimi |
 | [`docs/tasinabilirlik_tazelik.md`](docs/tasinabilirlik_tazelik.md) | **İçerik tabanlı tazelik + manifest:** `lexical_indeks.kaynak_imza` sha256 (mtime değil; kopyada taze kalır), `lexical_uyari` (cevap yolu atlamayı gizlemez), yavaş-yol `not:` satırı, `manifest.local_counts` |
 | [`docs/tasinabilirlik_cpu_llm.md`](docs/tasinabilirlik_cpu_llm.md) | **CPU hızlı mod + harici LLM:** `KOVAN_CPU_HIZLI` (cand 12, tek pencere, `CPU_HIZLI_IPLIK=20`; TR 13,4→3,8 sn / EN 19,6→4,9 sn), soğuk yükleme bulgusu; `KOVAN_LLM_API_KEY/API_URL/MODEL` OpenAI-uyumlu mod + hata sözleşmesi |
+| [`docs/kaynak_toplama_entegrasyon_plani.md`](docs/kaynak_toplama_entegrasyon_plani.md) | **Kaynak toplama entegrasyon planı:** yalnız yasal çok kaynaklı keşif → tekilleştirme → lisans/koşul politikası → `gelen/` teslimi → `kovan_grind`; adaptör şartnameleri, kara liste, test ve kabul listesi |
+| [`docs/kaynak_toplama.md`](docs/kaynak_toplama.md) | **Kaynak toplama operasyon rehberi (`scripts/kaynak_topla.py` + `scripts/kaynak_toplama/`):** mimari, CLI komutları ve `--json`, ortam değişkenleri, depolama/çıktı şemaları, L1–L14 lisans politikası, 16 adaptör + Unpaywall, ajan arayüzü, `gelen/` → `kovan_grind`, canlı doğrulama günlüğü |
+| [`docs/kaynak_toplama_kaydi.md`](docs/kaynak_toplama_kaydi.md) | **Kaynak toplama kapanış kaydı:** eklenen/değişen dosyalar, test komutları ve ölçülen sonuçlar, canlı doğrulama şablonu (LLM smoke · kaynak smoke · Collecting E2E), bilinen sınırlar, sonraki adımlar |
+| [`docs/toplama_otonom.md`](docs/toplama_otonom.md) | **Collecting — otonom kapsam, otomatik işleme, sağlık (`scripts/toplama.py`):** soru → 15+ anahtar kelime/konu (LLM + deterministik tamamlama), `baslat(..., anahtar_kelimeler)`, `durum()`/`saglik()`, `otomatik_isle` (grind → pack → korpus; hat, hata/retry, `otonom` şeması) |
+| [`docs/llm_harici.md`](docs/llm_harici.md) | **Harici LLM (Anthropic uyumlu uç):** `KOVAN_LLM_PROTOKOL=anthropic` (`/v1/messages`, `x-api-key`, `anthropic-version`), `KOVAN_LLM_MAX_TOKENS` (varsayılan 4096), ortam değişkenleri/yükleme sırası, canlı doğrulama (2026-12-28), güvenlik notları |
+| [`templates/ajan/kaynak_ajani.md`](templates/ajan/kaynak_ajani.md) · [`kaynak_katalog.json`](kaynak_katalog.json) | **Kaynak ajanı talimatı** (yalnız yasal kaynaklar, değişmez kurallar, araç kullanımı) + **yasal kaynak kataloğu** (16 adaptör, zenginleştirici, uç noktalar, kota, lisans notları) |
 
 ## Yol Haritası
 

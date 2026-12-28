@@ -1,0 +1,51 @@
+{
+  "hitCount": 25,
+  "resultList": {
+    "result": [
+      {
+        "id": "PMC9000001",
+        "source": "PMC",
+        "pmid": "35123456",
+        "pmcid": "PMC9000001",
+        "doi": "10.1000/kovan.2022.001",
+        "title": "Synthetic microplastics in coastal waters: a review",
+        "authorString": "Yılmaz A, Smith J.",
+        "authorList": {"author": [
+          {"fullName": "Ayşe Yılmaz"},
+          {"fullName": "John Smith"}
+        ]},
+        "journalTitle": "Journal of Synthetic Examples",
+        "pubYear": "2022",
+        "abstractText": "This study examines synthetic microplastics in coastal waters.",
+        "isOpenAccess": "Y",
+        "inEPMC": "Y",
+        "license": "cc by",
+        "pubTypeList": {"pubType": ["research-article"]},
+        "citedByCount": 42,
+        "keywordList": {"keyword": ["microplastics", "marine pollution"]},
+        "firstPublicationDate": "2022-05-01",
+        "fullTextUrlList": {"fullTextUrl": [
+          {"availability": "Open access", "availabilityCode": "OA", "documentStyle": "pdf", "site": "Europe_PMC", "url": "https://europepmc.org/articles/PMC9000001?pdf=render"},
+          {"availability": "Open access", "availabilityCode": "OA", "documentStyle": "html", "site": "Europe_PMC", "url": "https://europepmc.org/article/PMC/PMC9000001"}
+        ]}
+      },
+      {
+        "id": "35999999",
+        "source": "MED",
+        "pmid": "35999999",
+        "doi": "10.1000/kovan.2025.005",
+        "title": "Synthetic clinical note on unrelated markers",
+        "authorString": "Doe J.",
+        "journalTitle": "Example Medical Journal",
+        "pubYear": "2025",
+        "abstractText": "A synthetic abstract about unrelated clinical markers.",
+        "isOpenAccess": "N",
+        "inEPMC": "N",
+        "license": "all rights reserved",
+        "pubTypeList": {"pubType": ["research-article"]},
+        "citedByCount": 1,
+        "fullTextUrlList": {"fullTextUrl": []}
+      }
+    ]
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "oclc:424023": {
+    "records": {
+      "000578050": {
+        "recordURL": "https://catalog.hathitrust.org/Record/000578050",
+        "titles": ["Synthetic HathiTrust Volume"],
+        "isbns": ["9780306406157"],
+        "issns": [],
+        "oclcs": ["424023"],
+        "lccns": ["62009520"],
+        "publishDates": ["1920"]
+      }
+    },
+    "items": [
+      {"orig": "Example Library", "fromRecord": "000578050", "htid": "mdp.39015000000001",
+       "itemURL": "https://babel.hathitrust.org/cgi/pt?id=mdp.39015000000001",
+       "rightsCode": "pd", "usRightsString": "Full view"}
+    ]
+  },
+  "oclc:424024": {
+    "records": {
+      "000578051": {
+        "recordURL": "https://catalog.hathitrust.org/Record/000578051",
+        "titles": ["Synthetic Limited Volume"],
+        "publishDates": ["2005"]
+      }
+    },
+    "items": [
+      {"orig": "Example Library", "fromRecord": "000578051", "htid": "mdp.39015000000002",
+       "rightsCode": "ic", "usRightsString": "Limited (search-only)"}
+    ]
+  }
+}

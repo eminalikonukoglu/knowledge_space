@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<article xmlns="http://jats.nlm.nih.gov/ns/archiving/1.0/" article-type="review-article">
+  <front>
+    <article-meta>
+      <title-group>
+        <article-title>Synthetic microplastics in coastal waters: a review</article-title>
+      </title-group>
+      <abstract>
+        <p>This study examines synthetic microplastics in coastal waters.</p>
+      </abstract>
+    </article-meta>
+  </front>
+  <body>
+    <sec>
+      <title>Introduction</title>
+      <p>Microplastics are small synthetic particles found in many environments.</p>
+      <p>This fixture is generated for testing conversion, not a real article.</p>
+    </sec>
+    <sec>
+      <title>Methods</title>
+      <p>We reviewed synthetic examples using a deterministic protocol.</p>
+      <list>
+        <list-item>Sample A: coastal surface water.</list-item>
+        <list-item>Sample B: sediment core.</list-item>
+      </list>
+    </sec>
+    <fig>
+      <label>Fig 1</label>
+      <caption><p>Distribution map of synthetic sampling sites.</p></caption>
+    </fig>
+    <table-wrap>
+      <label>Table 1</label>
+      <caption><p>Summary of synthetic measurements.</p></caption>
+    </table-wrap>
+  </body>
+  <back>
+    <ref-list>
+      <ref id="r1"><label>1</label><mixed-citation>Yılmaz A. Synthetic Review of Microplastics. 2022.</mixed-citation></ref>
+      <ref id="r2"><label>2</label><mixed-citation>Smith J. Methods for Synthetic Sampling. 2023.</mixed-citation></ref>
+    </ref-list>
+  </back>
+</article>

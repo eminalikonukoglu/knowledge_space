@@ -1,0 +1,19 @@
+{
+  "doi": "10.1000/kovan.2024.003",
+  "is_oa": true,
+  "oa_status": "gold",
+  "journal_name": "Journal of Synthetic Examples",
+  "publisher": "Example Press",
+  "year": 2024,
+  "doi_url": "https://doi.org/10.1000/kovan.2024.003",
+  "best_oa_location": {
+    "url_for_pdf": "https://example.org/pdf/1003-gold.pdf",
+    "license": "cc-by",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+    "host_type": "publisher"
+  },
+  "oa_locations": [
+    {"url_for_pdf": "https://example.org/pdf/1003-gold.pdf", "license": "cc-by"},
+    {"url_for_pdf": "https://repository.example.org/1003.pdf", "license": "cc-by"}
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "total": 6,
+  "data": [
+    {
+      "paperId": "s2abc",
+      "title": "Synthetic microplastics in coastal waters: a review",
+      "abstract": "This study examines synthetic microplastics in coastal waters.",
+      "year": 2022,
+      "venue": "Journal of Synthetic Examples",
+      "citationCount": 41,
+      "externalIds": {"DOI": "10.1000/kovan.2022.001", "PubMed": "35123456", "CorpusId": 1},
+      "isOpenAccess": true,
+      "openAccessPdf": {"url": "https://example.org/pdf/1001.pdf"},
+      "publicationTypes": ["JournalArticle"],
+      "authors": [{"name": "Ayşe Yılmaz"}, {"name": "John Smith"}],
+      "url": "https://www.semanticscholar.org/paper/s2abc"
+    },
+    {
+      "paperId": "s2def",
+      "title": "Synthetic microplastics transport model",
+      "abstract": "We present a synthetic transport model for microplastics in coastal waters.",
+      "year": 2024,
+      "venue": "arXiv",
+      "citationCount": 2,
+      "externalIds": {"ArXiv": "2401.00001v2", "DOI": null},
+      "isOpenAccess": true,
+      "openAccessPdf": {"url": "https://arxiv.org/pdf/2401.00001v2"},
+      "publicationTypes": ["JournalArticle"],
+      "authors": [{"name": "Deniz Kaya"}],
+      "url": "https://www.semanticscholar.org/paper/s2def"
+    }
+  ]
+}

@@ -1,0 +1,81 @@
+{
+  "meta": {"count": 123, "per_page": 10},
+  "results": [
+    {
+      "id": "https://openalex.org/W1001",
+      "doi": "https://doi.org/10.1000/kovan.2022.001",
+      "title": "Synthetic microplastics in coastal waters: a review",
+      "display_name": "Synthetic microplastics in coastal waters: a review",
+      "publication_year": 2022,
+      "type": "article",
+      "language": "en",
+      "authorships": [
+        {"author": {"display_name": "Ayşe Yılmaz"}},
+        {"author": {"display_name": "John Smith"}}
+      ],
+      "primary_location": {
+        "landing_page_url": "https://example.org/articles/1001",
+        "source": {"display_name": "Journal of Synthetic Examples"},
+        "license": "cc-by"
+      },
+      "best_oa_location": {
+        "pdf_url": "https://example.org/pdf/1001.pdf",
+        "license": "cc-by",
+        "source": {"display_name": "Journal of Synthetic Examples"}
+      },
+      "open_access": {"is_oa": true, "oa_status": "gold", "oa_url": "https://example.org/pdf/1001.pdf"},
+      "cited_by_count": 42,
+      "keywords": [{"display_name": "microplastics"}, {"display_name": "marine pollution"}],
+      "abstract_inverted_index": {
+        "This": [0], "study": [1], "examines": [2], "synthetic": [3], "microplastics": [4],
+        "in": [5], "coastal": [6], "waters": [7], ".": [8]
+      },
+      "content_urls": {
+        "pdf": "https://content.openalex.org/works/W1001.pdf",
+        "grobid_xml": "https://content.openalex.org/works/W1001.xml"
+      }
+    },
+    {
+      "id": "https://openalex.org/W1002",
+      "doi": "https://doi.org/10.1000/kovan.2023.002",
+      "title": "Closed-access synthetic report on microplastic filtering",
+      "display_name": "Closed-access synthetic report on microplastic filtering",
+      "publication_year": 2023,
+      "type": "report",
+      "language": "en",
+      "authorships": [{"author": {"display_name": "Example Group"}}],
+      "primary_location": {"landing_page_url": "https://example.org/reports/1002", "source": {"display_name": "Example Press"}},
+      "best_oa_location": null,
+      "open_access": {"is_oa": false, "oa_status": "closed", "oa_url": null},
+      "cited_by_count": 3,
+      "keywords": [],
+      "abstract_inverted_index": null,
+      "content_urls": {}
+    },
+    {
+      "id": "https://openalex.org/W1003",
+      "doi": "https://doi.org/10.1000/kovan.2021.003",
+      "title": "Synthetic open repository note on microplastic sampling",
+      "display_name": "Synthetic open repository note on microplastic sampling",
+      "publication_year": 2021,
+      "type": "article",
+      "language": "en",
+      "authorships": [{"author": {"display_name": "Repo Author"}}],
+      "primary_location": {
+        "landing_page_url": "https://example.org/articles/1003",
+        "source": {"display_name": "Repository Journal"},
+        "license": "cc-by-nc"
+      },
+      "best_oa_location": {
+        "pdf_url": "https://repository.example.org/bitstream/1003.pdf",
+        "license": "cc-by-nc",
+        "source": {"display_name": "Repository Journal"}
+      },
+      "open_access": {"is_oa": true, "oa_status": "green", "oa_url": "https://repository.example.org/bitstream/1003.pdf"},
+      "cited_by_count": 7,
+      "keywords": [],
+      "abstract_inverted_index": {"Sampling": [0], "note": [1], "for": [2], "microplastics": [3], ".": [4]},
+      "content_urls": {}
+    }
+  ]
+}

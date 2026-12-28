@@ -1,0 +1,31 @@
+{
+  "response": {
+    "numFound": 14,
+    "docs": [
+      {
+        "identifier": "synthetic.open.item",
+        "title": "Synthetic Open Report on Microplastics",
+        "creator": ["Example Author"],
+        "year": "2020",
+        "language": "eng",
+        "licenseurl": "https://creativecommons.org/licenses/by/4.0/",
+        "collection": ["opensource", "texts"],
+        "mediatype": "texts",
+        "format": ["Text PDF"],
+        "downloads": 10,
+        "description": "A synthetic open report about microplastics."
+      },
+      {
+        "identifier": "synthetic.borrow.item",
+        "title": "Synthetic Borrowable Book on Microplastics",
+        "creator": ["Another Author"],
+        "year": "2010",
+        "language": "eng",
+        "collection": ["inlibrary", "printdisabled"],
+        "mediatype": "texts",
+        "format": ["Text PDF"],
+        "downloads": 5
+      }
+    ]
+  }
+}

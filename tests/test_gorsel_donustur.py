@@ -722,6 +722,12 @@ class IsleTestleri(unittest.TestCase):
 
 
 class KovanLLMFilesTestleri(unittest.TestCase):
+    def setUp(self):
+        # .env'de KOVAN_LLM_API_KEY dolu olsa bile bu testler gateway yolunu (sahte _req) sınar
+        yama = mock.patch.dict(os.environ, {"KOVAN_LLM_API_KEY": ""})
+        yama.start()
+        self.addCleanup(yama.stop)
+
     def test_ask_files_govdeye_eklenir_ve_yanit_doner(self):
         llm = kovan_llm.KovanLLM(base="http://127.0.0.1:1", poll_interval=0.01, poll_timeout=5)
         gelecek = int((time.time() + 60) * 1000)

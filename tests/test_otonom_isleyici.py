@@ -1,0 +1,415 @@
+# -*- coding: utf-8 -*-
+"""Otonom işleyici testleri — sahte komut çalıştırıcı, gerçek alt süreç yok."""
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+
+import otonom_isleyici as oi  # noqa: E402
+
+
+class SahteCalistirici:
+    """komut_calistir enjeksiyonu: adına göre davranış; çağrıları kaydeder."""
+
+    def __init__(self, davranis=None):
+        self.cagrilar = []
+        self.davranis = davranis or {}
+
+    def __call__(self, komut, timeout):
+        ad = Path(komut[1]).name if len(komut) > 1 else ""
+        self.cagrilar.append({"ad": ad, "komut": list(komut), "timeout": timeout})
+        fn = self.davranis.get(ad)
+        if callable(fn):
+            return fn(komut)
+        if isinstance(fn, tuple):
+            return fn
+        return (0, "ok", "")
+
+
+class Temel(unittest.TestCase):
+    def setUp(self):
+        self._t = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._t.name)
+        self.space = self.tmp / "petek"
+        (self.space / "inbox").mkdir(parents=True)
+        (self.space / "outputs" / "logs").mkdir(parents=True)
+        self.inbox = self.space / "inbox"
+        self.calistirici = SahteCalistirici()
+
+    def tearDown(self):
+        self._t.cleanup()
+
+    def _d(os=None, **kw):
+        pass
+
+    def _isleyici(self, **kw):
+        return oi.OtonomIsleyici(self.space, komut_calistir=self.calistirici, poll=0.5, **kw)
+
+    def _dosya(self, ad="a.pdf"):
+        p = self.inbox / ad
+        p.write_bytes(b"%PDF-1.4 deneme")
+        return p
+
+    def _korpus_zip_uret(self, _komut):
+        z = self.space / "outputs" / "korpus" / "petek-korpus.zip"
+        z.parent.mkdir(parents=True, exist_ok=True)
+        z.write_bytes(b"PK\x05\x06" + b"\0" * 18)
+        return (0, "korpus ok", "")
+
+    def _arastirma(self, konu="Gizli (Latent) İletişim", aktif=True):
+        d = self.space / "outputs" / "collecting"
+        d.mkdir(parents=True, exist_ok=True)
+        veri = {"aktif": ({"konu": konu, "durum": "bitti"} if aktif else None), "gunluk": [], "adaylar": []}
+        (d / "arastirma.json").write_text(json.dumps(veri, ensure_ascii=False), encoding="utf-8")
+
+
+class YardimciTest(Temel):
+    def test_bekleyen_say(self):
+        self.assertEqual(oi.bekleyen_say(self.inbox), 0)
+        self._dosya("a.pdf")
+        self._dosya("b.pdf")
+        (self.inbox / ".gizli").write_text("x")
+        (self.inbox / "_red").mkdir()
+        (self.inbox / "_red" / "x.pdf").write_text("x")
+        (self.inbox / "klasor").mkdir()
+        (self.inbox / "klasor" / "ic.pdf").write_text("x")
+        self.assertEqual(oi.bekleyen_say(self.inbox), 3)
+        self.assertEqual(oi.bekleyen_say(self.tmp / "yok"), 0)
+
+    def test_aktif_sorgu_ve_gecmis(self):
+        self.assertIsNone(oi.aktif_sorgu(self.space))
+        self._arastirma("Gizli İletişim")
+        self.assertEqual(oi.aktif_sorgu(self.space), "Gizli İletişim")
+        self._arastirma(None, aktif=False)
+        self._arastirma("Gizli İletişim", aktif=False)
+        g = self.space / "outputs" / "collecting" / "gecmis"
+        g.mkdir(parents=True, exist_ok=True)
+        (g / "eski.json").write_text(json.dumps({"aktif": {"konu": "Arşiv Sorgusu"}}, ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(oi.aktif_sorgu(self.space), "Arşiv Sorgusu")
+
+    def test_pid_alive(self):
+        self.assertTrue(oi.pid_alive(os.getpid()))
+        self.assertFalse(oi.pid_alive(99999999))
+        self.assertFalse(oi.pid_alive("abc"))
+        self.assertFalse(oi.pid_alive(0))
+
+    def test_grinder_calisiyor_kilit(self):
+        self.assertFalse(oi.grinder_calisiyor(self.space))
+        logs = self.space / "outputs" / "logs"
+        (logs / "grind.lock").write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
+        self.assertTrue(oi.grinder_calisiyor(self.space))
+        (logs / "grind.lock").write_text(json.dumps({"pid": 99999999}), encoding="utf-8")
+        self.assertFalse(oi.grinder_calisiyor(self.space))
+
+
+class TekTurTest(Temel):
+    def test_bekleyen_yoksa_atlar(self):
+        o = self._isleyici()
+        r = o.tek_tur()
+        self.assertTrue(r["tamam"])
+        self.assertIn("bekleyen yok", r["atlandi"])
+        self.assertEqual(self.calistirici.cagrilar, [])
+        self.assertEqual(o.durum()["son_durum"], "bekliyor")
+
+    def test_tam_akis_grind_pack_korpus(self):
+        self._dosya("a.pdf")
+        self._arastirma("Gizli (Latent) İletişim")
+        self.calistirici.davranis = {
+            "kovan_grind.py": lambda k: ((self.inbox / "a.pdf").unlink(), (0, "grind ok", ""))[1],
+            "korpus_paketi.py": self._korpus_zip_uret,
+        }
+        o = self._isleyici()
+        r = o.tek_tur()
+        self.assertTrue(r["tamam"], r)
+        adlar = [c["ad"] for c in self.calistirici.cagrilar]
+        self.assertEqual(adlar, ["kovan_grind.py", "space_pack.py", "korpus_paketi.py"])
+        grind = self.calistirici.cagrilar[0]["komut"]
+        self.assertEqual(grind[2:6], ["--space", str(self.space), "--inbox", str(self.inbox)])
+        d = o.durum()
+        self.assertEqual(d["son_durum"], "bitti")
+        self.assertFalse(d["aktif"])
+        self.assertEqual(d["sorgu"], "Gizli (Latent) İletişim")
+        self.assertEqual(d["adimlar"]["grind"]["durum"], "bitti")
+        self.assertEqual(d["adimlar"]["pack"]["durum"], "bitti")
+        self.assertEqual(d["adimlar"]["korpus"]["durum"], "bitti")
+        self.assertEqual(d["adimlar"]["korpus"]["zip"]["ad"], "petek-korpus.zip")
+        self.assertEqual(d["son_tur"]["sorgu"], "Gizli (Latent) İletişim")
+        self.assertTrue((self.space / "outputs" / "logs" / "otonom_isleyici.json").is_file())
+        olaylar = (self.space / "outputs" / "logs" / "otonom_isleyici.jsonl").read_text(encoding="utf-8")
+        self.assertIn("basladi", olaylar)
+        self.assertIn("bitti", olaylar)
+
+    def test_korpus_yok_yalniz_grind(self):
+        self._dosya("a.pdf")
+        self.calistirici.davranis = {
+            "kovan_grind.py": lambda k: ((self.inbox / "a.pdf").unlink(), (0, "ok", ""))[1],
+        }
+        o = self._isleyici(otomatik_korpus=False)
+        r = o.tek_tur()
+        self.assertTrue(r["tamam"])
+        self.assertEqual([c["ad"] for c in self.calistirici.cagrilar], ["kovan_grind.py"])
+        self.assertIsNone(o.durum()["adimlar"]["pack"])
+
+    def test_grind_hatasi_pack_calismaz(self):
+        self._dosya("a.pdf")
+        self.calistirici.davranis = {"kovan_grind.py": (2, "", "marker çöktü")}
+        o = self._isleyici()
+        r = o.tek_tur()
+        self.assertFalse(r["tamam"])
+        self.assertEqual(r["asama"], "grind")
+        self.assertEqual([c["ad"] for c in self.calistirici.cagrilar], ["kovan_grind.py"])
+        d = o.durum()
+        self.assertEqual(d["son_durum"], "hata")
+        self.assertEqual(d["ardisik_hata"], 1)
+        self.assertEqual(d["bekleme_sn"], 30)
+        self.assertIn("marker çöktü", d["son_hata"])
+
+    def test_grind_ikinci_tur_ilerleme(self):
+        self._dosya("a.pdf")
+        self._dosya("b.pdf")
+        say = {"n": 0}
+
+        def grind(_k):
+            say["n"] += 1
+            if say["n"] == 1:
+                (self.inbox / "a.pdf").unlink()
+                return (0, "1/2", "")
+            (self.inbox / "b.pdf").unlink()
+            return (0, "2/2", "")
+        self.calistirici.davranis = {"kovan_grind.py": grind, "korpus_paketi.py": self._korpus_zip_uret}
+        o = self._isleyici()
+        r = o.tek_tur()
+        self.assertTrue(r["tamam"], r)
+        self.assertEqual(r["adimlar"]["grind"]["tur"], 2)
+        adlar = [c["ad"] for c in self.calistirici.cagrilar]
+        self.assertEqual(adlar, ["kovan_grind.py", "kovan_grind.py", "space_pack.py", "korpus_paketi.py"])
+
+    def test_grind_ilerleme_yoksa_kismi_ve_geri_cekilme(self):
+        self._dosya("a.pdf")
+        self.calistirici.davranis = {"kovan_grind.py": (0, "hicbir sey yapmadi", "")}
+        o = self._isleyici()
+        r = o.tek_tur()
+        self.assertFalse(r["tamam"])
+        self.assertEqual([c["ad"] for c in self.calistirici.cagrilar], ["kovan_grind.py"])
+        d = o.durum()
+        self.assertEqual(d["son_durum"], "kismi")
+        self.assertGreater(d["bekleme_sn"], 0)
+        self.assertIn("işlenmeden kaldı", d["son_hata"])
+
+    def test_pack_hatasi_korpus_yine_calisir(self):
+        self._dosya("a.pdf")
+        self.calistirici.davranis = {
+            "kovan_grind.py": lambda k: ((self.inbox / "a.pdf").unlink(), (0, "ok", ""))[1],
+            "space_pack.py": (1, "", "pack hatası"),
+            "korpus_paketi.py": self._korpus_zip_uret,
+        }
+        o = self._isleyici()
+        r = o.tek_tur()
+        self.assertFalse(r["tamam"])
+        self.assertEqual([c["ad"] for c in self.calistirici.cagrilar],
+                         ["kovan_grind.py", "space_pack.py", "korpus_paketi.py"])
+        d = o.durum()
+        self.assertEqual(d["son_durum"], "kismi")
+        self.assertEqual(d["adimlar"]["pack"]["durum"], "hata")
+        self.assertEqual(d["adimlar"]["korpus"]["durum"], "bitti")
+
+    def test_korpus_hatasi_kismi(self):
+        self._dosya("a.pdf")
+        self.calistirici.davranis = {
+            "kovan_grind.py": lambda k: ((self.inbox / "a.pdf").unlink(), (0, "ok", ""))[1],
+            "korpus_paketi.py": (3, "", "doğrulama hatası"),
+        }
+        o = self._isleyici()
+        r = o.tek_tur()
+        self.assertFalse(r["tamam"])
+        self.assertEqual(o.durum()["son_durum"], "kismi")
+        self.assertEqual(o.durum()["adimlar"]["korpus"]["rc"], 3)
+
+    def test_grinder_zaten_calisiyorsa_atlar(self):
+        self._dosya("a.pdf")
+        (self.space / "outputs" / "logs" / "grind.lock").write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
+        o = self._isleyici()
+        r = o.tek_tur()
+        self.assertTrue(r.get("atlandi"))
+        self.assertEqual(self.calistirici.cagrilar, [])
+
+    def test_baska_surec_kilidi(self):
+        self._dosya("a.pdf")
+        (self.space / "outputs" / "logs" / "otonom_isleyici.lock").write_text(
+            json.dumps({"pid": os.getppid(), "zaman": "x"}), encoding="utf-8")
+        o = self._isleyici()
+        r = o.tek_tur()
+        self.assertFalse(r["tamam"])
+        self.assertIn("kilit", r["atlandi"])
+        self.assertEqual(self.calistirici.cagrilar, [])
+        self.assertEqual(o.durum()["son_durum"], "pasif")
+
+    def test_dongu_otomatik_calisir_ve_yeni_ogede_tekrar_doner(self):
+        def grind(_k):
+            for p in list(self.inbox.iterdir()):
+                if p.is_file() and not p.name.startswith(("_", ".")):
+                    p.unlink()
+            return (0, "ok", "")
+
+        self._dosya("a.pdf")
+        self.calistirici.davranis = {"kovan_grind.py": grind, "korpus_paketi.py": self._korpus_zip_uret}
+        o = self._isleyici()
+        o.basla()
+        try:
+            son = self._bekle(lambda: o.durum()["son_durum"] == "bitti", 4.0)
+            self.assertTrue(son, o.durum())
+            self.assertEqual([c["ad"] for c in self.calistirici.cagrilar].count("kovan_grind.py"), 1)
+            # yeni öğe → döngü ikinci turu kendiliğinden yapar
+            self._dosya("b.pdf")
+            son2 = self._bekle(lambda: [c["ad"] for c in self.calistirici.cagrilar].count("kovan_grind.py") >= 2
+                                and o.durum()["son_durum"] == "bitti", 5.0)
+            self.assertTrue(son2, o.durum())
+            self.assertEqual([c["ad"] for c in self.calistirici.cagrilar].count("korpus_paketi.py"), 2)
+        finally:
+            o.durdur(2.0)
+        self.assertFalse(o.durum()["aktif"])
+        self.assertFalse((self.space / "outputs" / "logs" / "otonom_isleyici.lock").exists())
+
+    @staticmethod
+    def _bekle(kosul, sn):
+        import time
+        bitis = time.time() + sn
+        while time.time() < bitis:
+            if kosul():
+                return True
+            time.sleep(0.05)
+        return kosul()
+
+    def test_cli_durum_json(self):
+        self._dosya("a.pdf")
+        self._arastirma("Sorgu X")
+        tampon = io.StringIO()
+        with redirect_stdout(tampon):
+            rc = oi._cli(["--space", str(self.space), "--durum"])
+        self.assertEqual(rc, 0)
+        d = json.loads(tampon.getvalue())
+        self.assertEqual(d["bekleyen"], 1)
+        self.assertEqual(d["sorgu"], "Sorgu X")
+        self.assertIn("son_durum", d)
+
+    def test_cli_inbox_yoksa_hata(self):
+        bos = self.tmp / "bos"
+        bos.mkdir()
+        err = io.StringIO()
+        from contextlib import redirect_stderr
+        with redirect_stderr(err):
+            rc = oi._cli(["--space", str(bos), "--tek-tur"])
+        self.assertEqual(rc, 2)
+        self.assertIn("inbox bulunamadı", err.getvalue())
+
+
+class YarimKalanTest(Temel):
+    """Yarıda kalan öğütücü turunun otomatik sürdürülmesi + durum dosyası sahipliği."""
+
+    def _durum_yaz(self, asamalar, pid=99999999, guncelleme=None):
+        st = {"cycle": 8, "current_stage": "convert", "pid": pid,
+              "updated_at": guncelleme or oi._simdi(), "stages": asamalar}
+        (self.space / "outputs" / "logs" / "grind_status.json").write_text(
+            json.dumps(st, ensure_ascii=False), encoding="utf-8")
+
+    def _tam_yap(self):
+        self._durum_yaz({a: {"ok": True} for a in oi.ASAMA_SIRASI})
+
+    def test_yarim_kalmis_mi(self):
+        self.assertFalse(oi.yarim_kalmis_mi(self.space))
+        tam = {a: {"ok": True} for a in oi.ASAMA_SIRASI}
+        self._durum_yaz(tam)
+        self.assertFalse(oi.yarim_kalmis_mi(self.space))
+        eksik = {"intake": {"ok": True}, "verify": {"ok": True}}
+        self._durum_yaz(eksik)
+        self.assertTrue(oi.yarim_kalmis_mi(self.space))
+        # süreç canlıysa yarım sayılmaz
+        (self.space / "outputs" / "logs" / "grind.lock").write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
+        self.assertFalse(oi.yarim_kalmis_mi(self.space))
+        (self.space / "outputs" / "logs" / "grind.lock").unlink()
+        # eski (>24 sa) durum tetiklemez
+        self._durum_yaz(eksik, guncelleme="2026-12-20T10:00:00+03:00")
+        self.assertFalse(oi.yarim_kalmis_mi(self.space))
+        # başarısız aşama da yarım sayılır
+        bozuk = dict(tam)
+        bozuk["graph"] = {"ok": False, "note": "hata"}
+        self._durum_yaz(bozuk)
+        self.assertTrue(oi.yarim_kalmis_mi(self.space))
+
+    def test_tek_tur_zorla_inbox_bos(self):
+        self._durum_yaz({"intake": {"ok": True}, "verify": {"ok": True}})
+        self.calistirici.davranis = {"kovan_grind.py": lambda k: (self._tam_yap(), (0, "ok", ""))[1],
+                                     "korpus_paketi.py": self._korpus_zip_uret}
+        o = self._isleyici()
+        r = o.tek_tur(zorla=True, sebep="yarim")
+        self.assertTrue(r["tamam"], r)
+        self.assertEqual([c["ad"] for c in self.calistirici.cagrilar],
+                         ["kovan_grind.py", "space_pack.py", "korpus_paketi.py"])
+        self.assertEqual(o.durum()["son_durum"], "bitti")
+        self.assertFalse(oi.yarim_kalmis_mi(self.space))
+
+    @staticmethod
+    def _bekle(kosul, sn):
+        import time as _t
+        bitis = _t.time() + sn
+        while _t.time() < bitis:
+            if kosul():
+                return True
+            _t.sleep(0.05)
+        return kosul()
+
+    def test_dongu_yarim_isi_otomatik_tamamlar(self):
+        self._durum_yaz({"intake": {"ok": True}, "verify": {"ok": True}})
+        self.calistirici.davranis = {"kovan_grind.py": lambda k: (self._tam_yap(), (0, "ok", ""))[1],
+                                     "korpus_paketi.py": self._korpus_zip_uret}
+        o = self._isleyici()
+        o.basla()
+        try:
+            ok = self._bekle(lambda: o.durum()["son_durum"] == "bitti", 4.0)
+            self.assertTrue(ok, o.durum())
+            import time as _t
+            _t.sleep(0.7)  # tamamlandıktan sonra ekstra tur tetiklenmemeli
+            adlar = [c["ad"] for c in self.calistirici.cagrilar]
+            self.assertEqual(adlar, ["kovan_grind.py", "space_pack.py", "korpus_paketi.py"])
+        finally:
+            o.durdur(2.0)
+
+    def test_baska_isleyici_varken_dosya_ezilmez_ve_durum_onun(self):
+        with open(self.space / "outputs" / "logs" / "otonom_isleyici.json", "w", encoding="utf-8") as f:
+            json.dump({"pid": os.getppid(), "son_durum": "suruyor", "asama": "grind", "aktif": True,
+                       "guncelleme": oi._simdi(), "bekleyen": 0}, f)
+        (self.space / "outputs" / "logs" / "otonom_isleyici.lock").write_text(
+            json.dumps({"pid": os.getppid(), "zaman": "x"}), encoding="utf-8")
+        o = self._isleyici()
+        d = o.durum()
+        self.assertEqual((d["son_durum"], d["asama"]), ("suruyor", "grind"))
+        self.assertTrue(d.get("baska_isleyici"))
+        self.assertFalse(d["kilidi_ben_tutuyorum"])
+        o._guncelle(aktif=False, son_durum="pasif", asama=None)
+        kayitli = json.loads((self.space / "outputs" / "logs" / "otonom_isleyici.json").read_text(encoding="utf-8"))
+        self.assertEqual(kayitli["son_durum"], "suruyor")
+        self.assertEqual(kayitli["pid"], os.getppid())
+
+    def test_cli_durum_kayitli_dosyayi_gosterir(self):
+        from contextlib import redirect_stdout as _rstdout
+        with open(self.space / "outputs" / "logs" / "otonom_isleyici.json", "w", encoding="utf-8") as f:
+            json.dump({"pid": 4242, "son_durum": "bitti", "asama": None, "aktif": False,
+                       "guncelleme": "2026-12-28T10:00:00+03:00"}, f)
+        t = io.StringIO()
+        with _rstdout(t):
+            rc = oi._cli(["--space", str(self.space), "--durum"])
+        self.assertEqual(rc, 0)
+        d = json.loads(t.getvalue())
+        self.assertEqual(d["son_durum"], "bitti")
+        self.assertEqual(d["pid"], 4242)
+        self.assertIn("bekleyen", d)
+
+
+if __name__ == "__main__":
+    unittest.main()

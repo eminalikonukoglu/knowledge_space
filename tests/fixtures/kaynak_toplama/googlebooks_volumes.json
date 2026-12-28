@@ -1,0 +1,38 @@
+{
+  "totalItems": 4,
+  "items": [
+    {
+      "id": "gb1",
+      "volumeInfo": {
+        "title": "Synthetic Public Domain Book",
+        "authors": ["Example Author"],
+        "publishedDate": "1920",
+        "publisher": "Example Press",
+        "description": "A synthetic public domain book.",
+        "language": "en",
+        "categories": ["Reference"],
+        "industryIdentifiers": [{"type": "ISBN_13", "identifier": "9780306406157"}],
+        "infoLink": "https://books.google.com/books?id=gb1",
+        "previewLink": "https://books.google.com/books?id=gb1&pg=1"
+      },
+      "accessInfo": {
+        "viewability": "ALL_PAGES",
+        "pdf": {"isAvailable": true, "downloadLink": "https://books.google.com/books/download/gb1.pdf"},
+        "epub": {"isAvailable": false}
+      }
+    },
+    {
+      "id": "gb2",
+      "volumeInfo": {
+        "title": "Synthetic Preview Book",
+        "authors": ["Preview Author"],
+        "publishedDate": "2019-05-01",
+        "publisher": "Example Press",
+        "language": "en",
+        "infoLink": "https://books.google.com/books?id=gb2",
+        "previewLink": "https://books.google.com/books?id=gb2&pg=1"
+      },
+      "accessInfo": {"viewability": "PARTIAL"}
+    }
+  ]
+}

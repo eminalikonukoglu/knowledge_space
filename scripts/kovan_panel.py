@@ -66,6 +66,7 @@ ANAHTAR_CEREZ = "kovan_panel_anahtar"
 ANAHTAR_ENV = "KOVAN_PANEL_ANAHTAR"
 MAX_BOYUT_ENV = "KOVAN_PANEL_MAX_BOYUT_MB"
 IZINLI_HOST_ENV = "KOVAN_PANEL_IZINLI_HOST"
+OTONOM_ENV = "KOVAN_PANEL_OTONOM"   # sunucu düzeyinde otonom işleyici (inbox → grind → pack → korpus): varsayılan AÇIK
 MAX_BOYUT_VARSAYILAN = 200 * 1024 * 1024  # 200 MB
 IZINLI_HOST_VARSAYILAN = ("127.0.0.1", "localhost")
 
@@ -698,6 +699,87 @@ def _kuyruk(space: Path) -> dict:
             raw_dosya = 0
 
     hatalar = st.get("recent_errors") if isinstance(st.get("recent_errors"), list) else []
+
+    # --- kuyruk görselleştirmesi: son turda işlenen öğeler (grind.log intake satırları + cleaned) ---
+    islenenler, ilerleme = [], None
+    try:
+        glog = logs / "grind.log"
+        satirlar = []
+        if glog.is_file():
+            boyut = glog.stat().st_size
+            with open(glog, "rb") as gf:
+                if boyut > 400_000:
+                    gf.seek(boyut - 400_000)
+                satirlar = gf.read().decode("utf-8", "replace").splitlines()
+        kalip = re.compile(r"\[tur (\d+)\] intake: alindi: (.+?) -> sources/raw/(.+?)\s+\(sha256=")
+        tur_ogeler = {}
+        for s in satirlar:
+            m = kalip.search(s)
+            if not m:
+                continue
+            no, ham_ad, hedef = int(m.group(1)), m.group(2).strip(), m.group(3).strip()
+            slug = Path(hedef).stem
+            if slug:
+                tur_ogeler.setdefault(no, {}).setdefault(slug, {"slug": slug, "ad": ham_ad, "durum": "sirada"})
+        # Güncel turda intake kaydı olmayabilir (ör. yarıda kalan turun devamı: inbox boş) →
+        # intake kaydı olan en son turun öğelerini göster; güncel turun intake'si varsa onu kullan.
+        guncel_tur = st.get("cycle") if isinstance(st.get("cycle"), int) else None
+        if guncel_tur in tur_ogeler:
+            secilen_tur = guncel_tur
+        elif tur_ogeler:
+            secilen_tur = max(tur_ogeler)
+        else:
+            secilen_tur = None
+        ogeler = tur_ogeler.get(secilen_tur, {}) if secilen_tur is not None else {}
+        if ogeler:
+            sirali = sorted(ogeler.values(), key=lambda x: x["slug"])
+            aktif_asama = current if grinder_calisiyor else None
+            ilk_bekleyen = None
+            for x in sirali:
+                try:
+                    bitmis = (cleaned / x["slug"]).is_dir() or (cleaned / x["slug"] / (x["slug"] + ".md")).is_file()
+                except OSError:
+                    bitmis = False
+                if bitmis:
+                    x["durum"] = "bitti"
+                elif ilk_bekleyen is None:
+                    ilk_bekleyen = x
+            if grinder_calisiyor:
+                if ilk_bekleyen is not None:
+                    if aktif_asama == "convert" or aktif_asama is None:
+                        ilk_bekleyen["durum"] = "isleniyor"
+                    elif aktif_asama in ASAMA_SIRASI and ASAMA_SIRASI.index(aktif_asama) > ASAMA_SIRASI.index("convert"):
+                        for x in sirali:
+                            if x["durum"] == "sirada":
+                                x["durum"] = "atlandi"
+            else:
+                for x in sirali:
+                    if x["durum"] == "sirada":
+                        x["durum"] = "atlandi"
+            bitti_n = sum(1 for x in sirali if x["durum"] == "bitti")
+            ilerleme = {
+                "toplam": len(sirali), "bitti": bitti_n, "tur": secilen_tur,
+                "yuzde": round(100.0 * bitti_n / len(sirali), 1) if sirali else 0.0,
+                "asama": aktif_asama if grinder_calisiyor else (st.get("current_stage") or None),
+                "grinder_calisiyor": bool(grinder_calisiyor),
+                "isleniyor": (ilk_bekleyen or {}).get("slug") if (grinder_calisiyor and ilk_bekleyen is not None and ilk_bekleyen.get("durum") == "isleniyor") else None,
+            }
+            islenenler = sirali[:80]
+    except Exception:
+        islenenler, ilerleme = [], None
+
+    son_islenenler = []
+    try:
+        if cleaned.is_dir():
+            dizinler = sorted((d for d in cleaned.iterdir() if d.is_dir()),
+                              key=lambda d: d.stat().st_mtime, reverse=True)[:6]
+            for d in dizinler:
+                son_islenenler.append({"slug": d.name,
+                                       "zaman": time.strftime("%d %H:%M", time.localtime(d.stat().st_mtime)),
+                                       "yeni": (time.time() - d.stat().st_mtime) < 3600})
+    except OSError:
+        son_islenenler = []
+
     return {
         "inbox_bekleyen": bekleyen,
         "inbox_dosyalar": dosyalar[:60],
@@ -714,6 +796,9 @@ def _kuyruk(space: Path) -> dict:
         "eser_sayisi": eser,
         "raw_dosya": raw_dosya,
         "son_hatalar": [str(x)[:200] for x in hatalar[-6:]],
+        "islenenler": islenenler,
+        "ilerleme": ilerleme,
+        "son_islenenler": son_islenenler,
     }
 
 
@@ -1261,7 +1346,16 @@ class PanelHandler(BaseHTTPRequestHandler):
                 return
             islem, ek = veri.get("islem"), {}
             if islem == "baslat":
-                ek = t.baslat(veri.get("konu"), veri.get("konular"))
+                anahtar_kelimeler = veri.get("anahtar_kelimeler")
+                if isinstance(anahtar_kelimeler, list):
+                    try:
+                        ek = t.baslat(veri.get("konu"), veri.get("konular"), anahtar_kelimeler=anahtar_kelimeler)
+                    except TypeError as e:   # eski toplama.Toplama imzası (anahtar_kelimeler parametresi yok)
+                        if "anahtar_kelimeler" not in str(e):
+                            raise
+                        ek = t.baslat(veri.get("konu"), veri.get("konular"))
+                else:
+                    ek = t.baslat(veri.get("konu"), veri.get("konular"))
             elif islem == "indir":
                 idler = veri.get("idler")
                 t.indir([str(i) for i in idler] if isinstance(idler, list) else [])
@@ -1325,6 +1419,8 @@ class PanelHandler(BaseHTTPRequestHandler):
                     d = durum_topla(self.server.space)
                     d["servis"] = self.server.servis.durum()
                     d["toplama"] = self.server.toplama.durum()
+                    otonom = getattr(self.server, "otonom", None)
+                    d["otonom_isleyici"] = otonom.durum() if otonom is not None else None
                     self._json_gonder(200, d)
                 except Exception as e:
                     self._json_gonder(500, {"hata": f"{type(e).__name__}: {e}"})
@@ -1436,6 +1532,18 @@ def sifre_denetimi_acik(deger=None) -> bool:
     return bool(SIFRE_DENETIMI_ACIK)
 
 
+def otonom_isle_acik(deger=None) -> bool:
+    """Sunucu düzeyindeki otonom işleyici (inbox → grind → pack → korpus) açık mı?
+
+    Parametre > KOVAN_PANEL_OTONOM env. Varsayılan AÇIK; 0/false/off (hayir/hayır/kapali/kapalı/no)
+    ile kapatılır.
+    """
+    if deger is not None:
+        return bool(deger)
+    ham = os.environ.get(OTONOM_ENV, "").strip().lower()
+    return ham not in ("0", "false", "off", "hayir", "hayır", "kapali", "kapalı", "no")
+
+
 def max_boyut_env() -> int:
     """KOVAN_PANEL_MAX_BOYUT_MB (MB; ondalık kabul) → bayt; yoksa/geçersizse 200 MB."""
     ham = os.environ.get(MAX_BOYUT_ENV, "").strip()
@@ -1450,35 +1558,65 @@ def max_boyut_env() -> int:
     return max(1, int(mb * 1048576))
 
 
+OTONOM_POLL = 5.0   # otonom işleyicinin boşta bekleme aralığı (sn)
+
+
 class PanelSunucu(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
     def __init__(self, adres, handler, space, anahtar=None, max_boyut=None, izinli_hostlar=None,
-                 sifre_gerekli=None):
+                 sifre_gerekli=None, otomatik_isle=None):
         self.space = Path(space)
         self.anahtar = str(anahtar) if anahtar else anahtar_uret()
         self.max_boyut = int(max_boyut) if max_boyut is not None else max_boyut_env()
         self.izinli_hostlar = (set(x.lower() for x in izinli_hostlar) if izinli_hostlar is not None
                                else izinli_hostlar_coz(adres[0]))
         self.sifre_gerekli = sifre_denetimi_acik(sifre_gerekli)  # varsayılan: KAPALI (araç modu)
+        self.otomatik_isle = otonom_isle_acik(otomatik_isle)   # varsayılan: AÇIK (KOVAN_PANEL_OTONOM=0 kapatır)
         import cevap_servisi
         self.servis = cevap_servisi.CevapServisi(self.space)  # ilk soruya kadar süreç açmaz
         import toplama
+        # toplama'nın kendi otomatik hattı KAPALI kalır (varsayılan): otonom işlemeyi sunucu düzeyindeki
+        # OtonomIsleyici yürütür; iki hat çakışmasın.
         self.toplama = toplama.Toplama(self.space)             # komut gelene kadar ağa çıkmaz
+        self.otonom = None
+        self.otonom_hata = None
         super().__init__(adres, handler)
+        if self.otomatik_isle:
+            try:
+                import otonom_isleyici
+                otonom = otonom_isleyici.OtonomIsleyici(self.space, poll=OTONOM_POLL)
+                otonom.basla()
+                self.otonom = otonom
+            except Exception as e:   # işleyici kurulamazsa panel yine açık kalsın
+                self.otonom = None
+                self.otonom_hata = f"{type(e).__name__}: {e}"
+
+    def server_close(self):
+        otonom = getattr(self, "otonom", None)
+        if otonom is not None and not getattr(self, "_otonom_durdu", False):
+            self._otonom_durdu = True
+            try:
+                otonom.durdur()
+            except Exception:
+                pass
+        super().server_close()
 
 
 def sunucu_kur(space, host: str = "127.0.0.1", port: int = 8090, anahtar=None,
-               max_boyut=None, izinli_hostlar=None, sifre_gerekli=None) -> PanelSunucu:
+               max_boyut=None, izinli_hostlar=None, sifre_gerekli=None,
+               otomatik_isle=None) -> PanelSunucu:
     """Panel sunucusu kurar. anahtar boşsa KOVAN_PANEL_ANAHTAR ya da rastgele üretilir;
     max_boyut bayt (boşsa KOVAN_PANEL_MAX_BOYUT_MB / 200 MB); izinli_hostlar ek adlar;
-    sifre_gerekli: None → KOVAN_PANEL_SIFRE / SIFRE_DENETIMI_ACIK (varsayılan KAPALI — araç modu)."""
+    sifre_gerekli: None → KOVAN_PANEL_SIFRE / SIFRE_DENETIMI_ACIK (varsayılan KAPALI — araç modu);
+    otomatik_isle: None → KOVAN_PANEL_OTONOM (varsayılan AÇIK; 0/false/off kapatır)."""
     if anahtar is None:
         anahtar = os.environ.get(ANAHTAR_ENV, "").strip() or None
     izinli = izinli_hostlar_coz(host, izinli_hostlar)
     return PanelSunucu((host, int(port)), PanelHandler, space, anahtar=anahtar,
-                       max_boyut=max_boyut, izinli_hostlar=izinli, sifre_gerekli=sifre_gerekli)
+                       max_boyut=max_boyut, izinli_hostlar=izinli, sifre_gerekli=sifre_gerekli,
+                       otomatik_isle=otomatik_isle)
 
 
 def main(argv=None) -> int:
@@ -1517,6 +1655,8 @@ def main(argv=None) -> int:
     else:
         print("Şifre denetimi: KAPALI (araç modu — API anahtarsız). Açmak için: KOVAN_PANEL_SIFRE=1 "
               "ya da kovan_panel.py içinde SIFRE_DENETIMI_ACIK = True", flush=True)
+    print(f"Otonom işleyici (inbox → grind → pack → korpus): {'AÇIK' if srv.otonom is not None else 'KAPALI'}"
+          f" ({OTONOM_ENV}=0 kapatır)", flush=True)
     # Kaynak geçmişi kaydı (outputs/logs/kaynak_gecmisi.jsonl; 20 sn'de bir örnek; KOVAN_PANEL_GECMIS_SN=0 kapatır)
     try:
         _gec_sn = float(os.environ.get("KOVAN_PANEL_GECMIS_SN") or GECMIS_ARALIK_SN)
@@ -1617,10 +1757,16 @@ SAYFA_HTML = r"""<!doctype html>
 
   .ayrim{max-width:760px;margin:22px auto 0;display:grid;gap:14px}
   .ay-sat{display:grid;grid-template-columns:20px 145px minmax(0,1fr);gap:10px;align-items:start} .ay-sat>.i{margin-top:5px;color:var(--soluk)} .ay-sat>b{font-size:14px;line-height:30px}
+  .ay-govde{min-width:0;display:grid;gap:8px}
   .cipler{display:flex;flex-wrap:wrap;gap:6px} .cip{font-size:14px;line-height:30px;padding:0 12px;border-radius:9px;background:var(--gri);color:#414b5b}
+  .ay-cip{display:inline-flex;align-items:center;gap:2px;padding:0 3px 0 12px} .cip-sil{min-height:24px;width:24px;padding:0;border:0;border-radius:7px;background:none;color:var(--soluk);font-size:16px;line-height:1;font-weight:600} .cip-sil:hover{background:#d3d9e2;color:var(--yazi)}
+  .konu-cip{display:inline-flex;align-items:stretch;border:1px solid var(--cizgi);border-radius:9px;background:#fff;overflow:hidden}
   .konu{min-height:30px;font-size:14px;line-height:1.3;padding:5px 12px 5px 9px;gap:6px;text-align:left;border-color:var(--cizgi);color:var(--soluk)} .konu .i{width:15px;height:15px;visibility:hidden}
   .konu[aria-pressed="true"]{background:var(--bal-acik);border-color:var(--bal);color:#5c3d00} .konu[aria-pressed="true"] .i{visibility:visible}
-  .ay-alt{display:flex;align-items:center;justify-content:flex-end;gap:12px}
+  .konu-cip[data-sec="1"]{border-color:var(--bal);background:var(--bal-acik)} .konu-cip .konu{border:0;border-radius:0} .konu-cip .konu:hover{background:rgba(92,61,0,.06)}
+  .konu-cip .cip-sil{width:28px;min-height:30px;border-radius:0;border-left:1px solid var(--cizgi);font-size:15px} .konu-cip[data-sec="1"] .cip-sil{border-left-color:#efd18c} .konu-cip .cip-sil:hover{background:rgba(92,61,0,.1);color:var(--yazi)}
+  .ay-ekle{display:flex;flex-wrap:wrap;gap:6px;align-items:center} .ay-ekle input{font:inherit;font-size:14px;height:32px;min-width:0;flex:1 1 120px;border:1px solid #cfd5de;border-radius:9px;padding:0 10px;background:#fff;color:var(--yazi)} .ay-ekle input:focus{border-color:var(--yazi)} .ay-ekle input:disabled{background:var(--zemin);opacity:.6} .ay-ekle button{min-height:32px;padding:0 13px;font-size:14px;border-radius:9px}
+  .ay-alt{display:flex;align-items:center;justify-content:flex-end;gap:12px;flex-wrap:wrap} #aySayac{margin-right:auto}
 
   /* Kitaplık */
   .iki{display:grid;grid-template-columns:300px minmax(0,1fr);gap:20px;align-items:start}
@@ -1631,6 +1777,9 @@ SAYFA_HTML = r"""<!doctype html>
   .metinkutu{margin-top:8px;display:grid;gap:8px} .metinkutu textarea{font:inherit;width:100%;border:1px solid #cfd5de;border-radius:10px;padding:10px;resize:vertical}
   .kuyruk{margin-top:20px} .kuyruk .bas{display:flex;align-items:center;gap:12px} .kuyruk .hex.tamam{background:var(--yesil-acik);color:var(--yesil)} .kuyruk .hex.is{background:var(--bal)}
   .ufak-liste{font-size:13px;margin-top:10px;display:grid;gap:5px;max-height:190px;overflow:auto;overflow-wrap:anywhere} .ufak-liste:empty{display:none}
+  .ky-asamalar{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}.ky-asama{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;padding:4px 9px;border-radius:999px;background:var(--gri);color:var(--soluk);border:1px solid transparent}.ky-asama.ok{background:var(--yesil-acik);color:var(--yesil)}.ky-asama.simdi{background:var(--bal-acik);color:var(--bal-koyu);border-color:var(--bal)}.ky-asama.hata{background:var(--kirmizi-acik);color:var(--kirmizi)}.ky-asama .n{font-variant-numeric:tabular-nums;opacity:.7}
+  .ky-ilerleme{margin-top:10px}.ky-bar{height:8px;border-radius:999px;background:var(--gri);overflow:hidden}.ky-bar span{display:block;height:100%;width:0;background:var(--bal);border-radius:999px;transition:width .4s ease}.ky-ilerleme .kucuk{margin-top:5px}
+  .ky-liste{margin-top:10px;display:grid;gap:4px;max-height:230px;overflow:auto;font-size:13px}.ky-liste:empty{display:none}.ky-sat{display:grid;grid-template-columns:18px 1fr auto;gap:8px;align-items:center;padding:3px 4px;border-radius:6px}.ky-sat .ad{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ky-sat .dz{font-size:12px;color:var(--soluk);white-space:nowrap}.ky-sat.bitti .ik{color:var(--yesil)}.ky-sat.isleniyor .ik{color:var(--bal-koyu);display:inline-block;animation:ky-don 1.1s linear infinite}.ky-sat.isleniyor{background:var(--bal-acik)}.ky-sat.atlandi .ik{color:var(--kirmizi)}.ky-sat.sirada .ik{color:var(--soluk)}@keyframes ky-don{to{transform:rotate(360deg)}}
   .ok{color:var(--yesil)} .hata-yazi{color:var(--kirmizi);white-space:pre-wrap;overflow-wrap:anywhere}
   .sayilar{display:flex;flex-wrap:wrap;gap:8px 34px;margin-bottom:18px} .sayilar b{display:block;font:650 26px/1.15 "Segoe UI Variable Display","Segoe UI",sans-serif;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
   .aracubuk{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:6px}
@@ -1666,11 +1815,12 @@ SAYFA_HTML = r"""<!doctype html>
   .t td.sec{width:34px} .t input[type=checkbox]{width:18px;height:18px;accent-color:#b97f00;margin:0;display:block} .t a{color:inherit;font-weight:600;text-underline-offset:3px;text-decoration-color:#b5bdc9} .t a:hover{text-decoration-color:currentColor}
   .t .alt-yazi{display:block;color:var(--soluk);font-size:13px} .t button{min-height:32px;font-size:13px;padding:0 11px} .lis{display:inline-flex;align-items:center;gap:6px;white-space:nowrap} .lis .i{width:16px;height:16px;color:#8a94a3} .lis .i.acik{color:var(--yesil)}
   .dugmeler{display:flex;gap:8px;flex-wrap:wrap}
+  .otonom{margin-top:14px;font-size:14px} .otonom-sat{display:flex;align-items:center;gap:8px;flex-wrap:wrap} .otonom .i{width:18px;height:18px;color:var(--soluk)} .otonom b{font-weight:650} .otonom .hata-yazi{color:var(--kirmizi)}
   .bos{display:grid;justify-items:center;gap:8px;text-align:center;padding:34px 12px;color:var(--soluk)} .bos .i{width:30px;height:30px;stroke-width:1.5}
 
   @media(max-width:900px){.ust-ic{grid-template-columns:1fr auto;padding:10px 16px} .akis{grid-column:1/-1;grid-row:2;justify-content:space-between} .akis .ist{flex:1;width:auto} .akis .ist+.ist::before{width:auto;left:calc(-50% + 24px);right:calc(50% + 24px)}
     .iki,.cevap-duzen{grid-template-columns:minmax(0,1fr)} .kaynaklar{position:static} .sar{padding:22px 16px 40px} .cevap{padding:20px}}
-  @media(max-width:620px){.ay-sat{grid-template-columns:20px minmax(0,1fr)} .ay-sat .cipler{grid-column:1/-1} .adimlar{grid-template-columns:repeat(3,1fr);row-gap:20px} .adimlar li:nth-child(4)::before{display:none} #s-sor.bos-hal{padding-top:6vh} #s-sor.bos-hal h1{font-size:30px} .ist b{font-size:13px} .paketler{grid-template-columns:minmax(0,1fr)}}
+  @media(max-width:620px){.ay-sat{grid-template-columns:20px minmax(0,1fr)} .ay-sat .ay-govde{grid-column:1/-1} .adimlar{grid-template-columns:repeat(3,1fr);row-gap:20px} .adimlar li:nth-child(4)::before{display:none} #s-sor.bos-hal{padding-top:6vh} #s-sor.bos-hal h1{font-size:30px} .ist b{font-size:13px} .paketler{grid-template-columns:minmax(0,1fr)}}
   @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -1715,9 +1865,9 @@ SAYFA_HTML = r"""<!doctype html>
     <div class="sorkutu"><textarea id="soru" rows="1" maxlength="2000" placeholder="Sorunuzu yazın" aria-label="Sorunuz"></textarea><button id="btnSor" class="ana" aria-label="Sor" title="Sor (Enter)"><svg class="i"><use href="#i-gonder"/></svg></button></div>
     <div class="hazirlik" id="hazirlik" role="status"><span class="nokta" id="servisNokta"></span><span id="soruDurum"></span></div>
     <div class="kart ayrim" id="ayrim" aria-live="polite" hidden>
-      <div class="ay-sat"><svg class="i"><use href="#i-ara"/></svg><b>Anahtar kelimeler</b><div id="ayKelime" class="cipler"></div></div>
-      <div class="ay-sat"><svg class="i"><use href="#i-hedef"/></svg><b>Araştırma konuları</b><div id="ayKonu" class="cipler"></div></div>
-      <div class="ay-alt"><span class="kucuk soluk" id="ayDurum" role="status"></span><button id="btnTopla" class="ana"><svg class="i"><use href="#i-topla"/></svg><span>Kaynak topla</span></button></div>
+      <div class="ay-sat"><svg class="i"><use href="#i-ara"/></svg><b>Anahtar kelimeler</b><div class="ay-govde"><div id="ayKelime" class="cipler"></div><div class="ay-ekle"><input id="ayKelimeGirdi" type="text" maxlength="60" placeholder="Yeni anahtar kelime" aria-label="Yeni anahtar kelime" autocomplete="off"><button id="ayKelimeEkle" type="button">Ekle</button></div></div></div>
+      <div class="ay-sat"><svg class="i"><use href="#i-hedef"/></svg><b>Araştırma konuları</b><div class="ay-govde"><div id="ayKonu" class="cipler"></div><div class="ay-ekle"><input id="ayKonuAd" type="text" maxlength="80" placeholder="Konu adı" aria-label="Yeni konu adı" autocomplete="off"><input id="ayKonuSorgu" type="text" maxlength="160" placeholder="Sorgu: microplastics review; microplastics methods" aria-label="Yeni konu sorgusu" autocomplete="off"><button id="ayKonuEkle" type="button">Ekle</button></div></div></div>
+      <div class="ay-alt"><span class="kucuk soluk" id="aySayac"></span><span class="kucuk soluk" id="ayDurum" role="status"></span><button id="btnTopla" class="ana"><svg class="i"><use href="#i-topla"/></svg><span>Kaynak topla</span></button></div>
     </div>
     <div class="cevap-duzen" id="cevapDuzen" hidden>
       <article class="kart cevap"><div class="soru" id="cevapSoru"></div><div id="cevapUyari"></div><div id="cevap"></div></article>
@@ -1734,7 +1884,10 @@ SAYFA_HTML = r"""<!doctype html>
         <div class="metinkutu" id="metinKutu" hidden><textarea id="metin" rows="4" placeholder="Metni yapıştırın" aria-label="Eklenecek metin"></textarea><button id="btnMetin" class="ana">Ekle</button></div>
         <div class="soluk kucuk" id="yukleDurum" role="status" style="margin-top:8px"></div><div id="yuklemeler" class="ufak-liste"></div>
         <div class="kart kuyruk"><div class="bas"><span class="hex" id="kuyrukHex"><svg class="i"><use id="kuyrukIkon" href="#i-tamam"/></svg></span><div><h2>Kuyruk</h2><div class="soluk kucuk" id="kuyrukOzet"></div></div></div>
-          <div id="bekleyenler" class="ufak-liste"></div><div id="hatalar" class="ufak-liste hata-yazi"></div></div>
+          <div id="kuyrukAsama" class="ky-asamalar" role="list" aria-label="Öğütücü aşamaları" hidden></div>
+          <div id="kuyrukIlerleme" class="ky-ilerleme" hidden><div class="ky-bar" id="kuyrukBarKutu" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="kuyrukBar"></span></div><div class="soluk kucuk" id="kuyrukIlerlemeYazi"></div></div>
+          <div id="kuyrukIslenenler" class="ky-liste" aria-live="polite"></div>
+          <div id="bekleyenler" class="ufak-liste"></div><div id="kuyrukSon" class="ufak-liste"></div><div id="hatalar" class="ufak-liste hata-yazi"></div></div>
       </div>
       <div class="kart">
         <div class="sayilar" id="sayilar"></div>
@@ -1765,11 +1918,12 @@ SAYFA_HTML = r"""<!doctype html>
   <section id="s-collecting" hidden>
     <div class="uyari hata" id="tHata" role="alert" hidden><svg class="i"><use href="#i-uyari"/></svg><span></span></div>
     <div class="kart" id="tArastirma"></div>
+    <div class="kart otonom" id="tOtonom" hidden></div>
     <div class="kart" style="margin-top:20px">
       <nav class="secim" aria-label="Collecting menüsü" style="margin-bottom:14px">
         <a href="#collecting" data-alt="bulunanlar">Bulunanlar</a><a href="#collecting/sira" data-alt="sira">Sıradakiler</a><a href="#collecting/yontemler" data-alt="yontemler">Kaynaklar</a><a href="#collecting/olaylar" data-alt="olaylar">Olaylar</a>
       </nav>
-      <div id="alt-bulunanlar"><div class="aracubuk" id="tSuzgecKutu"><label class="ara"><svg class="i"><use href="#i-ara"/></svg><input type="search" id="tAra" placeholder="Eser veya site" aria-label="Bulunanlarda ara"></label></div><div class="secim" id="tSuzgec" style="margin:6px 0 10px"></div><div class="kaydir" id="tBulunan"></div></div>
+      <div id="alt-bulunanlar"><div class="aracubuk" id="tSuzgecKutu"><label class="ara"><svg class="i"><use href="#i-ara"/></svg><input type="search" id="tAra" placeholder="Eser veya site" aria-label="Bulunanlarda ara"></label><button id="tTumunuSec" type="button">Tümünü seç</button><button id="tSecimiTemizle" type="button">Seçimi temizle</button></div><div class="secim" id="tSuzgec" style="margin:6px 0 10px"></div><div class="kaydir" id="tBulunan"></div></div>
       <div id="alt-sira" class="kaydir" hidden></div><div id="alt-yontemler" class="kaydir" hidden></div><div id="alt-olaylar" class="kaydir" hidden></div>
     </div>
   </section>
@@ -1814,15 +1968,15 @@ window.addEventListener('hashchange', sekmeAc);
 
 function ciz(d){
   sonVeri = d;
-  const k = d.kuyruk, r = d.kaynaklar, kt = d.kitaplik || {}, kp = d.korpuslar || [];
+  const k = d.kuyruk, r = d.kaynaklar, kt = d.kitaplik || {}, kp = d.korpuslar || [], oi = d.otonom_isleyici || null;
   $('nKitaplik').textContent = k.grinder_calisiyor ? 'işleniyor' : k.inbox_bekleyen ? k.inbox_bekleyen + ' bekliyor' : bicim((kt.eserler || []).length) + ' eser';
   $('nPaylas').textContent = kp.length + ' korpus';
   $('nSistem').textContent = r.ram ? 'RAM ' + yz(r.ram.yuzde) : '';
   servisCiz((d.servis || {}).durum);
-  if (degisti('kuyruk', k)) kuyrukCiz(k);
+  if (degisti('kuyruk', [k, oi])) kuyrukCiz(k, oi);
   if (degisti('kitaplik', kt)) kitaplikCiz();
   if (degisti('korpus', kp)) korpuslariCiz(kp);
-  sistemCiz(d); toplamaCiz(d.toplama);
+  sistemCiz(d); toplamaCiz(d.toplama, oi);
 }
 
 // ---- cevap servisi durumu ----
@@ -1837,14 +1991,77 @@ function servisCiz(sv){
 }
 
 // ---- kitaplık ----
-function kuyrukCiz(k){
-  const is = k.grinder_calisiyor || k.inbox_bekleyen > 0, st = k.son_tur || {};
+// Kuyruk özeti: otonom işleyici açıkken kullanıcı asla "işleyici kapalı" görmez.
+function kuyrukOzetMetni(k, oi){
+  const st = k.son_tur || {}, n = k.inbox_bekleyen || 0;
+  if (k.grinder_calisiyor) return 'İşleniyor' + (st.current_stage ? ': ' + st.current_stage : '') + (n ? ' · ' + n + ' bekliyor' : '');
+  if (!n) return 'Bekleyen dosya yok';
+  if (!oi) return n + ' öğe bekliyor, işleyici kapalı';
+  if (oi.aktif || oi.son_durum === 'suruyor') return 'Otomatik işleniyor' + (oi.asama ? ': ' + (O_ASAMA_AD[oi.asama] || oi.asama) : '');
+  if (oi.son_durum === 'pasif') return n + ' öğe bekliyor · başka bir otonom işleyici çalışıyor';
+  const bekleme = Math.max(0, Math.round(Number(oi.bekleme_sn) || 0));
+  if (oi.son_durum === 'hata') return n + ' öğe bekliyor · işleyici hatası: ' + tKirp(oi.son_hata || 'bilinmeyen hata', 80) + (bekleme ? ' (yeniden deneme ' + bekleme + ' sn sonra)' : '');
+  return n + ' öğe bekliyor · işleyici otomatik başlatacak' + (bekleme ? ' (bekleme ' + bekleme + ' sn)' : '');
+}
+// Kuyruk görselleştirmesi: aşama çipleri + ilerleme çubuğu + işlenen öğe listesi (işlem sırasında canlı).
+const KY_ASAMA = [['intake','Intake'],['verify','Verify'],['convert','Convert'],['vector','Vektör'],['graph','Graf'],['norm','Norm'],['cards','Kartlar'],['pack','Paket']];
+const KY_AD = Object.fromEntries(KY_ASAMA);
+const KY_DURUM = {bitti:'Bitti', isleniyor:'İşleniyor…', sirada:'Sırada', atlandi:'Atlandı'};
+function kuyrukCiz(k, oi){
+  const is = k.grinder_calisiyor || k.inbox_bekleyen > 0;
   $('kuyrukHex').className = 'hex ' + (is ? 'is' : 'tamam'); $('kuyrukIkon').setAttribute('href', is ? '#i-bekle' : '#i-tamam');
-  $('kuyrukOzet').textContent = k.grinder_calisiyor ? 'İşleniyor' + (st.current_stage ? ': ' + st.current_stage : '') + (k.inbox_bekleyen ? ' · ' + k.inbox_bekleyen + ' bekliyor' : '')
-    : k.inbox_bekleyen ? k.inbox_bekleyen + ' öğe bekliyor, işleyici kapalı' : 'Bekleyen dosya yok';
+  $('kuyrukOzet').textContent = kuyrukOzetMetni(k, oi);
+  const calisiyor = !!k.grinder_calisiyor, cur = (k.son_tur || {}).current_stage || '';
+  const durumlar = {}; (k.asamalar || []).forEach(a => { durumlar[a.ad] = a; });
+  const as = $('kuyrukAsama'); as.textContent = '';
+  if (calisiyor || (k.asamalar || []).length){
+    as.hidden = false; const curIdx = KY_ASAMA.findIndex(x => x[0] === cur);
+    KY_ASAMA.forEach(([kod, ad], i) => {
+      let dur = 'bekliyor';
+      if (calisiyor){
+        if (i < curIdx) dur = (durumlar[kod] && durumlar[kod].durum === 'hata') ? 'hata' : 'ok';
+        else if (i === curIdx) dur = 'simdi';
+        else dur = (durumlar[kod] && durumlar[kod].durum === 'hata') ? 'hata' : 'bekliyor';
+      } else if (durumlar[kod]) dur = durumlar[kod].durum === 'ok' ? 'ok' : 'hata';
+      const c = el('span', 'ky-asama ' + dur); c.setAttribute('role', 'listitem');
+      c.append(el('span', 'n', String(i + 1)), el('span', '', ad));
+      c.title = (durumlar[kod] && durumlar[kod].not) || ad;
+      as.appendChild(c);
+    });
+  } else as.hidden = true;
+  const ip = k.ilerleme, ik = $('kuyrukIlerleme'), cubuk = $('kuyrukBar');
+  if (ip && ip.toplam > 0){
+    ik.hidden = false; const y = Math.max(0, Math.min(100, Number(ip.yuzde) || 0));
+    cubuk.style.width = y.toFixed(1) + '%'; $('kuyrukBarKutu').setAttribute('aria-valuenow', String(Math.round(y)));
+    const asamaAd = ip.grinder_calisiyor ? (KY_AD[ip.asama] || ip.asama || 'İşleniyor') + ': ' : 'Son tur: ';
+    const su = ip.isleniyor ? ' — işleniyor: ' + slugAd(ip.isleniyor) : '';
+    $('kuyrukIlerlemeYazi').textContent = asamaAd + ip.bitti + ' / ' + ip.toplam + ' eser (%' + (Math.round(y * 10) / 10).toLocaleString('tr-TR') + ')' + su;
+  } else if (calisiyor){
+    ik.hidden = false; cubuk.style.width = '4%'; $('kuyrukBarKutu').setAttribute('aria-valuenow', '0');
+    $('kuyrukIlerlemeYazi').textContent = (KY_AD[cur] || cur || 'İşleniyor') + ' sürüyor…';
+  } else ik.hidden = true;
+  const il = $('kuyrukIslenenler'); il.textContent = '';
+  const ogeler = k.islenenler || [];
+  if (ogeler.length){
+    ogeler.slice(0, 40).forEach(x => {
+      const d = x.durum || 'sirada';
+      const r = el('div', 'ky-sat ' + d), ikn = el('span', 'ik', d === 'bitti' ? '✓' : d === 'isleniyor' ? '…' : d === 'atlandi' ? '✗' : '·');
+      ikn.setAttribute('aria-hidden', 'true');
+      r.append(ikn, el('span', 'ad', slugAd(x.slug || x.ad || '')), el('span', 'dz', KY_DURUM[d] || d));
+      r.title = x.ad || x.slug || '';
+      il.appendChild(r);
+    });
+    if (ogeler.length > 40) il.appendChild(el('div', 'soluk kucuk', '+ ' + (ogeler.length - 40) + ' öğe daha'));
+  }
   const b = $('bekleyenler'); b.textContent = '';
   (k.inbox_klasorler || []).forEach(f => b.appendChild(el('div', '', f.ad + '/ · ' + f.dosya + ' dosya')));
   (k.inbox_dosyalar || []).forEach(f => b.appendChild(el('div', '', f.ad + ' · ' + mbYaz(f.boyut_mb))));
+  const son = $('kuyrukSon'); son.textContent = '';
+  const sisl = k.son_islenenler || [];
+  if (sisl.length && !ogeler.some(x => x.durum === 'isleniyor')){
+    const bas = el('div', 'soluk kucuk', 'Son işlenenler:'); son.appendChild(bas);
+    sisl.slice(0, 5).forEach(x => son.appendChild(el('div', '', '✓ ' + slugAd(x.slug) + ' · ' + x.zaman)));
+  }
   $('hatalar').textContent = (k.son_hatalar || []).join('\n');
 }
 let eserSuz = '';
@@ -2080,20 +2297,82 @@ $('soru').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKe
 const T_ADIMLAR = [['kapsam','Kapsam','hedef'],['arama','Arama','ara'],['eleme','Eleme','suz'],['indirme','İndirme','indir'],['dogrulama','Doğrulama','kalkan'],['teslim','Kitaplığa','kitap']];
 const T_ADIM_DURUM = {bekliyor:['Bekliyor','bekle',''], suruyor:['Sürüyor','bekle','is'], bitti:['Bitti','tamam','ok'], hata:['Hata','uyari','hata']};
 const T_DURUM = {aday:['Uygun','hedef',''], indiriliyor:['İndiriliyor','indir','is'], kontrol:['Kontrol gerekli','uyari','is'], teslim:['Eklendi','tamam','ok'], elle:['İnmedi','uyari','hata'], elendi:['Elendi','suz','']};
-let tVeri = {}, tSecili = '', tSec = new Set(), tSecIs = '';
+const O_ASAMA_AD = {grind:'Grind', pack:'Pack', korpus:'Korpus'};
+const T_OTONOM_ADIM = [['grind', 'Grind'], ['pack', 'Pack'], ['korpus', 'Korpus']];
+// Aşama kodu: ✓ bitti · ✗ hata · ! kısmi · … sürüyor · – bekliyor/atlandı/çalışmadı
+const T_OTONOM_KOD = (d) => ['bitti', 'ok', 'tamam', 'basarili', 'başarılı'].includes(d) ? '✓' : ['hata', 'fail', 'failed', 'basarisiz', 'başarısız'].includes(d) ? '✗' : d === 'kismi' ? '!' : (d && d !== 'bekliyor' && d !== 'atlandi') ? '…' : '–';
+let tVeri = {}, tSecili = '', tSec = new Set(), tSecIs = '', tSunucuOtonom = null;
 const tRozet = (tablosu, d) => { const x = tablosu[d]; return x ? rozet(x[1], x[0], x[2]) : '—'; };
+const tKirp = (m, n) => { m = String(m === null || m === undefined ? '' : m).replace(/\s+/g, ' ').trim(); return m.length > n ? m.slice(0, n - 1) + '…' : m; };
+// Seçilebilir kayıt: durum aday/elle ya da uygun=true (backend: uygun = durum=="aday").
+const tSecilebilir = (x) => !!x && (x.durum === 'aday' || x.durum === 'elle' || x.uygun === true);
 async function postJson(yol, veri){ const r = await fetch(yol, {method:'POST', headers: apiBaslik({'Content-Type':'application/json'}), body: JSON.stringify(veri)}); let j = {}; try { j = await r.json(); } catch(e){} if (!r.ok) throw new Error(j.hata || ('HTTP ' + r.status)); return j; }
 async function toplaKomut(veri){
   const h = $('tHata'); h.hidden = true;
-  try { const j = await postJson('/api/toplama', veri); toplamaCiz(j.toplama); return j; }
+  try { const j = await postJson('/api/toplama', veri); toplamaCiz(j.toplama, tSunucuOtonom); return j; }
   catch(e){ h.lastElementChild.textContent = e.message; h.hidden = false; return null; }
 }
 function dugme(metin, sinif, fn, ik){ const b = el('button', sinif || ''); if (ik) b.append(ikon(ik)); b.append(el('span', '', metin)); b.onclick = () => { b.disabled = true; Promise.resolve(fn()).finally(() => { b.disabled = false; }); }; return b; }
-function toplamaCiz(gelen){
-  const v = gelen || {}; if (!degisti('toplama', v)) return;
-  tVeri = v; const a = v.aktif, hepsi = v.bulunanlar || [];
-  // eleme bitince açık lisanslı ve doğrudan konuyla ilgili olanlar seçili gelir; sonraki seçim kullanıcının
-  if (a && a.durum !== 'suruyor' && hepsi.length && tSecIs !== a.id){ tSecIs = a.id; tSec = new Set(hepsi.filter(x => x.durum === 'aday' && x.kullanim === 'acik' && x.puan >= 3).map(x => x.id)); tSecili = ''; }
+// Otonom görünümü: önce Collecting işinin otonom hattı (v.otonom); yoksa sunucu düzeyindeki otonom
+// işleyici (sunucu_otonom); ikisi de yoksa kısa sağlık özeti (v.saglik).
+function otonomSatir(ikonAd, baslik, parca, not, hata){
+  const sat = el('div', 'otonom-sat'); sat.append(ikon(ikonAd), el('b', '', baslik));
+  if (parca) sat.append(el('span', '', parca));
+  if (not) sat.append(el('span', hata ? 'hata-yazi' : 'soluk', not));
+  return sat;
+}
+function otonomCiz(v, so){
+  const k = $('tOtonom'), o = v && v.otonom, s = v && v.saglik; k.textContent = '';
+  if (o && typeof o === 'object'){
+    const adim = o.adimlar || {};
+    const bas = {suruyor:'Otomatik işleme sürüyor', bitti:'Otomatik işleme tamamlandı', kismi:'Otomatik işleme kısmen tamamlandı', hata:'Otomatik işlemede hata'}[o.durum] || 'Otomatik işleme';
+    const parca = T_OTONOM_ADIM.map(([a, ad]) => ad + ' ' + T_OTONOM_KOD((adim[a] || {}).durum)).join(' · ');
+    let not = '', hata = false;
+    if (o.durum === 'bitti') not = 'Kitaplığa otomatik işlendi';
+    else if (o.durum === 'suruyor') not = 'Kitaplığa otomatik işleniyor';
+    else if (o.durum === 'kismi') not = 'Kitaplığa kısmen işlendi; kalan adımlar için Kitaplık ve Sistem’e bakın';
+    else if (o.durum === 'hata'){ const h = o.hata || ((T_OTONOM_ADIM.map(([a]) => adim[a] || {}).find(x => x.durum === 'hata') || {}).not) || ''; not = 'Hata' + (h ? ': ' + tKirp(h, 160) : ''); hata = true; }
+    k.append(otonomSatir(o.durum === 'hata' ? 'uyari' : o.durum === 'bitti' ? 'tamam' : 'yenile', bas + ':', parca, not, hata));
+    k.hidden = false; return;
+  }
+  if (so && typeof so === 'object'){
+    const adim = so.adimlar || {}, d = so.aktif ? 'suruyor' : (so.son_durum || 'bekliyor'), calisiyor = d === 'suruyor';
+    const bas = {suruyor:'Otomatik işleyici çalışıyor', bitti:'Otomatik işleyici: son işlem tamamlandı', kismi:'Otomatik işleyici: son işlem kısmen tamamlandı', hata:'Otomatik işleyicide hata', pasif:'Otomatik işleyici pasif', bekliyor:'Otomatik işleyici bekliyor'}[d] || 'Otomatik işleyici';
+    const p = [];
+    if (calisiyor) p.push('aşama: ' + (O_ASAMA_AD[so.asama] || so.asama || 'hazırlanıyor'));
+    if (so.bekleyen > 0) p.push(so.bekleyen + ' öğe bekliyor');
+    const sorgu = so.sorgu || (so.son_tur && so.son_tur.sorgu) || '';
+    if (sorgu) p.push('sorgu: ' + tKirp(sorgu, 60));
+    const parca = (so.son_tur || calisiyor) ? T_OTONOM_ADIM.map(([a, ad]) => ad + ' ' + (calisiyor && so.asama === a && !((adim[a] || {}).durum) ? '…' : T_OTONOM_KOD((adim[a] || {}).durum))).join(' · ') : '';
+    let not = '', hata = false;
+    if (d === 'hata'){ const h = so.son_hata || ((T_OTONOM_ADIM.map(([a]) => adim[a] || {}).find(x => x.durum === 'hata') || {}).not) || ''; const sn = Math.round(Number(so.bekleme_sn) || 0); not = 'Hata' + (h ? ': ' + tKirp(h, 120) : '') + (sn ? ' (yeniden deneme ' + sn + ' sn sonra)' : ''); hata = true; }
+    else if (d === 'pasif') not = tKirp(so.son_hata || 'başka bir otonom işleyici çalışıyor', 120);
+    else if (!calisiyor && so.bekleyen > 0) not = so.grinder_calisiyor ? 'öğütücü çalışıyor, bitince sürecek' : 'otomatik başlatacak';
+    else if (d === 'bekliyor' && !so.son_tur) not = 'bekleyen dosya yok';
+    k.append(otonomSatir(d === 'hata' ? 'uyari' : d === 'pasif' ? 'bekle' : 'yenile', bas + ':', [p.join(' · '), parca].filter(Boolean).join(' — '), not, hata));
+    k.hidden = false; return;
+  }
+  if (s && typeof s === 'object'){
+    const p = [];
+    if (!yokMu(s.disk_bos_gb)) p.push('disk ' + bicim(s.disk_bos_gb) + ' GB boş');
+    if (s.llm_harici === true) p.push('LLM harici/gateway'); else if (s.llm_harici === false) p.push('LLM yerel');
+    if (s.inbox_yazilabilir === false) p.push('inbox yazılamıyor');
+    if (!p.length){ k.hidden = true; return; }
+    const sat = otonomSatir('sistem', 'Sağlık:', p.join(' · '), '', false);
+    let ipucu = ''; if (s.zaman) ipucu = 'Son ölçüm: ' + s.zaman; if (typeof s.son_otonom === 'string' && s.son_otonom) ipucu += (ipucu ? ' · ' : '') + 'Son otomatik işleme: ' + s.son_otonom;
+    if (ipucu) sat.title = ipucu;
+    k.appendChild(sat); k.hidden = false; return;
+  }
+  k.hidden = true;
+}
+function toplamaCiz(gelen, sunucuOtonom){
+  const v = gelen || {}, so = sunucuOtonom || null;
+  if (!degisti('toplama', [v, so])) return;
+  tVeri = v; tSunucuOtonom = so; const a = v.aktif, hepsi = v.bulunanlar || [];
+  // eleme bitince (a.durum !== 'suruyor') tüm uygun eserler (uygun===true ya da durum==='aday') seçili gelir;
+  // aynı iş içindeki sonraki yenilemelerde kullanıcının seçimi korunur (tSecIs === a.id).
+  if (a && a.durum !== 'suruyor' && hepsi.length && tSecIs !== a.id){ tSecIs = a.id; tSec = new Set(hepsi.filter(x => x.uygun === true || x.durum === 'aday').map(x => x.id)); tSecili = ''; }
+  otonomCiz(v, so);
   aktifCiz();
   const liste = (id, ik, yok, bas, sat) => { const e = $(id); e.textContent = ''; if (sat.length) tablo(e, bas, sat); else e.appendChild(bos(ik, yok)); };
   liste('alt-sira', 'bekle', 'Sırada araştırma yok', ['', 'Araştırma', 'Konular', ''], (v.sira || []).map((x, i) => [String(i + 1), x.konu, (x.alt || []).join(', '), dugme('Çıkar', '', () => toplaKomut({islem:'cikar', id: x.id}))]));
@@ -2108,9 +2387,9 @@ function aktifCiz(){
   if (!a) dg.append(dugme('Soru sor', 'ana', () => { location.hash = '#sor'; $('soru').focus(); }, 'sor'));
   else if (suruyor) dg.append(dugme('Durdur', '', () => toplaKomut({islem:'durdur'})));
   else {
-    const n = hepsi.filter(x => tSec.has(x.id) && (x.durum === 'aday' || x.durum === 'elle')).length;
+    const secili = hepsi.filter(x => tSec.has(x.id) && tSecilebilir(x)), n = secili.length;
     dg.append(dugme((tVeri.sira || []).length ? 'Sıradakine geç' : 'Kapat', '', () => toplaKomut({islem:'kapat'})));
-    if (n) dg.append(dugme('İndir · ' + n, 'ana', () => toplaKomut({islem:'indir', idler: Array.from(tSec)}), 'indir'));
+    if (n) dg.append(dugme('İndir · ' + n, 'ana', () => toplaKomut({islem:'indir', idler: secili.map(x => x.id)}), 'indir'));
     else if (hepsi.some(x => x.durum === 'teslim')) dg.append(dugme('Kitaplığa git', 'ana', () => { location.hash = '#kitaplik'; }, 'kitap'));
   }
   bas.append(sol, dg); const ol = el('ol', 'adimlar'); let suren = '';
@@ -2118,9 +2397,15 @@ function aktifCiz(){
     li.append(hex(ikon(d === 'bitti' ? 'tamam' : d === 'hata' ? 'uyari' : ik)), el('b', '', ad), el('small', '', x.not || '')); if (a) li.title = T_ADIM_DURUM[d][0]; ol.appendChild(li); });
   kutu.append(bas, ol); $('nCollecting').textContent = suruyor ? suren.toLocaleLowerCase('tr-TR') : a && a.durum === 'onay' ? 'onay bekliyor' : '';
 }
+function tSecDugmeCiz(){
+  const hepsi = tVeri.bulunanlar || [], bosta = !!(tVeri.aktif && tVeri.aktif.durum !== 'suruyor'), secilebilir = hepsi.filter(tSecilebilir);
+  $('tTumunuSec').disabled = !(bosta && secilebilir.length);
+  $('tSecimiTemizle').disabled = !(bosta && secilebilir.some(x => tSec.has(x.id)));
+}
 function bulunanCiz(){
-  const hepsi = tVeri.bulunanlar || [], kutu = $('tBulunan'), sz = $('tSuzgec'), bosta = tVeri.aktif && tVeri.aktif.durum !== 'suruyor'; kutu.textContent = ''; sz.textContent = '';
+  const hepsi = tVeri.bulunanlar || [], kutu = $('tBulunan'), sz = $('tSuzgec'), bosta = !!(tVeri.aktif && tVeri.aktif.durum !== 'suruyor'); kutu.textContent = ''; sz.textContent = '';
   $('tSuzgecKutu').hidden = sz.hidden = !hepsi.length;
+  tSecDugmeCiz();
   if (!hepsi.length){ kutu.appendChild(bos('ara', tVeri.aktif && !bosta ? 'Aranıyor' : 'Henüz kaynak yok')); return; }
   const say = (k) => hepsi.filter(x => x.durum === k).length; if (tSecili && !say(tSecili)) tSecili = '';
   [['', 'Tümü']].concat(Object.entries(T_DURUM).filter(([k]) => say(k)).map(([k, d]) => [k, d[0]])).forEach(([k, ad]) => {
@@ -2129,28 +2414,90 @@ function bulunanCiz(){
   const q = $('tAra').value.trim().toLocaleLowerCase('tr-TR'), l = hepsi.filter(x => (!tSecili || x.durum === tSecili) && [x.eser, x.yazar, x.site].join(' ').toLocaleLowerCase('tr-TR').includes(q));
   if (!l.length){ kutu.appendChild(bos('ara', 'Eşleşen kaynak yok')); return; }
   tablo(kutu, ['', 'Eser', 'Kaynak', 'Lisans', 'Durum'], l.map(x => {
-    let sec = ''; if (x.durum === 'aday' || x.durum === 'elle'){ sec = el('input'); sec.type = 'checkbox'; sec.checked = tSec.has(x.id); sec.disabled = !bosta; sec.setAttribute('aria-label', 'Seç: ' + x.eser); sec.onchange = () => { if (sec.checked) tSec.add(x.id); else tSec.delete(x.id); aktifCiz(); }; } else sec = el('span');
+    let sec = ''; if (tSecilebilir(x)){ sec = el('input'); sec.type = 'checkbox'; sec.checked = tSec.has(x.id); sec.disabled = !bosta; sec.setAttribute('aria-label', 'Seç: ' + x.eser); sec.onchange = () => { if (sec.checked) tSec.add(x.id); else tSec.delete(x.id); aktifCiz(); tSecDugmeCiz(); }; } else sec = el('span');
     const e = el('div'), guvenli = /^https:\/\//.test(x.sayfa_url || ''), ad = el(guvenli ? 'a' : 'b', '', x.eser); if (guvenli){ ad.href = x.sayfa_url; ad.target = '_blank'; ad.rel = 'noopener noreferrer'; } e.append(ad, el('span', 'alt-yazi', [x.yazar, x.yil].filter(Boolean).join(' · ')));
     const acik = x.kullanim === 'acik', li = el('span', 'lis'); li.append(ikon(acik ? 'acik' : 'kilit', acik ? 'acik' : ''), x.lisans); li.title = acik ? 'Paylaşılabilir' : 'Yalnız bu bilgisayarda aranır, cevaplarda kullanılmaz';
     const du = el('div'); du.append(tRozet(T_DURUM, x.durum)); if (x.not) du.append(el('span', 'alt-yazi', x.not)); if (x.durum === 'kontrol' && bosta) du.append(dugme('Yine de ekle', '', () => toplaKomut({islem:'al', id: x.id})));
     return [sec, e, el('span', 'lis', x.site), li, du]; }));
 }
 $('tAra').oninput = bulunanCiz;
+$('tTumunuSec').onclick = () => { tSec = new Set((tVeri.bulunanlar || []).filter(tSecilebilir).map(x => x.id)); aktifCiz(); bulunanCiz(); };
+$('tSecimiTemizle').onclick = () => { tSec.clear(); aktifCiz(); bulunanCiz(); };
 
-// ---- soru → anahtar kelimeler + araştırma konuları ----
+// ---- soru → anahtar kelimeler + araştırma konuları (düzenlenebilir; kullanıcı verisi textContent/el ile) ----
+const AY_KELIME_EN_COK = 24, AY_KONU_EN_COK = 20;
 let ayrim = null, ayNo = 0;
+const ayKucuk = (s) => String(s).toLocaleLowerCase('tr-TR');
+function aySayacCiz(){
+  const kutu = $('aySayac');
+  if (!ayrim){ kutu.textContent = ''; return; }
+  const sec = ayrim.konular.filter(k => k.sec).length;
+  kutu.textContent = ayrim.anahtar_kelimeler.length + ' anahtar kelime · ' + ayrim.konular.length + ' konu · ' + sec + ' seçili';
+  $('btnTopla').disabled = !sec;
+  const kelDolu = ayrim.anahtar_kelimeler.length >= AY_KELIME_EN_COK, konuDolu = ayrim.konular.length >= AY_KONU_EN_COK;
+  $('ayKelimeGirdi').disabled = $('ayKelimeEkle').disabled = kelDolu;
+  $('ayKonuAd').disabled = $('ayKonuSorgu').disabled = $('ayKonuEkle').disabled = konuDolu;
+}
+function ayKelimeCiz(){
+  const kutu = $('ayKelime'); kutu.textContent = '';
+  if (!ayrim) return;
+  if (!ayrim.anahtar_kelimeler.length) kutu.appendChild(el('span', 'kucuk soluk', 'Anahtar kelime yok'));
+  ayrim.anahtar_kelimeler.forEach((k, i) => {
+    const c = el('span', 'cip ay-cip'); c.append(el('span', '', k));
+    const x = el('button', 'cip-sil', '×'); x.type = 'button'; x.title = 'Kelimeyi sil'; x.setAttribute('aria-label', 'Kelimeyi sil: ' + k);
+    x.onclick = () => { if (!ayrim) return; ayrim.anahtar_kelimeler.splice(i, 1); ayKelimeCiz(); $('ayKelimeGirdi').focus(); };
+    c.appendChild(x); kutu.appendChild(c);
+  });
+  aySayacCiz();
+}
+function ayKonuCiz(){
+  const kutu = $('ayKonu'); kutu.textContent = '';
+  if (!ayrim) return;
+  if (!ayrim.konular.length) kutu.appendChild(el('span', 'kucuk soluk', 'Araştırma konusu yok'));
+  ayrim.konular.forEach((k, i) => {
+    const c = el('span', 'konu-cip'), b = el('button', 'konu');
+    c.dataset.sec = k.sec ? '1' : '0'; b.type = 'button'; b.append(ikon('tamam'), el('span', '', k.ad)); b.title = k.sorgu; b.setAttribute('aria-pressed', String(k.sec));
+    b.onclick = () => { k.sec = !k.sec; b.setAttribute('aria-pressed', String(k.sec)); c.dataset.sec = k.sec ? '1' : '0'; aySayacCiz(); };
+    const x = el('button', 'cip-sil', '×'); x.type = 'button'; x.title = 'Konuyu sil'; x.setAttribute('aria-label', 'Konuyu sil: ' + k.ad);
+    x.onclick = () => { if (!ayrim) return; ayrim.konular.splice(i, 1); ayKonuCiz(); $('ayKonuAd').focus(); };
+    c.append(b, x); kutu.appendChild(c);
+  });
+  aySayacCiz();
+}
+function ayKelimeEkleFn(){
+  if (!ayrim) return; const g = $('ayKelimeGirdi'), k = g.value.trim();
+  if (!k || ayrim.anahtar_kelimeler.length >= AY_KELIME_EN_COK || ayrim.anahtar_kelimeler.some(x => ayKucuk(x) === ayKucuk(k))){ g.focus(); return; }
+  ayrim.anahtar_kelimeler.push(k); g.value = ''; ayKelimeCiz(); g.focus();
+}
+function ayKonuEkleFn(){
+  if (!ayrim) return; const a = $('ayKonuAd'), s = $('ayKonuSorgu'), ad = a.value.trim(), sorgu = s.value.trim();
+  if (!ad || !sorgu || ayrim.konular.length >= AY_KONU_EN_COK){ (ad ? s : a).focus(); return; }
+  ayrim.konular.push({ad, sorgu, sec: true}); a.value = ''; s.value = ''; ayKonuCiz(); a.focus();
+}
+$('ayKelimeEkle').onclick = ayKelimeEkleFn;
+$('ayKelimeGirdi').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing){ e.preventDefault(); ayKelimeEkleFn(); } });
+$('ayKonuEkle').onclick = ayKonuEkleFn;
+[$('ayKonuAd'), $('ayKonuSorgu')].forEach(g => g.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing){ e.preventDefault(); ayKonuEkleFn(); } }));
 async function soruAyir(soru){
-  const no = ++ayNo; ayrim = null; $('ayrim').hidden = false; $('ayKelime').textContent = $('ayKonu').textContent = ''; $('btnTopla').hidden = true; $('ayDurum').textContent = 'Konulara ayrılıyor';
+  const no = ++ayNo; ayrim = null; $('ayrim').hidden = false;
+  $('ayKelime').textContent = ''; $('ayKonu').textContent = ''; $('aySayac').textContent = '';
+  $('ayKelimeGirdi').value = ''; $('ayKonuAd').value = ''; $('ayKonuSorgu').value = '';
+  ['ayKelimeGirdi', 'ayKelimeEkle', 'ayKonuAd', 'ayKonuSorgu', 'ayKonuEkle'].forEach(i => { $(i).disabled = true; });
+  $('btnTopla').hidden = true; $('btnTopla').disabled = true; $('ayDurum').textContent = 'Konulara ayrılıyor';
   let a; try { a = (await postJson('/api/ayir', {soru})).ayrim; } catch(e){ if (no === ayNo) $('ayDurum').textContent = 'Konulara ayrılamadı: ' + e.message; return; }
-  if (no !== ayNo) return; ayrim = {konu: a.konu, konular: a.konular.map(k => Object.assign({sec: true}, k))};
-  a.anahtar_kelimeler.forEach(k => $('ayKelime').appendChild(el('span', 'cip', k)));
-  ayrim.konular.forEach(k => { const b = el('button', 'konu'); b.append(ikon('tamam'), el('span', '', k.ad)); b.title = k.sorgu; b.setAttribute('aria-pressed', 'true'); b.onclick = () => { k.sec = !k.sec; b.setAttribute('aria-pressed', String(k.sec)); $('btnTopla').disabled = !ayrim.konular.some(x => x.sec); }; $('ayKonu').appendChild(b); });
-  $('ayDurum').textContent = a.basit ? 'LLM bağlı değil, konular sorudan alındı' : ''; $('btnTopla').hidden = false; $('btnTopla').disabled = false;
+  if (no !== ayNo) return;
+  const kel = Array.isArray(a.anahtar_kelimeler) ? a.anahtar_kelimeler : [];
+  const konular = Array.isArray(a.konular) ? a.konular : [];
+  ayrim = {konu: a.konu || '', anahtar_kelimeler: kel.filter(k => typeof k === 'string' && k.trim()).map(k => k.trim()).slice(0, AY_KELIME_EN_COK),
+    konular: konular.filter(k => k && k.ad).map(k => ({ad: String(k.ad), sorgu: String(k.sorgu || k.ad), sec: true})).slice(0, AY_KONU_EN_COK)};
+  ayKelimeCiz(); ayKonuCiz();
+  $('ayDurum').textContent = a.basit ? 'LLM bağlı değil, konular sorudan alındı' : ''; $('btnTopla').hidden = false; aySayacCiz();
 }
 $('btnTopla').onclick = async () => {
   if (!ayrim) return; const b = $('btnTopla'); b.disabled = true;
-  const j = await toplaKomut({islem:'baslat', konu: ayrim.konu, konular: ayrim.konular.filter(k => k.sec)});
-  b.disabled = false; location.hash = j && j.sirada ? '#collecting/sira' : '#collecting';
+  const j = await toplaKomut({islem:'baslat', konu: ayrim.konu, konular: ayrim.konular.filter(k => k.sec).map(k => ({ad: k.ad, sorgu: k.sorgu})), anahtar_kelimeler: ayrim.anahtar_kelimeler.slice()});
+  if (ayrim) aySayacCiz(); else b.disabled = false;
+  location.hash = j && j.sirada ? '#collecting/sira' : '#collecting';
 };
 
 async function yenile(){

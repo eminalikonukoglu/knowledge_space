@@ -22,20 +22,31 @@ GATEWAY KESFI (otomatik kurtarma):
   (~/.local/state/ivmex/service.json: {"url", "password"}) okur ve calisan adresi
   + sifreyi kendisi bulur. Boylece port/sifre degisince KOVAN kirilmaz.
 
-HARICI OpenAI-UYUMLU MOD (tasinabilir paket / kullanici kendi anahtari):
+HARICI MOD (tasinabilir paket / kullanici kendi anahtari; OpenAI ya da Anthropic uyumlu):
   KOVAN_LLM_API_KEY doluysa gateway (ve kesif) KULLANILMAZ; istek dogrudan
-  {KOVAN_LLM_API_URL}/chat/completions adresine gider (Authorization: Bearer <key>).
+  KOVAN_LLM_API_URL ucuna gider. Protokol KOVAN_LLM_PROTOKOL ile secilir:
+    "openai" (varsayilan): {KOVAN_LLM_API_URL}/chat/completions adresine
+        Authorization: Bearer <key> ile; govde: model/messages/temperature.
+    "anthropic": Anthropic Messages ucu; basliklar x-api-key + anthropic-version
+        (2023-06-01) + Content-Type. URL: ".../messages" aynen; ".../v1" -> ".../v1/messages";
+        aksi halde ".../v1/messages". Govde: model/max_tokens/messages; files varsa
+        icerik bloklari (text + base64 image + url image). Yanitta thinking bloklari
+        yoksayilir, type=="text" bloklarinin metinleri "\n" ile birlestirilir; OpenAI
+        bicimi (choices[0].message.content) gelirse yedek olarak kabul edilir.
   Env'ler calisma aninda (KovanLLM.__init__) okunur; modul import anindaki
   BASE/USER/PW/AUTH sabitleri yalniz ivmeX gateway yolu icindir:
+    KOVAN_LLM_PROTOKOL     "openai" (varsayilan) | "anthropic"
     KOVAN_LLM_API_KEY      anahtar (bos/yalniz bosluk -> gateway yolu, eski davranis)
     KOVAN_LLM_API_URL      taban adres (varsayilan https://api.openai.com/v1)
     KOVAN_LLM_MODEL        model adi (varsayilan gpt-4o-mini)
     KOVAN_LLM_TIMEOUT      saniye (varsayilan 120)
-    KOVAN_LLM_TEMPERATURE  sicaklik (varsayilan 0.2)
+    KOVAN_LLM_TEMPERATURE  sicaklik (varsayilan 0.2; OpenAI protokolu)
+    KOVAN_LLM_MAX_TOKENS   Anthropic max_tokens (varsayilan 4096; gecersiz/<=0 -> 4096)
   Donus: {"text": metin, "seconds": yuvarlak_sn, "error": None} veya hata durumunda
   istisna firlatmadan {"text": "", "seconds": ..., "error": "<etiket>"}:
     "http-<kod>: <kisa govde>" | "zaman asimi" | "baglanti hatasi: ..." |
-    "gecersiz yanit: ..."
+    "gecersiz yanit: ..." (Anthropic'te yalniz thinking gelirse:
+    "gecersiz yanit: metin blogu yok (max_tokens kucuk olabilir)")
 
 Kullanim:
     from kovan_llm import KovanLLM
@@ -70,12 +81,16 @@ def _basic(user, pw):
     return {"Authorization": "Basic " + base64.b64encode(f"{user}:{pw}".encode()).decode()}
 
 
-# --- harici OpenAI-uyumlu mod varsayilanlari (env'ler calisma aninda okunur) ----------
+# --- harici mod varsayilanlari (OpenAI / Anthropic; env'ler calisma aninda okunur) ---
 HARICI_API_URL_VARSAYILAN = "https://api.openai.com/v1"
 HARICI_MODEL_VARSAYILAN = "gpt-4o-mini"
 HARICI_TIMEOUT_VARSAYILAN = 120.0
 HARICI_TEMPERATURE_VARSAYILAN = 0.2
 HARICI_HATA_GOVDE_KAR = 300
+HARICI_PROTOKOL_VARSAYILAN = "openai"
+HARICI_PROTOKOLLER = ("openai", "anthropic")
+HARICI_MAX_TOKENS_VARSAYILAN = 4096
+ANTHROPIC_SURUM = "2023-06-01"
 
 
 def _harici_float(ad, varsayilan, en_az=None):
@@ -88,6 +103,20 @@ def _harici_float(ad, varsayilan, en_az=None):
     except (TypeError, ValueError):
         return varsayilan
     if x != x or x in (float("inf"), float("-inf")):
+        return varsayilan
+    if en_az is not None and x < en_az:
+        return varsayilan
+    return x
+
+
+def _harici_int(ad, varsayilan, en_az=None):
+    """Env'den tamsayi oku; bos/gecersiz/aralik disi -> varsayilan (ust sinir yok)."""
+    ham = (os.environ.get(ad, "") or "").strip()
+    if not ham:
+        return varsayilan
+    try:
+        x = int(ham)
+    except (TypeError, ValueError):
         return varsayilan
     if en_az is not None and x < en_az:
         return varsayilan
@@ -159,9 +188,13 @@ class KovanLLM:
         self.service_files = service_files  # None -> default_service_files()
         self._discover_done = False
         self._lock = threading.Lock()
-        # Harici OpenAI-uyumlu mod: env CALISMA ANINDA okunur (modul sabitleri gateway icin).
+        # Harici mod (OpenAI / Anthropic): env CALISMA ANINDA okunur (modul sabitleri gateway icin).
         self.api_key = (os.environ.get("KOVAN_LLM_API_KEY", "") or "").strip()
         self.harici = bool(self.api_key)
+        self.protokol = ((os.environ.get("KOVAN_LLM_PROTOKOL", "") or "").strip().lower()
+                         or HARICI_PROTOKOL_VARSAYILAN)
+        if self.protokol not in HARICI_PROTOKOLLER:
+            self.protokol = HARICI_PROTOKOL_VARSAYILAN
         self.api_url = ((os.environ.get("KOVAN_LLM_API_URL", "") or "").strip().rstrip("/")
                         or HARICI_API_URL_VARSAYILAN)
         self.model = ((os.environ.get("KOVAN_LLM_MODEL", "") or "").strip()
@@ -170,11 +203,21 @@ class KovanLLM:
         if self.timeout <= 0:
             self.timeout = HARICI_TIMEOUT_VARSAYILAN
         self.temperature = _harici_float("KOVAN_LLM_TEMPERATURE", HARICI_TEMPERATURE_VARSAYILAN)
+        self.max_tokens = _harici_int("KOVAN_LLM_MAX_TOKENS", HARICI_MAX_TOKENS_VARSAYILAN, en_az=1)
 
-    # ------------------------------------------------- harici OpenAI-uyumlu mod
+    # ------------------------------------------------------- harici mod (OpenAI / Anthropic)
     def _harici_url(self):
         u = self.api_url
         return u if u.endswith("/chat/completions") else u + "/chat/completions"
+
+    def _anthropic_url(self):
+        """Anthropic Messages URL'i: .../messages aynen; .../v1 -> +/messages; aksi -> +/v1/messages."""
+        u = self.api_url
+        if u.endswith("/messages"):
+            return u
+        if u.endswith("/v1"):
+            return u + "/messages"
+        return u + "/v1/messages"
 
     @staticmethod
     def _harici_icerik(text, files=None):
@@ -192,19 +235,115 @@ class KovanLLM:
             icerik.append({"type": "image_url", "image_url": {"url": url}})
         return icerik
 
-    def _ask_harici(self, text, files=None):
-        """POST {api_url}/chat/completions; istisna firlatmaz, hata alaninda doner."""
-        t0 = time.time()
-        govde = {"model": self.model,
+    @staticmethod
+    def _anthropic_icerik(text, files=None):
+        """files yoksa duz metin; varsa Anthropic icerik bloklari [text, image...].
+
+        data:image/...;base64,... -> {"type":"image","source":{"type":"base64",...}};
+        http(s) URL -> {"type":"image","source":{"type":"url",...}}. Taninmayan oge atlanir.
+        """
+        if not files:
+            return text
+        icerik = [{"type": "text", "text": text}]
+        for f in files:
+            if isinstance(f, dict):
+                url = f.get("uri") or f.get("url") or ""
+                if not url and isinstance(f.get("image_url"), dict):
+                    url = f["image_url"].get("url") or ""
+            else:
+                url = str(f)
+            url = str(url or "").strip()
+            dusuk = url.lower()
+            if dusuk.startswith("data:"):
+                i = dusuk.find(";base64,")
+                if i > 5:
+                    medya = url[5:i]
+                    if medya.lower().startswith("image/"):
+                        icerik.append({"type": "image", "source": {
+                            "type": "base64", "media_type": medya, "data": url[i + 8:]}})
+                continue
+            if dusuk.startswith("http://") or dusuk.startswith("https://"):
+                icerik.append({"type": "image", "source": {"type": "url", "url": url}})
+        return icerik
+
+    def _harici_istek(self, text, files=None):
+        """Protokole gore (url, govde, basliklar) uretir (ag cagrisi yapmaz)."""
+        if self.protokol == "anthropic":
+            return (self._anthropic_url(),
+                    {"model": self.model,
+                     "max_tokens": self.max_tokens,
+                     "messages": [{"role": "user", "content": self._anthropic_icerik(text, files)}]},
+                    {"x-api-key": self.api_key,
+                     "anthropic-version": ANTHROPIC_SURUM,
+                     "Content-Type": "application/json"})
+        return (self._harici_url(),
+                {"model": self.model,
                  "messages": [{"role": "user", "content": self._harici_icerik(text, files)}],
-                 "temperature": self.temperature}
+                 "temperature": self.temperature},
+                {"Authorization": "Bearer " + self.api_key,
+                 "Content-Type": "application/json"})
+
+    @staticmethod
+    def _openai_yanit_coz(veri):
+        """OpenAI chat/completions yaniti -> (metin, hata)."""
+        try:
+            icerik = veri["choices"][0]["message"]["content"]
+        except Exception:
+            return "", "gecersiz yanit: choices[0].message.content yok"
+        ham_metin = _icerik_metni(icerik)
+        if ham_metin is None:
+            return "", "gecersiz yanit: icerik bicimi taninmadi"
+        return ham_metin.strip(), None
+
+    @staticmethod
+    def _anthropic_yanit_coz(veri):
+        """Anthropic Messages yaniti -> (metin, hata).
+
+        content listesindeki type=="text" bloklari "\\n" ile birlestirilir; thinking
+        bloklari yoksayilir. Text blogu yoksa ve thinking varsa hata doner
+        (max_tokens kucuk olabilir). OpenAI bicimi gelirse yedek olarak kabul edilir.
+        """
+        icerik = veri.get("content") if isinstance(veri, dict) else None
+        if isinstance(icerik, list):
+            parcalar, thinking_var = [], False
+            for blok in icerik:
+                if not isinstance(blok, dict):
+                    continue
+                tip = blok.get("type")
+                if tip == "text":
+                    if isinstance(blok.get("text"), str):
+                        parcalar.append(blok["text"])
+                elif tip in ("thinking", "redacted_thinking"):
+                    thinking_var = True
+            if parcalar:
+                return "\n".join(parcalar).strip(), None
+            if thinking_var:
+                return "", "gecersiz yanit: metin blogu yok (max_tokens kucuk olabilir)"
+        # OpenAI bicimi yedek: choices[0].message.content
+        try:
+            oi = veri["choices"][0]["message"]["content"]
+        except Exception:
+            if isinstance(icerik, list):
+                return "", "gecersiz yanit: metin blogu yok"
+            return "", "gecersiz yanit: icerik bicimi taninmadi"
+        metin = _icerik_metni(oi)
+        if metin is None:
+            return "", "gecersiz yanit: icerik bicimi taninmadi"
+        return metin.strip(), None
+
+    def _ask_harici(self, text, files=None):
+        """Harici uc istegi (protokole gore OpenAI chat/completions ya da Anthropic messages).
+
+        Istisna firlatmaz; hata alaninda doner.
+        """
+        t0 = time.time()
+        url, govde, basliklar = self._harici_istek(text, files)
         hata, metin = None, ""
         try:
             req = urllib.request.Request(
-                self._harici_url(),
+                url,
                 data=json.dumps(govde).encode("utf-8"),
-                headers={"Authorization": "Bearer " + self.api_key,
-                         "Content-Type": "application/json"},
+                headers=basliklar,
                 method="POST")
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 ham = r.read().decode("utf-8", "ignore")
@@ -231,17 +370,10 @@ class KovanLLM:
             except Exception as e:
                 hata = f"gecersiz yanit: json ({type(e).__name__}: {e})"
             else:
-                try:
-                    icerik = veri["choices"][0]["message"]["content"]
-                except Exception:
-                    icerik = None
-                    hata = "gecersiz yanit: choices[0].message.content yok"
-                if hata is None:
-                    ham_metin = _icerik_metni(icerik)
-                    if ham_metin is None:
-                        hata = "gecersiz yanit: icerik bicimi taninmadi"
-                    else:
-                        metin = ham_metin.strip()
+                if self.protokol == "anthropic":
+                    metin, hata = self._anthropic_yanit_coz(veri)
+                else:
+                    metin, hata = self._openai_yanit_coz(veri)
         return {"text": metin, "seconds": round(time.time() - t0, 2), "error": hata}
 
     # ---------------------------------------------------------------- istekler
@@ -310,8 +442,10 @@ class KovanLLM:
         files: istege bagli ek listesi (orn. gorsel: [{"uri": "data:image/png;base64,..."}]).
         Harness API'si `POST /api/session/:id/prompt` govdesinde `files` alanini kabul eder
         (dogrulama: PromptInput.FileAttachment -> "uri" zorunlu; data: URL calisir).
-        Harici mod (self.harici): gateway/oturum yerine OpenAI-uyumlu uca tek istek atilir;
-        files ogeleri image_url olarak gonderilir (data: URL metni ya da {"uri": ...}).
+        Harici mod (self.harici): gateway/oturum yerine KOVAN_LLM_PROTOKOL'e gore OpenAI
+        chat/completions ya da Anthropic messages ucuna tek istek atilir; files ogeleri
+        OpenAI'da image_url, Anthropic'te base64/url image blogu olarak gonderilir
+        (data: URL metni ya da {"uri": ...}).
         """
         if self.harici:
             return self._ask_harici(text, files=files)

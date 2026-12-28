@@ -1,0 +1,37 @@
+{
+  "meta": {"total": 5},
+  "data": [
+    {
+      "id": "10.1000/datacite.6001",
+      "attributes": {
+        "doi": "10.1000/datacite.6001",
+        "titles": [{"title": "Synthetic dataset with open license"}],
+        "creators": [{"name": "Kaya, Deniz"}],
+        "publicationYear": 2023,
+        "types": {"resourceTypeGeneral": "Dataset"},
+        "publisher": {"name": "Example Repository"},
+        "url": "https://example.org/datasets/6001",
+        "descriptions": [{"descriptionType": "Abstract", "description": "Synthetic dataset abstract about microplastics."}],
+        "rightsList": [{"rights": "CC0 1.0", "rightsUri": "https://creativecommons.org/publicdomain/zero/1.0/"}],
+        "language": "en",
+        "subjects": [{"subject": "microplastics"}],
+        "contentUrl": "https://example.org/datasets/6001/data.pdf",
+        "citationCount": 5
+      }
+    },
+    {
+      "id": "10.1000/datacite.6002",
+      "attributes": {
+        "doi": "10.1000/datacite.6002",
+        "titles": [{"title": "Synthetic text without open license"}],
+        "creators": [{"name": "Doe, Jane"}],
+        "publicationYear": 2020,
+        "types": {"resourceTypeGeneral": "Text"},
+        "publisher": "Example Press",
+        "url": "https://example.org/texts/6002",
+        "descriptions": [{"descriptionType": "Abstract", "description": "A synthetic text record."}],
+        "rightsList": [{"rights": "All rights reserved"}]
+      }
+    }
+  ]
+}

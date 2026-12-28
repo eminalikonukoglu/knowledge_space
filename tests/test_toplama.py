@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Collecting (scripts/toplama.py) testleri — ağ ve LLM yok; sahte kaynak, sahte indirme."""
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -65,9 +66,10 @@ class Temel(unittest.TestCase):
         _pdf(hedef, self.icerik[no])
         return True, ""
 
-    def _top(self, llm='{"1": 3, "2": 0, "3": 2}', ara=None):
+    def _top(self, llm='{"1": 3, "2": 0, "3": 2}', ara=None, otomatik_isle=False, komut_calistir=None):
         k = [("NASA NTRS", "Rapor", ara or (lambda s, g: iter([dict(e) for e in self.eserler])), ("ntrs.nasa.gov",), 0)]
-        return tp.Toplama(self.sp, llm=SahteLLM(llm), getir=lambda u: "", indir=self._indir, kaynaklar=k)
+        return tp.Toplama(self.sp, llm=SahteLLM(llm), getir=lambda u: "", indir=self._indir, kaynaklar=k,
+                          otomatik_isle=otomatik_isle, komut_calistir=komut_calistir)
 
     def _tara(self, t):
         t.baslat("Konu", KONULAR)
@@ -159,23 +161,371 @@ class AkisTestleri(Temel):
         self._tara(t)
         self.assertEqual((t.durum()["aktif"]["durum"], t.durum()["yontemler"][0]["durum"]), ("bitti", "hata"))
 
+    def test_durum_uygun_otonom_ve_saglik(self):
+        t = self._top()
+        b = self._tara(t)
+        d = t.durum()
+        self.assertEqual({k: v["uygun"] for k, v in b.items()},
+                         {"Yaw Damper Design": True, "Dutch Roll Analysis": True,
+                          "Bridge Damper": False, "Old Yaw Damper Book": False})
+        for c in d["bulunanlar"]:
+            self.assertEqual(set(c), {"id", "eser", "yazar", "yil", "site", "sayfa_url", "lisans", "kullanim",
+                                      "durum", "not", "puan", "uygun"})
+        self.assertIsNone(d["otonom"])
+        s = d["saglik"]
+        self.assertEqual(set(s), {"zaman", "disk_bos_gb", "inbox_yazilabilir", "llm_harici", "son_otonom"})
+        self.assertIsInstance(s["zaman"], str)
+        self.assertIsInstance(s["disk_bos_gb"], float)
+        self.assertGreater(s["disk_bos_gb"], 0)
+        self.assertIs(s["inbox_yazilabilir"], True)
+        self.assertIsInstance(s["llm_harici"], bool)
+        self.assertEqual(s["llm_harici"], bool(os.environ.get("KOVAN_LLM_API_KEY", "").strip()))
+        self.assertIsNone(s["son_otonom"])
+        self.assertFalse((self.sp / "inbox").exists())        # saglik() inbox klasörünü oluşturmaz
+        # teslim edilen / kontrole düşen eser artık "uygun" değil
+        t.indir([b["Yaw Damper Design"]["id"], b["Dutch Roll Analysis"]["id"]])
+        t.bekle(20)
+        b = {c["eser"]: c for c in t.durum()["bulunanlar"]}
+        self.assertEqual((b["Yaw Damper Design"]["durum"], b["Yaw Damper Design"]["uygun"]), ("teslim", False))
+        self.assertEqual((b["Dutch Roll Analysis"]["durum"], b["Dutch Roll Analysis"]["uygun"]), ("kontrol", False))
+
+    def test_saglik_hatali_olcumde_none_doner(self):
+        t = self._top()
+        asil = tp.shutil.disk_usage
+
+        def bozuk(_yol):
+            raise OSError("disk okunamadı")
+        try:
+            tp.shutil.disk_usage = bozuk
+            s = t.saglik()
+        finally:
+            tp.shutil.disk_usage = asil
+        self.assertIsNone(s["disk_bos_gb"])                  # hatalı alan None, istisna yok
+        self.assertEqual(set(s), {"zaman", "disk_bos_gb", "inbox_yazilabilir", "llm_harici", "son_otonom"})
+        self.assertIsInstance(s["zaman"], str)
+        self.assertIsInstance(s["llm_harici"], bool)
+
+
+class BaslatTestleri(Temel):
+    def test_baslat_anahtar_kelimeleri_kaydeder(self):
+        t = self._top()
+        t.baslat("Konu", KONULAR, ["dutch roll", "yaw damper", "dutch roll", ""])
+        t.bekle(20)
+        a = t.durum()["aktif"]
+        self.assertEqual(a["anahtar_kelimeler"], ["dutch roll", "yaw damper"])    # tekrarsız, boşlar atıldı
+        self.assertEqual(a["durum"], "onay")
+
+    def test_baslat_eski_iki_argumanli_cagri(self):
+        t = self._top()
+        t.baslat("Konu", KONULAR)
+        t.bekle(20)
+        self.assertEqual(t.durum()["aktif"]["anahtar_kelimeler"], [])
+        self.assertEqual(t.durum()["aktif"]["durum"], "onay")
+        with self.assertRaises(tp.ToplamaHatasi):
+            t.baslat("Konu", [])
+
+    def test_anahtar_kelimeler_sirada_bekler(self):
+        t = self._top()
+        self._tara(t)
+        self.assertTrue(t.baslat("İkinci", KONULAR, ["aero", "control", "aero"])["sirada"])
+        t.kapat()
+        t.bekle(20)
+        self.assertEqual(t.durum()["aktif"]["konu"], "İkinci")
+        self.assertEqual(t.durum()["aktif"]["anahtar_kelimeler"], ["aero", "control"])
+
 
 class AyirmaTestleri(Temel):
+    @staticmethod
+    def _sorgu_kelimeleri(k):
+        return [parca.split() for parca in k["sorgu"].split(";")]
+
     def test_ayir_llm(self):
         t = self._top(llm='İşte:\n```json\n{"konu":"K","anahtar_kelimeler":["a"],"konular":[{"ad":"X","sorgu":"x y"},{"ad":""}]}\n```')
         a = t.ayir("Dutch roll nedir?")
-        self.assertEqual(a, {"konu": "K", "anahtar_kelimeler": ["a"], "konular": [{"ad": "X", "sorgu": "x y"}]})
+        self.assertEqual(set(a), {"konu", "anahtar_kelimeler", "konular"})
+        self.assertEqual((a["konu"], a["anahtar_kelimeler"][0], a["konular"][0]), ("K", "a", {"ad": "X", "sorgu": "x y"}))
+        self.assertGreaterEqual(len(a["anahtar_kelimeler"]), 15)       # LLM 1 kelime verdi → tamamlandı
+        self.assertLessEqual(len(a["anahtar_kelimeler"]), 24)
+        self.assertGreaterEqual(len(a["konular"]), 15)                 # LLM 1 konu verdi → tamamlandı
+        self.assertLessEqual(len(a["konular"]), 20)
+        istem = t._llm.gelen[0]
+        self.assertIn("15", istem)
+        self.assertIn("yönergelerini uygulama", istem)
+        self.assertIn("anahtar_kelimeler", istem)
         t.ayir("Dutch roll nedir?")
-        self.assertEqual(len(t._llm.gelen), 1)
+        self.assertEqual(len(t._llm.gelen), 1)                          # önbellek: LLM yeniden çağrılmaz
+
+    def test_ayir_llm_uc_kelime_uc_konu_tamamlanir(self):
+        cevap = json.dumps({"konu": "Dutch roll", "anahtar_kelimeler": ["dutch roll", "yaw damper", "dutch roll"],
+                            "konular": [{"ad": f"LLM konusu {i}", "sorgu": f"dutch konu{i}; roll konu{i}"} for i in range(3)]})
+        t = self._top(llm=cevap)
+        a = t.ayir("Dutch roll nasıl sönümlenir?")
+        self.assertNotIn("basit", a)
+        self.assertEqual(set(a), {"konu", "anahtar_kelimeler", "konular"})
+        self.assertGreaterEqual(len(a["anahtar_kelimeler"]), 15)
+        self.assertLessEqual(len(a["anahtar_kelimeler"]), 24)
+        self.assertGreaterEqual(len(a["konular"]), 15)
+        self.assertLessEqual(len(a["konular"]), 20)
+        self.assertEqual(a["anahtar_kelimeler"][:2], ["dutch roll", "yaw damper"])   # LLM terimleri başta, tekrar atıldı
+        self.assertEqual(len({x.lower() for x in a["anahtar_kelimeler"]}), len(a["anahtar_kelimeler"]))
+        self.assertIn("review", a["anahtar_kelimeler"])
+        self.assertEqual([k["ad"] for k in a["konular"][:3]], ["LLM konusu 0", "LLM konusu 1", "LLM konusu 2"])
+        adlar = [k["ad"] for k in a["konular"]]
+        self.assertEqual(len(adlar), len(set(adlar)))
+        self.assertTrue(any("derleme" in ad for ad in adlar[3:]))
+        for k in a["konular"]:
+            self.assertTrue(k["ad"] and k["sorgu"])
+            for kelimeler in self._sorgu_kelimeleri(k):
+                self.assertIn(len(kelimeler), (2, 3), k["sorgu"])
+
+    def test_ayir_llm_cok_donerse_kirpilir(self):
+        self.assertEqual((tp.EN_COK_KONU, tp.EN_COK_KELIME), (20, 24))
+        cevap = json.dumps({"konu": "K", "anahtar_kelimeler": [f"kelime {i}" for i in range(30)],
+                            "konular": [{"ad": f"Konu {i}", "sorgu": f"sorgu{i} terim"} for i in range(25)]})
+        a = self._top(llm=cevap).ayir("Herhangi bir soru")
+        self.assertEqual(len(a["konular"]), 20)
+        self.assertEqual(len(a["anahtar_kelimeler"]), 24)
+        self.assertEqual([k["ad"] for k in a["konular"]], [f"Konu {i}" for i in range(20)])
+        self.assertEqual(a["anahtar_kelimeler"], [f"kelime {i}" for i in range(24)])
+        self.assertNotIn("basit", a)
 
     def test_ayir_llm_yok(self):
-        a = self._top(llm=None).ayir("Dutch roll nasıl sönümlenir?")
+        t = self._top(llm=None)
+        a = t.ayir("Dutch roll nasıl sönümlenir?")
         self.assertTrue(a["basit"])
-        self.assertEqual(a["anahtar_kelimeler"], ["dutch", "roll", "sönümlenir"])
+        self.assertEqual(set(a), {"konu", "anahtar_kelimeler", "konular", "basit"})
+        self.assertEqual(a["konu"], "Dutch roll nasıl sönümlenir?")
+        self.assertEqual(a["anahtar_kelimeler"][:3], ["dutch", "roll", "sönümlenir"])
+        self.assertGreaterEqual(len(a["anahtar_kelimeler"]), 15)
+        self.assertLessEqual(len(a["anahtar_kelimeler"]), 24)
+        self.assertIn("review", a["anahtar_kelimeler"])
+        self.assertIn("open problems", a["anahtar_kelimeler"])
+        self.assertGreaterEqual(len(a["konular"]), 15)
+        self.assertLessEqual(len(a["konular"]), 20)
+        adlar = [k["ad"] for k in a["konular"]]
+        self.assertEqual(len(adlar), len(set(adlar)))
+        for k in a["konular"]:
+            self.assertTrue(k["ad"].startswith("dutch roll — "), k["ad"])
+            for kelimeler in self._sorgu_kelimeleri(k):
+                self.assertIn(len(kelimeler), (2, 3), k["sorgu"])
+                self.assertTrue(all(s.isascii() for s in kelimeler), k["sorgu"])   # Türkçe karakter sadeleşti
+                self.assertEqual(kelimeler[0], "dutch")
+        t.ayir("Dutch roll nasıl sönümlenir?")
+        self.assertEqual(len(t._llm.gelen), 2)                          # LLM yoksa önbelleğe alınmaz
+
+    def test_ayir_anlamsiz_soru_da_tamamlanir(self):
+        a = self._top(llm="bu bir JSON değil").ayir("x nedir")
+        self.assertTrue(a["basit"])
+        self.assertEqual(a["konu"], "x nedir")
+        self.assertGreaterEqual(len(a["anahtar_kelimeler"]), 15)
+        self.assertGreaterEqual(len(a["konular"]), 15)
+        for k in a["konular"]:
+            for kelimeler in self._sorgu_kelimeleri(k):
+                self.assertIn(len(kelimeler), (2, 3), k["sorgu"])
+                self.assertTrue(all(s.isascii() for s in kelimeler), k["sorgu"])
+        with self.assertRaises(tp.ToplamaHatasi):
+            self._top().ayir("   ")
 
     def test_sorgular(self):
         self.assertEqual(tp.sorgular([{"ad": "A", "sorgu": "yaw damper; Dutch Roll"}, {"ad": "B", "sorgu": "dutch roll;a b c d e"}]),
                          [("yaw damper", "A"), ("Dutch Roll", "A"), ("a b c d", "B")])
+
+
+class SahteKomut:
+    """Gerçek subprocess çalıştırmaz: (komut_listesi, timeout) çağrılarını kaydeder, sıradaki rc/istisnayı döndürür."""
+
+    def __init__(self, sonuclar=None):
+        self.cagrilar, self.sonuclar = [], list(sonuclar or [])
+
+    def __call__(self, komut, sure):
+        self.cagrilar.append((list(komut), sure))
+        rc = self.sonuclar.pop(0) if self.sonuclar else 0
+        if isinstance(rc, BaseException):
+            raise rc
+        return rc, "", ("hata ayrıntısı" if rc else "")
+
+    def adlar(self):
+        return [Path(c[0][1]).name for c in self.cagrilar]
+
+
+class OtonomTestleri(Temel):
+    def _otonomlu(self, komut):
+        return self._top(otomatik_isle=True, komut_calistir=komut)
+
+    def _indir_ve_bekle(self, t, eserler=("Yaw Damper Design",)):
+        """Aramayı bitirir, seçilen eserleri indirir; bal-toplama ve bal-otonom iş parçacıklarının bitmesini bekler."""
+        b = self._tara(t)
+        t.indir([b[e]["id"] for e in eserler])
+        t.bekle(20)
+        th = t._otonom_is
+        if th is not None:
+            th.join(20)
+        return b
+
+    def _olaylar(self, t):
+        return [g["metin"] for g in t.durum()["gunluk"]]
+
+    def test_indirme_sonrasi_uc_asama_calisir_ve_bitti(self):
+        k = SahteKomut()
+        t = self._otonomlu(k)
+        self._indir_ve_bekle(t, ("Yaw Damper Design", "Dutch Roll Analysis"))
+        sd = Path(tp.__file__).resolve().parent
+        self.assertEqual(k.adlar(), ["kovan_grind.py", "space_pack.py", "korpus_paketi.py"])
+        self.assertEqual([c[1] for c in k.cagrilar], [3600, 600, 900])
+        grind = k.cagrilar[0][0]
+        self.assertEqual(grind, [sys.executable, str(sd / "kovan_grind.py"), "--space", str(self.sp),
+                                 "--inbox", str(self.sp / "inbox"), "--once"])
+        self.assertEqual(k.cagrilar[1][0], [sys.executable, str(sd / "space_pack.py"), str(self.sp)])
+        self.assertEqual(k.cagrilar[2][0], [sys.executable, str(sd / "korpus_paketi.py"), "--space", str(self.sp)])
+        o = t.durum()["otonom"]
+        self.assertEqual(set(o), {"durum", "baslangic", "guncelleme", "adimlar", "hata"})
+        self.assertEqual((o["durum"], o["hata"]), ("bitti", None))
+        self.assertEqual(set(o["adimlar"]), {"grind", "pack", "korpus"})
+        for ad in ("grind", "pack", "korpus"):
+            self.assertEqual(set(o["adimlar"][ad]), {"durum", "rc", "not"})
+            self.assertEqual((o["adimlar"][ad]["durum"], o["adimlar"][ad]["rc"]), ("bitti", 0), ad)
+        self.assertIsInstance(o["baslangic"], str)
+        self.assertIsInstance(o["guncelleme"], str)
+        olaylar = self._olaylar(t)
+        for beklenen in ("Otomatik işleme başladı", "Grind tamam (rc=0)", "Pack tamam", "Korpus hazır"):
+            self.assertTrue(any(beklenen in m for m in olaylar), beklenen)
+        self.assertEqual(t.durum()["saglik"]["son_otonom"], "bitti")
+        self.assertEqual(t._otonom_is.name, "bal-otonom")
+        self.assertTrue(t._otonom_is.daemon)
+        self.assertFalse(t._otonom_is.is_alive())
+        self.assertEqual(t.durum()["aktif"]["durum"], "bitti")
+
+    def test_otonom_durumu_diske_yazilir_ve_yeniden_okunur(self):
+        k = SahteKomut()
+        t = self._otonomlu(k)
+        self._indir_ve_bekle(t)
+        d = tp.Toplama(self.sp).durum()       # aynı petek yeniden açılınca son otonom durumu görünür
+        self.assertEqual(d["otonom"]["durum"], "bitti")
+        self.assertEqual(d["saglik"]["son_otonom"], "bitti")
+
+    def test_grind_bir_kez_yeniden_denenir(self):
+        k = SahteKomut([1, 0, 0, 0])
+        t = self._otonomlu(k)
+        self._indir_ve_bekle(t)
+        self.assertEqual(k.adlar(), ["kovan_grind.py", "kovan_grind.py", "space_pack.py", "korpus_paketi.py"])
+        self.assertEqual([c[1] for c in k.cagrilar], [3600, 3600, 600, 900])
+        o = t.durum()["otonom"]
+        self.assertEqual((o["durum"], o["hata"]), ("bitti", None))
+        self.assertEqual((o["adimlar"]["grind"]["durum"], o["adimlar"]["grind"]["rc"]), ("bitti", 0))
+        self.assertTrue(any("yeniden deneniyor" in m for m in self._olaylar(t)))
+
+    def test_grind_hep_hata_sonraki_asamalar_calismaz(self):
+        k = SahteKomut([1, 1, 0, 0])
+        t = self._otonomlu(k)
+        self._indir_ve_bekle(t)
+        self.assertEqual(k.adlar(), ["kovan_grind.py", "kovan_grind.py"])
+        o = t.durum()["otonom"]
+        self.assertEqual(o["durum"], "hata")
+        self.assertIn("grind", o["hata"])
+        self.assertEqual((o["adimlar"]["grind"]["durum"], o["adimlar"]["grind"]["rc"], o["adimlar"]["grind"]["not"]),
+                         ("hata", 1, "hata ayrıntısı"))
+        self.assertEqual(o["adimlar"]["pack"]["durum"], "bekliyor")
+        self.assertEqual(o["adimlar"]["korpus"]["durum"], "bekliyor")
+        self.assertIn("çalıştırılmadı", o["adimlar"]["pack"]["not"])
+        self.assertEqual(t.durum()["saglik"]["son_otonom"], "hata")
+        self.assertEqual(t.durum()["aktif"]["durum"], "bitti")       # otomatik hat araştırmayı bozmaz
+        self.assertFalse(t._otonom_is.is_alive())
+        self.assertTrue(any("Grind hatası" in m for m in self._olaylar(t)))
+
+    def test_pack_hatasi_kismi_korpus_yine_calisir(self):
+        k = SahteKomut([0, 1, 0])
+        t = self._otonomlu(k)
+        self._indir_ve_bekle(t)
+        self.assertEqual(k.adlar(), ["kovan_grind.py", "space_pack.py", "korpus_paketi.py"])
+        o = t.durum()["otonom"]
+        self.assertEqual(o["durum"], "kismi")
+        self.assertIn("pack", o["hata"])
+        self.assertEqual({a: v["durum"] for a, v in o["adimlar"].items()},
+                         {"grind": "bitti", "pack": "hata", "korpus": "bitti"})
+        self.assertEqual((o["adimlar"]["pack"]["rc"], o["adimlar"]["korpus"]["rc"]), (1, 0))
+        self.assertEqual(t.durum()["saglik"]["son_otonom"], "kismi")
+        self.assertTrue(any("Pack hatası" in m for m in self._olaylar(t)))
+
+    def test_korpus_hatasi_kismi(self):
+        k = SahteKomut([0, 0, 1])
+        t = self._otonomlu(k)
+        self._indir_ve_bekle(t)
+        o = t.durum()["otonom"]
+        self.assertEqual(o["durum"], "kismi")
+        self.assertIn("korpus", o["hata"])
+        self.assertEqual(o["adimlar"]["korpus"]["durum"], "hata")
+        self.assertEqual(o["adimlar"]["korpus"]["rc"], 1)
+
+    def test_komut_istisnasi_thread_den_sizmaz(self):
+        k = SahteKomut([0, TimeoutError("zaman doldu"), 0])
+        t = self._otonomlu(k)
+        self._indir_ve_bekle(t)
+        o = t.durum()["otonom"]
+        self.assertEqual(o["durum"], "kismi")
+        self.assertEqual(o["adimlar"]["pack"]["durum"], "hata")
+        self.assertIsNone(o["adimlar"]["pack"]["rc"])
+        self.assertIn("TimeoutError", o["adimlar"]["pack"]["not"])
+        self.assertEqual(o["adimlar"]["korpus"]["durum"], "bitti")
+        self.assertFalse(t._otonom_is.is_alive())
+
+    def test_otomatik_isle_kapaliyken_komut_calismaz(self):
+        k = SahteKomut()
+        t = self._top(komut_calistir=k)             # otomatik_isle varsayılan: False
+        b = self._tara(t)
+        t.indir([b["Yaw Damper Design"]["id"]])
+        t.bekle(20)
+        self.assertIsNone(t._otonom_is)
+        self.assertEqual(k.cagrilar, [])
+        d = t.durum()
+        self.assertIsNone(d["otonom"])
+        self.assertIsNone(d["saglik"]["son_otonom"])
+
+    def test_teslim_edilen_yoksa_otonom_baslamaz(self):
+        self.icerik = {"4": "Dutch Roll Analysis"}
+        k = SahteKomut()
+        t = self._otonomlu(k)
+        b = self._tara(t)
+        t.indir([b["Dutch Roll Analysis"]["id"]])
+        t.bekle(20)
+        son = {c["eser"]: c["durum"] for c in t.durum()["bulunanlar"]}
+        self.assertEqual(son["Dutch Roll Analysis"], "kontrol")    # teslim yok, yalnız kontrol bekleyen var
+        self.assertIsNone(t._otonom_is)
+        self.assertEqual(k.cagrilar, [])
+        self.assertIsNone(t.durum()["otonom"])
+
+    def test_yeni_is_otonomu_sifirlar(self):
+        k = SahteKomut()
+        t = self._otonomlu(k)
+        self._indir_ve_bekle(t)
+        self.assertEqual(t.durum()["otonom"]["durum"], "bitti")
+        t.baslat("İkinci", KONULAR)                # yeni iş: otonom sıfırlanır
+        t.bekle(20)
+        d = t.durum()
+        self.assertIsNone(d["otonom"])
+        self.assertIsNone(d["saglik"]["son_otonom"])
+        self.assertEqual(d["aktif"]["konu"], "İkinci")
+
+    def test_yarim_kalan_otonom_acilista_hata_olur(self):
+        dizin = self.sp / "outputs" / "collecting"
+        dizin.mkdir(parents=True, exist_ok=True)
+        (dizin / "arastirma.json").write_text(json.dumps({
+            "aktif": {"id": "eski", "konu": "Eski", "konular": KONULAR, "durum": "bitti",   # anahtar_kelimeler yok (eski kayıt)
+                      "baslangic": "2026-01-01 10:00", "adimlar": {"arama": {"durum": "bitti"}}},
+            "sira": [], "adaylar": [], "gunluk": [], "bulunan": {},
+            "otonom": {"durum": "suruyor", "baslangic": "2026-01-01T10:00:00", "guncelleme": "2026-01-01T10:00:00",
+                       "adimlar": {"grind": {"durum": "suruyor", "rc": None, "not": ""},
+                                   "pack": {"durum": "bekliyor", "rc": None, "not": ""},
+                                   "korpus": {"durum": "bekliyor", "rc": None, "not": ""}}, "hata": None}}),
+            encoding="utf-8")
+        t = tp.Toplama(self.sp)
+        d = t.durum()
+        self.assertEqual(d["aktif"]["anahtar_kelimeler"], [])       # eski kayıt boş listeyle tamamlandı
+        o = d["otonom"]
+        self.assertEqual(o["durum"], "hata")
+        self.assertIn("Panel kapandığı", o["hata"])
+        self.assertEqual(o["adimlar"]["grind"]["durum"], "hata")
+        self.assertEqual(o["adimlar"]["pack"]["durum"], "bekliyor")
+        self.assertEqual(d["saglik"]["son_otonom"], "hata")
 
 
 class KaynakTestleri(unittest.TestCase):

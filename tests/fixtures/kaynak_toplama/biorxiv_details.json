@@ -1,0 +1,31 @@
+{
+  "messages": [{"status": "ok", "total": 2, "cursor": 0, "count": 2}],
+  "collection": [
+    {
+      "doi": "10.1101/2024.01.01.000001",
+      "title": "Synthetic preprint on microplastic biofilms",
+      "authors": "A. Author, B. Author",
+      "date": "2024-01-01",
+      "version": "1",
+      "category": "microbiology",
+      "license": "cc_by",
+      "jatsxml": "https://www.biorxiv.org/content/biorxiv/early/2024/01/01/000001.source.xml",
+      "abstract": "A synthetic abstract about microplastics and biofilms.",
+      "published": "NA",
+      "server": "bioRxiv"
+    },
+    {
+      "doi": "10.1101/2024.01.02.000002",
+      "title": "Unrelated synthetic preprint on protein folding",
+      "authors": "C. Author",
+      "date": "2024-01-02",
+      "version": "1",
+      "category": "biophysics",
+      "license": "cc_by_nc_nd",
+      "jatsxml": "https://www.biorxiv.org/content/biorxiv/early/2024/01/02/000002.source.xml",
+      "abstract": "This text is only about protein folding.",
+      "published": "NA",
+      "server": "bioRxiv"
+    }
+  ]
+}

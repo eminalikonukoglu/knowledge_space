@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom" xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/">
+  <title>arXiv Query: all:"microplastics"</title>
+  <opensearch:totalResults>12</opensearch:totalResults>
+  <entry>
+    <id>http://arxiv.org/abs/2401.00001v2</id>
+    <updated>2024-01-03T00:00:00Z</updated>
+    <published>2024-01-01T00:00:00Z</published>
+    <title>Synthetic microplastics transport model</title>
+    <summary>We present a synthetic transport model for microplastics in coastal waters.</summary>
+    <author><name>Deniz Kaya</name></author>
+    <author><name>Alex Rivera</name></author>
+    <arxiv:doi>10.1000/kovan.2024.004</arxiv:doi>
+    <arxiv:journal_ref>Journal of Synthetic Examples 2024</arxiv:journal_ref>
+    <arxiv:license>https://creativecommons.org/licenses/by/4.0/</arxiv:license>
+    <category term="cs.LG"/>
+    <link href="http://arxiv.org/abs/2401.00001v2" rel="alternate" type="text/html"/>
+    <link href="http://arxiv.org/pdf/2401.00001v2" rel="related" title="pdf" type="application/pdf"/>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2401.00002v1</id>
+    <updated>2024-02-02T00:00:00Z</updated>
+    <published>2024-02-02T00:00:00Z</published>
+    <title>Unrelated synthetic graph theory note</title>
+    <summary>A short synthetic note on graph colouring.</summary>
+    <author><name>Pat Doe</name></author>
+    <arxiv:license>http://arxiv.org/licenses/nonexclusive-distrib/1.0/</arxiv:license>
+    <category term="math.CO"/>
+    <link href="http://arxiv.org/abs/2401.00002v1" rel="alternate" type="text/html"/>
+    <link href="http://arxiv.org/pdf/2401.00002v1" rel="related" title="pdf" type="application/pdf"/>
+  </entry>
+</feed>

@@ -1,0 +1,30 @@
+{
+  "result": {
+    "uids": ["35123456", "35999999"],
+    "35123456": {
+      "title": "Synthetic microplastics in coastal waters: a review.",
+      "authors": [{"name": "Yılmaz A"}, {"name": "Smith J"}],
+      "pubdate": "2022 May",
+      "source": "J Synth Examples",
+      "fulljournalname": "Journal of Synthetic Examples",
+      "articleids": [
+        {"idtype": "pubmed", "value": "35123456"},
+        {"idtype": "doi", "value": "10.1000/kovan.2022.001"},
+        {"idtype": "pmc", "value": "PMC9000001"}
+      ],
+      "pubtype": ["Journal Article"]
+    },
+    "35999999": {
+      "title": "Synthetic clinical note on unrelated markers.",
+      "authors": [{"name": "Doe J"}],
+      "pubdate": "2025 Jan",
+      "source": "Exam Med J",
+      "fulljournalname": "Example Medical Journal",
+      "articleids": [
+        {"idtype": "pubmed", "value": "35999999"},
+        {"idtype": "doi", "value": "10.1000/kovan.2025.005"}
+      ],
+      "pubtype": ["Journal Article"]
+    }
+  }
+}

@@ -1,0 +1,161 @@
+# -*- coding: utf-8 -*-
+"""Collecting ek kaynak köprüsü (toplama_kopru) testleri — ağ yok, sahte getir."""
+import json
+import os
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+
+import toplama_kopru as kopru  # noqa: E402
+
+FIX = Path(__file__).resolve().parent / "fixtures" / "kaynak_toplama"
+
+
+def _icerik(ad):
+    return (FIX / ad).read_text(encoding="utf-8")
+
+
+class LisansHostTest(unittest.TestCase):
+    def test_lisans_coz_toplamayla_uyumlu(self):
+        self.assertEqual(kopru.lisans_coz("cc-by"), ("CC BY", "acik"))
+        self.assertEqual(kopru.lisans_coz("CC BY 4.0"), ("CC BY", "acik"))
+        self.assertEqual(kopru.lisans_coz("CC BY-SA 4.0"), ("CC BY-SA", "acik"))
+        self.assertEqual(kopru.lisans_coz("cc-by-nc"), ("CC BY-NC", "kisisel"))
+        self.assertEqual(kopru.lisans_coz("cc by-nc-nd"), ("CC BY-NC-ND", "kisisel"))
+        self.assertEqual(kopru.lisans_coz("https://creativecommons.org/publicdomain/zero/1.0/"), ("Kamu malı", "acik"))
+        self.assertEqual(kopru.lisans_coz("Kamu malı (ABD)"), ("Kamu malı", "acik"))
+        self.assertEqual(kopru.lisans_coz(None), ("Belirsiz", "belirsiz"))
+        self.assertEqual(kopru.lisans_coz("All rights reserved"), ("Belirsiz", "belirsiz"))
+
+    def test_host_guvenli_mi_kara_liste_ve_ozel(self):
+        self.assertFalse(kopru.host_guvenli_mi("libgen.bz"))
+        self.assertFalse(kopru.host_guvenli_mi("sci-hub.ist"))
+        self.assertFalse(kopru.host_guvenli_mi("welib.gl"))
+        self.assertFalse(kopru.host_guvenli_mi("127.0.0.1"))
+        self.assertFalse(kopru.host_guvenli_mi("localhost"))
+        self.assertFalse(kopru.host_guvenli_mi("foo.localhost"))
+        self.assertFalse(kopru.host_guvenli_mi(""))
+        self.assertFalse(kopru.host_guvenli_mi("example.invalid"))
+        self.assertFalse(kopru.host_guvenli_mi("http://example.org"))
+        # DNS çözümü olmadan genel host kabulü (testte ağ gerekmesin diye ayrı testte mock'lanır)
+        self.assertIsInstance(kopru.host_guvenli_mi("example.invalid"), bool)
+
+    def test_aday_semasi(self):
+        a = kopru.aday_uret("DOAJ", "https://example.org/x.pdf", "<b>Başlık</b> & metin", "A; B", 2024, "CC BY", "acik",
+                            "https://doi.org/10.1/x", "Özet", ["Example.ORG", "example.org"])
+        for k in ("id", "eser", "yazar", "yil", "site", "url", "sayfa_url", "lisans", "kullanim", "ozet", "durum", "not"):
+            self.assertIn(k, a)
+        self.assertEqual(a["eser"], "Başlık & metin")
+        self.assertEqual(a["izinli_hostlar"], ["example.org"])
+        self.assertEqual(len(a["id"]), 12)
+        self.assertEqual(a["durum"], "aday")
+
+
+class DoajTest(unittest.TestCase):
+    def test_ara_doaj_pdf_adaylari(self):
+        cagrilar = []
+
+        def getir(url):
+            cagrilar.append(url)
+            return _icerik("doaj_search.json")
+        with mock.patch.object(kopru, "host_guvenli_mi", lambda h: h == "example.org"):
+            adaylar = list(kopru.ara_doaj("microplastics", getir))
+        # fixture: ilk kayıtta yalnız HTML link (PDF yok) → atlanır; ikincide PDF var (lisanssız)
+        self.assertEqual(len(adaylar), 1)
+        a = adaylar[0]
+        self.assertEqual(a["site"], "DOAJ")
+        self.assertEqual(a["url"], "https://example.org/pdf/1006.pdf")
+        self.assertEqual(a["izinli_hostlar"], ["example.org"])
+        self.assertEqual(a["kullanim"], "belirsiz")
+        self.assertEqual(a["yil"], 2024)
+        self.assertIn("microplastic", a["eser"].lower())
+        self.assertIn("doaj.org/api/search/articles/", cagrilar[0])
+
+    def test_ara_doaj_guvensiz_host_atlanir(self):
+        with mock.patch.object(kopru, "host_guvenli_mi", lambda h: False):
+            adaylar = list(kopru.ara_doaj("microplastics", lambda u: _icerik("doaj_search.json")))
+        self.assertEqual(adaylar, [])
+
+    def test_ara_doaj_bozuk_yanit_coktmez(self):
+        with mock.patch.object(kopru, "host_guvenli_mi", lambda h: True):
+            self.assertEqual(list(kopru.ara_doaj("x", lambda u: "bu json degil")), [])
+
+    def test_lisansli_doaj_kaydi_acik(self):
+        # İlk kayıttaki HTML linki PDF'e çevirip lisansın "acik" eşlendiğini doğrula
+        veri = json.loads(_icerik("doaj_search.json"))
+        veri["results"][0]["bibjson"]["link"] = [
+            {"type": "fulltext", "url": "https://example.org/pdf/1001.pdf", "content_type": "application/pdf"}]
+        with mock.patch.object(kopru, "host_guvenli_mi", lambda h: True):
+            adaylar = list(kopru.ara_doaj("microplastics", lambda u: json.dumps(veri)))
+        self.assertEqual(len(adaylar), 2)
+        ilk = [a for a in adaylar if a["url"].endswith("1001.pdf")][0]
+        self.assertEqual((ilk["lisans"], ilk["kullanim"]), ("CC BY", "acik"))
+        self.assertEqual(ilk["sayfa_url"], "https://doi.org/10.1000/kovan.2022.001")
+
+
+class OpenAlexTest(unittest.TestCase):
+    def test_anahtarsiz_calismaz(self):
+        with mock.patch.dict(os.environ, {"OPENALEX_API_KEY": ""}, clear=False):
+            cagri = []
+            self.assertEqual(list(kopru.ara_openalex("x", lambda u: cagri.append(u) or "{}")), [])
+            self.assertEqual(cagri, [])
+
+    def test_anahtarli_oa_pdf_adaylari(self):
+        cagrilar = []
+
+        def getir(url):
+            cagrilar.append(url)
+            return _icerik("openalex_works.json")
+        with mock.patch.dict(os.environ, {"OPENALEX_API_KEY": "GIZLI123", "ILETISIM_EPOSTASI": ""}, clear=False), \
+                mock.patch.object(kopru, "host_guvenli_mi", lambda h: True):
+            adaylar = list(kopru.ara_openalex("microplastics", getir))
+        self.assertEqual(len(adaylar), 2)  # W1001 + W1003; W1002 kapalı → atlanır
+        w1 = [a for a in adaylar if "W1001" in a["url"]][0]
+        self.assertEqual(w1["url"], "https://content.openalex.org/works/W1001.pdf")
+        self.assertEqual(w1["izinli_hostlar"], ["content.openalex.org"])
+        self.assertEqual((w1["lisans"], w1["kullanim"]), ("CC BY", "acik"))
+        self.assertEqual(w1["sayfa_url"], "https://doi.org/10.1000/kovan.2022.001")
+        self.assertEqual(w1["yil"], 2022)
+        self.assertIn("Ayşe Yılmaz", w1["yazar"])
+        w3 = [a for a in adaylar if "1003" in a["url"]][0]
+        self.assertEqual(w3["url"], "https://repository.example.org/bitstream/1003.pdf")
+        self.assertEqual((w3["lisans"], w3["kullanim"]), ("CC BY-NC", "kisisel"))
+        self.assertEqual(w3["izinli_hostlar"], ["repository.example.org"])
+        # istek URL'si anahtarı taşır; aday URL'lerinde anahtar YOKTUR
+        self.assertIn("api_key=GIZLI123", cagrilar[0])
+        self.assertIn("is_oa%3Atrue", cagrilar[0])
+        for a in adaylar:
+            self.assertNotIn("GIZLI123", a["url"])
+            self.assertNotIn("api_key", a["url"])
+            self.assertEqual(a["site"], "OpenAlex")
+
+    def test_guvensiz_hedef_atlanir(self):
+        with mock.patch.dict(os.environ, {"OPENALEX_API_KEY": "k"}, clear=False), \
+                mock.patch.object(kopru, "host_guvenli_mi", lambda h: False):
+            # content.openalex.org sabit izinli; diğer hostlar guvensiz → W1001 yine de aday olur
+            adaylar = list(kopru.ara_openalex("x", lambda u: _icerik("openalex_works.json")))
+        self.assertEqual([a["url"] for a in adaylar], ["https://content.openalex.org/works/W1001.pdf"])
+
+
+class KaynakListesiTest(unittest.TestCase):
+    def test_kaynaklar_anahtarsiz(self):
+        with mock.patch.dict(os.environ, {"OPENALEX_API_KEY": ""}, clear=False):
+            k = kopru.kaynaklar()
+        self.assertEqual([x[0] for x in k], ["DOAJ"])
+        self.assertEqual(len(k[0]), 5)
+        self.assertIs(k[0][2], kopru.ara_doaj)
+        self.assertIsInstance(k[0][3], tuple)
+
+    def test_kaynaklar_anahtarli(self):
+        with mock.patch.dict(os.environ, {"OPENALEX_API_KEY": "k"}, clear=False):
+            k = kopru.kaynaklar()
+        self.assertEqual([x[0] for x in k], ["DOAJ", "OpenAlex"])
+        self.assertIn("content.openalex.org", k[1][3])
+        self.assertIs(k[1][2], kopru.ara_openalex)
+
+
+if __name__ == "__main__":
+    unittest.main()

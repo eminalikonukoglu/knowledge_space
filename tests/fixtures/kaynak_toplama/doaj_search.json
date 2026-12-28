@@ -1,0 +1,33 @@
+{
+  "total": 11,
+  "results": [
+    {
+      "id": "doaj-1001",
+      "bibjson": {
+        "title": "Synthetic microplastics in coastal waters: a review",
+        "author": [{"name": "Ayşe Yılmaz"}, {"name": "John Smith"}],
+        "year": "2022",
+        "journal": {"title": "Journal of Synthetic Examples", "language": ["EN"]},
+        "abstract": "This study examines synthetic microplastics in coastal waters.",
+        "identifier": [{"type": "doi", "id": "10.1000/kovan.2022.001"}],
+        "keywords": ["microplastics", "marine pollution"],
+        "link": [{"type": "fulltext", "url": "https://example.org/articles/1001", "content_type": "text/html"}],
+        "license": [{"type": "CC BY", "title": "CC BY 4.0", "url": "https://creativecommons.org/licenses/by/4.0/"}]
+      }
+    },
+    {
+      "id": "doaj-1006",
+      "bibjson": {
+        "title": "Synthetic open-access note on microplastic sensors",
+        "author": [{"name": "Sensor Author"}],
+        "year": "2024",
+        "journal": {"title": "Open Sensor Letters", "language": ["EN"]},
+        "abstract": "A synthetic note on sensors for microplastic detection.",
+        "identifier": [{"type": "doi", "id": "10.1000/kovan.2024.006"}],
+        "keywords": ["sensors"],
+        "link": [{"type": "fulltext", "url": "https://example.org/pdf/1006.pdf", "content_type": "application/pdf"}],
+        "license": []
+      }
+    }
+  ]
+}

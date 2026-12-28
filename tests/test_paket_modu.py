@@ -134,6 +134,7 @@ def make_openai_stub(mode="ok", answer="Merhaba KOVAN", delay=0.0):
 def _harici_env(url, key="test-anahtar", **extra):
     """Mevcut ortamdan KOVAN_LLM_* degiskenlerini cikarip harici mod degerlerini koyar."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("KOVAN_LLM_")}
+    env["KOVAN_LLM_PROTOKOL"] = "openai"  # .env'de anthropic olsa bile bu testler OpenAI-uyumlu yolu sınar
     if key is not None:
         env["KOVAN_LLM_API_KEY"] = key
     if url is not None:

@@ -1,10 +1,13 @@
 # -*- coding: utf-8 -*-
-"""KOVAN - kovan_llm gateway keşfi testleri (torch/model/ağ GEREKTİRMEZ).
+"""KOVAN - kovan_llm gateway keşfi + harici mod (OpenAI / Anthropic) testleri (torch/model/gerçek ağ GEREKTİRMEZ).
 
 Yerel sahte HTTP sunucularıyla (127.0.0.1) senaryolar:
   - birincil gateway 401 dönerse service.json'daki çalışan adres keşfedilir,
   - birincil gateway kapalıysa (bağlantı yok) keşif devreye girer,
-  - keşif adayı yoksa özgün hata yükselir.
+  - keşif adayı yoksa özgün hata yükselir,
+  - harici OpenAI modu (KOVAN_LLM_PROTOKOL=openai, varsayılan) ve harici Anthropic
+    Messages modu (KOVAN_LLM_PROTOKOL=anthropic): URL, gövde, başlıklar, yanıt çözümü,
+    max_tokens env'i ve hata etiketleri.
 Kosu: python -m unittest tests.test_kovan_llm -v
 """
 import base64
@@ -268,6 +271,93 @@ def openai_env(url, key="test-anahtar", **extra):
     return env
 
 
+def make_anthropic_stub(mode="thinking_text", answer="Merhaba KOVAN", thinking="once dusunuyorum", delay=0.0):
+    """Sahte Anthropic Messages ucu: POST .../messages.
+
+    mode: thinking_text | multi_text | text_only | thinking_only | openai_fallback |
+          empty_content | badjson | 401 | slow
+    """
+    state = {"mode": mode, "answer": answer, "thinking": thinking, "delay": delay, "istekler": []}
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, obj):
+            data = obj.encode("utf-8") if isinstance(obj, str) else json.dumps(obj).encode("utf-8")
+            try:
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            except (ConnectionError, OSError):
+                pass  # istemci zaman asiminda baglantiyi kapatmis olabilir
+
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            ham = self.rfile.read(n) if n else b"{}"
+            try:
+                govde = json.loads(ham.decode("utf-8"))
+            except Exception:
+                govde = None
+            state["istekler"].append({
+                "path": self.path,
+                "x-api-key": self.headers.get("x-api-key"),
+                "anthropic-version": self.headers.get("anthropic-version"),
+                "auth": self.headers.get("Authorization"),
+                "ctype": self.headers.get("Content-Type"),
+                "govde": govde,
+            })
+            m = state["mode"]
+            if m == "slow":
+                time.sleep(float(state["delay"] or 1.0))
+                m = "thinking_text"
+            if m == "401":
+                self._send(401, {"type": "error", "error": {"type": "authentication_error",
+                                                             "message": "invalid x-api-key"}})
+                return
+            if m == "badjson":
+                self._send(200, "{bozuk json")
+                return
+            if m == "thinking_only":
+                self._send(200, {"id": "msg_1", "type": "message", "role": "assistant",
+                                 "content": [{"type": "thinking", "thinking": state["thinking"],
+                                              "signature": "sig"}],
+                                 "stop_reason": "max_tokens",
+                                 "usage": {"input_tokens": 5, "output_tokens": 16}})
+                return
+            if m == "openai_fallback":
+                self._send(200, {"choices": [{"message": {"role": "assistant", "content": state["answer"]}}]})
+                return
+            if m == "empty_content":
+                self._send(200, {"id": "msg_1", "type": "message", "content": [], "stop_reason": "end_turn"})
+                return
+            thinking_blok = {"type": "thinking", "thinking": state["thinking"], "signature": "sig"}
+            if m == "text_only":
+                icerik = [{"type": "text", "text": state["answer"]}]
+            elif m == "multi_text":
+                icerik = [thinking_blok, {"type": "text", "text": "ilk parca"},
+                          {"type": "text", "text": "ikinci parca"}]
+            else:  # thinking_text
+                icerik = [thinking_blok, {"type": "text", "text": state["answer"]}]
+            self._send(200, {"id": "msg_1", "type": "message", "role": "assistant", "content": icerik,
+                             "stop_reason": "end_turn",
+                             "usage": {"input_tokens": 5, "output_tokens": 16}})
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    return srv, f"http://127.0.0.1:{srv.server_address[1]}", state
+
+
+def anthropic_env(url, key="test-anahtar", **extra):
+    """Harici Anthropic modu env'i (KOVAN_LLM_* sifirlanir; protokol=anthropic)."""
+    kw = {"KOVAN_LLM_PROTOKOL": "anthropic"}
+    kw.update(extra)
+    return openai_env(url, key=key, **kw)
+
+
 class HariciOpenAITests(unittest.TestCase):
     """Harici OpenAI-uyumlu mod (KOVAN_LLM_API_KEY dolu): KovanLLM.ask sozlesmesi."""
 
@@ -416,6 +506,183 @@ class HariciOpenAITests(unittest.TestCase):
         # bosluk anahtar harici mod acmaz
         with mock.patch.dict(os.environ, openai_env(None, key="   "), clear=True):
             self.assertFalse(kl.KovanLLM().harici)
+
+
+class HariciAnthropicTests(unittest.TestCase):
+    """Harici Anthropic Messages modu (KOVAN_LLM_PROTOKOL=anthropic): URL, govde, baslik, yanit cozumu."""
+
+    def setUp(self):
+        self._servers = []
+
+    def tearDown(self):
+        for s in self._servers:
+            try:
+                s.shutdown()
+                s.server_close()
+            except Exception:
+                pass
+
+    def stub(self, **kw):
+        srv, url, state = make_anthropic_stub(**kw)
+        self._servers.append(srv)
+        return url, state
+
+    def test_protokol_secimi_varsayilan_openai(self):
+        with mock.patch.dict(os.environ, openai_env(None, key="k"), clear=True):
+            llm = kl.KovanLLM()
+        self.assertTrue(llm.harici)
+        self.assertEqual(llm.protokol, "openai")
+        with mock.patch.dict(os.environ, anthropic_env(None, key="k"), clear=True):
+            self.assertEqual(kl.KovanLLM().protokol, "anthropic")
+        # buyuk/kucuk harf ve bosluk normalize; bilinmeyen deger -> openai (eski davranis)
+        with mock.patch.dict(os.environ, anthropic_env(None, key="k", KOVAN_LLM_PROTOKOL=" Anthropic "), clear=True):
+            self.assertEqual(kl.KovanLLM().protokol, "anthropic")
+        with mock.patch.dict(os.environ, anthropic_env(None, key="k", KOVAN_LLM_PROTOKOL="bilinmeyen"), clear=True):
+            self.assertEqual(kl.KovanLLM().protokol, "openai")
+        # anahtar yoksa protokol=anthropic olsa da gateway yolu (harici degil)
+        with mock.patch.dict(os.environ, anthropic_env(None, key=None), clear=True):
+            llm_g = kl.KovanLLM()
+        self.assertFalse(llm_g.harici)
+        self.assertEqual(llm_g.protokol, "anthropic")
+
+    def test_anthropic_url_uc_varyant(self):
+        for url, beklenen in (
+            ("https://ornek.test/deepseek/v1/messages", "https://ornek.test/deepseek/v1/messages"),
+            ("https://ornek.test/deepseek/v1", "https://ornek.test/deepseek/v1/messages"),
+            ("https://ornek.test/deepseek", "https://ornek.test/deepseek/v1/messages"),
+            ("https://ornek.test/deepseek/v1/messages/", "https://ornek.test/deepseek/v1/messages"),
+        ):
+            with self.subTest(url=url):
+                with mock.patch.dict(os.environ, anthropic_env(url, key="k"), clear=True):
+                    llm = kl.KovanLLM()
+                self.assertEqual(llm._anthropic_url(), beklenen)
+        # OpenAI varsayilan URL uretimi degismedi
+        with mock.patch.dict(os.environ, openai_env("https://ornek.test/v1", key="k"), clear=True):
+            self.assertEqual(kl.KovanLLM()._harici_url(), "https://ornek.test/v1/chat/completions")
+
+    def test_istek_govdesi_basliklar_ve_thinking_text_yaniti(self):
+        url, state = self.stub(mode="thinking_text", answer="Merhaba KOVAN")
+        env = anthropic_env(url + "/deepseek/", key="anthropic-test-anahtar",
+                            KOVAN_LLM_MODEL="deepseek-v4.1-flash-1214",
+                            KOVAN_LLM_MAX_TOKENS="4096", KOVAN_LLM_TEMPERATURE="0.7")
+        with mock.patch.dict(os.environ, env, clear=True):
+            llm = kl.KovanLLM(base="http://127.0.0.1:1", service_files=[],
+                              poll_interval=0.01, poll_timeout=5)
+            self.assertTrue(llm.harici)
+            self.assertEqual(llm.protokol, "anthropic")
+            r = llm.ask("selam")
+        self.assertEqual(set(r.keys()), {"text", "seconds", "error"})
+        self.assertEqual(r["text"], "Merhaba KOVAN")
+        self.assertIsNone(r["error"])
+        self.assertIsInstance(r["seconds"], (int, float))
+        self.assertEqual(len(state["istekler"]), 1)
+        istek = state["istekler"][0]
+        self.assertEqual(istek["path"], "/deepseek/v1/messages")
+        self.assertEqual(istek["x-api-key"], "anthropic-test-anahtar")
+        self.assertEqual(istek["anthropic-version"], "2023-06-01")
+        self.assertEqual(istek["ctype"], "application/json")
+        self.assertIsNone(istek["auth"])  # Anthropic modunda Bearer yok
+        self.assertEqual(istek["govde"], {
+            "model": "deepseek-v4.1-flash-1214",
+            "max_tokens": 4096,
+            "messages": [{"role": "user", "content": "selam"}],
+        })
+
+    def test_coklu_text_bloklari_satirla_birlesir_thinking_yoksayilir(self):
+        url, _ = self.stub(mode="multi_text")
+        with mock.patch.dict(os.environ, anthropic_env(url + "/deepseek"), clear=True):
+            r = kl.KovanLLM().ask("selam")
+        self.assertIsNone(r["error"])
+        self.assertEqual(r["text"], "ilk parca\nikinci parca")
+
+    def test_yalniz_thinking_metin_blogu_yok_hatasi(self):
+        url, _ = self.stub(mode="thinking_only")
+        with mock.patch.dict(os.environ, anthropic_env(url + "/deepseek"), clear=True):
+            r = kl.KovanLLM().ask("selam")
+        self.assertEqual(r["text"], "")
+        self.assertEqual(r["error"], "gecersiz yanit: metin blogu yok (max_tokens kucuk olabilir)")
+
+    def test_openai_bicimi_yedek_olarak_kabul_edilir(self):
+        url, _ = self.stub(mode="openai_fallback", answer="yedek cevap")
+        with mock.patch.dict(os.environ, anthropic_env(url + "/deepseek"), clear=True):
+            r = kl.KovanLLM().ask("selam")
+        self.assertEqual(r["text"], "yedek cevap")
+        self.assertIsNone(r["error"])
+
+    def test_max_tokens_env_varsayilan_gecersiz_ve_ust_sinirsiz(self):
+        for ham, beklenen in ((None, 4096), ("", 4096), ("8192", 8192), (" 2048 ", 2048),
+                              ("100000", 100000), ("0", 4096), ("-5", 4096),
+                              ("abc", 4096), ("12.5", 4096)):
+            with self.subTest(KOVAN_LLM_MAX_TOKENS=ham):
+                extra = {} if ham is None else {"KOVAN_LLM_MAX_TOKENS": ham}
+                with mock.patch.dict(os.environ, anthropic_env(None, key="k", **extra), clear=True):
+                    self.assertEqual(kl.KovanLLM().max_tokens, beklenen)
+        # env'deki deger istek govdesine yansir
+        url, state = self.stub(mode="text_only")
+        with mock.patch.dict(os.environ, anthropic_env(url + "/deepseek", KOVAN_LLM_MAX_TOKENS="1234"), clear=True):
+            r = kl.KovanLLM().ask("selam")
+        self.assertIsNone(r["error"])
+        self.assertEqual(state["istekler"][0]["govde"]["max_tokens"], 1234)
+
+    def test_files_anthropic_icerik_bloklari(self):
+        url, state = self.stub(mode="text_only", answer="gorsel yorumu")
+        with mock.patch.dict(os.environ, anthropic_env(url + "/deepseek"), clear=True):
+            llm = kl.KovanLLM()
+            r = llm.ask("resmi yorumla", files=[
+                "data:image/png;base64,AAAA",
+                {"uri": "data:image/jpeg;base64,BBBB"},
+                "https://ornek.test/resim.jpg",
+                {"url": "http://ornek.test/a.png"},
+                {"image_url": {"url": "data:image/webp;base64,CCCC"}},
+            ])
+            llm.ask("duz metin")  # files yoksa icerik duz metin olmali
+        self.assertIsNone(r["error"])
+        self.assertEqual(r["text"], "gorsel yorumu")
+        self.assertEqual(state["istekler"][0]["govde"]["messages"][0]["content"], [
+            {"type": "text", "text": "resmi yorumla"},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "BBBB"}},
+            {"type": "image", "source": {"type": "url", "url": "https://ornek.test/resim.jpg"}},
+            {"type": "image", "source": {"type": "url", "url": "http://ornek.test/a.png"}},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/webp", "data": "CCCC"}},
+        ])
+        self.assertEqual(state["istekler"][1]["govde"]["messages"][0]["content"], "duz metin")
+
+    def test_401_http_hatasi_istisna_firlatmaz(self):
+        url, _ = self.stub(mode="401")
+        with mock.patch.dict(os.environ, anthropic_env(url + "/deepseek"), clear=True):
+            r = kl.KovanLLM().ask("selam")
+        self.assertEqual(r["text"], "")
+        self.assertTrue(r["error"].startswith("http-401"))
+        self.assertIn("invalid x-api-key", r["error"])
+
+    def test_gecersiz_yanit_bicimleri(self):
+        for mod in ("badjson", "empty_content"):
+            with self.subTest(mode=mod):
+                url, _ = self.stub(mode=mod)
+                with mock.patch.dict(os.environ, anthropic_env(url + "/deepseek"), clear=True):
+                    r = kl.KovanLLM().ask("selam")
+                self.assertEqual(r["text"], "")
+                self.assertTrue(r["error"].startswith("gecersiz yanit"))
+
+    def test_zaman_asimi(self):
+        url, _ = self.stub(mode="slow", delay=1.0)
+        env = anthropic_env(url + "/deepseek", KOVAN_LLM_TIMEOUT="0.3")
+        with mock.patch.dict(os.environ, env, clear=True):
+            llm = kl.KovanLLM()
+            t0 = time.time()
+            r = llm.ask("selam")
+            gecen = time.time() - t0
+        self.assertEqual(r["text"], "")
+        self.assertEqual(r["error"], "zaman asimi")
+        self.assertLess(gecen, 0.9)
+
+    def test_baglanti_hatasi(self):
+        dead = f"http://127.0.0.1:{free_port()}/deepseek"
+        with mock.patch.dict(os.environ, anthropic_env(dead), clear=True):
+            r = kl.KovanLLM().ask("selam")
+        self.assertEqual(r["text"], "")
+        self.assertTrue(r["error"].startswith("baglanti hatasi"))
 
 
 if __name__ == "__main__":

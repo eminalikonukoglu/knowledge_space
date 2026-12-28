@@ -1,0 +1,9 @@
+{
+  "is_dark": false,
+  "files": [
+    {"name": "synthetic.open.item.pdf", "format": "Text PDF", "size": "12345", "private": false},
+    {"name": "synthetic.open.item_djvu.txt", "format": "DjVuTXT", "size": "4321"},
+    {"name": "synthetic.open.item.epub", "format": "EPUB", "size": "2345"},
+    {"name": "private.scan.pdf", "format": "Text PDF", "size": "999", "private": true}
+  ]
+}

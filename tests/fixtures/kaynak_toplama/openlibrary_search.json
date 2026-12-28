@@ -1,0 +1,36 @@
+{
+  "numFound": 9,
+  "docs": [
+    {
+      "key": "/works/OL1001W",
+      "title": "Synthetic Public Domain Book on Microplastics",
+      "author_name": ["Example Author"],
+      "first_publish_year": 1920,
+      "isbn": ["9780306406157"],
+      "ia": ["syntheticpublicdomainbook"],
+      "ebook_access": "public",
+      "subject": ["Microplastics", "Synthetic examples"],
+      "publisher": ["Example Press"],
+      "language": ["eng"]
+    },
+    {
+      "key": "/works/OL1002W",
+      "title": "Synthetic Borrowable Book on Microplastics",
+      "author_name": ["Another Author"],
+      "first_publish_year": 2010,
+      "isbn": ["0306406152"],
+      "ia": ["syntheticborrowablebook"],
+      "ebook_access": "borrowable",
+      "publisher": ["Example Press"],
+      "language": ["eng"]
+    },
+    {
+      "key": "/works/OL1003W",
+      "title": "Synthetic Print-Only Book on Microplastics",
+      "author_name": ["Third Author"],
+      "first_publish_year": 2015,
+      "ebook_access": "no_ebook",
+      "language": ["eng"]
+    }
+  ]
+}
