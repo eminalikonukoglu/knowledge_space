@@ -1515,6 +1515,27 @@ SAYFA_HTML = r"""<!doctype html>
   .scroll{max-height:330px;overflow:auto;border:1px solid #eef0f3;border-radius:8px}
   .ara{width:100%;font:inherit;padding:6px 9px;border:1px solid #cbd5e1;border-radius:8px;margin-bottom:8px}
   footer{margin-top:6px}
+  .sekmeler{display:flex;gap:4px;border-bottom:1px solid #cbd5e1;margin-bottom:14px}
+  .sekmeler a{padding:9px 16px;color:#475569;text-decoration:none;font-size:15px;font-weight:600;border-bottom:3px solid transparent;margin-bottom:-1px}
+  .sekmeler a:hover{color:var(--yazi)}
+  .sekmeler a[aria-current]{color:var(--mavi);border-bottom-color:var(--mavi)}
+  .altmenu{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}
+  .altmenu a,.suzgec button{padding:6px 13px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;color:#334155;text-decoration:none;font-size:14px}
+  .altmenu a:hover{background:#f8fafc}
+  .altmenu a[aria-current],.suzgec button[aria-pressed="true"]{background:#eff6ff;border-color:var(--mavi);color:#1d4ed8;font-weight:600}
+  .suzgec{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+  .suzgec button{font-size:12.5px;padding:4px 10px}
+  a:focus-visible,button:focus-visible{outline:2px solid var(--mavi);outline-offset:2px}
+  .adimlar{list-style:none;margin:14px 0 0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px}
+  .adimlar li{border-top:4px solid #dbe1e9;padding-top:7px}
+  .adimlar li.bitti{border-top-color:var(--yesil)}
+  .adimlar li.suruyor{border-top-color:var(--mavi)}
+  .adimlar li.hata{border-top-color:var(--kirmizi)}
+  .adim-ad{font-weight:650}
+  .bos{padding:26px 12px;text-align:center;color:var(--soluk)}
+  .bos b{display:block;color:var(--yazi);font-size:15px;margin-bottom:4px}
+  .ornek-serit{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;background:#fef3c7;color:#78350f;border-radius:8px;padding:8px 12px;margin-bottom:14px}
+  .ornek-serit[hidden]{display:none}
 </style>
 </head>
 <body>
@@ -1530,6 +1551,36 @@ SAYFA_HTML = r"""<!doctype html>
     </div>
   </header>
 
+  <nav class="sekmeler" aria-label="Ana menü">
+    <a href="#petek" data-sekme="petek">Petek</a>
+    <a href="#collecting" data-sekme="collecting">Collecting</a>
+  </nav>
+
+  <div id="sekme-collecting" hidden>
+    <nav class="altmenu" aria-label="Collecting menüsü">
+      <a href="#collecting" data-alt="arastirma">Araştırma</a>
+      <a href="#collecting/sira" data-alt="sira">Sıradakiler</a>
+      <a href="#collecting/yontemler" data-alt="yontemler">Yöntemler</a>
+      <a href="#collecting/bulunanlar" data-alt="bulunanlar">Bulunanlar</a>
+    </nav>
+    <div class="ornek-serit" id="tOrnekSerit" hidden><span><b>Örnek veri.</b> Tasarımı göstermek içindir; gerçek bir toplama işi değildir.</span><button id="btnOrnekKapat">Örneği kapat</button></div>
+
+    <div id="alt-arastirma" hidden>
+      <section class="kart" id="tArastirma"></section>
+      <section class="kart" id="tGunlukKart" hidden><h2>Son olaylar</h2><div class="liste" id="tGunluk"></div></section>
+    </div>
+    <div id="alt-sira" hidden><section class="kart"><h2>Sıradaki korpuslar</h2><div id="tSira"></div></section></div>
+    <div id="alt-yontemler" hidden><section class="kart"><h2>Toplama yöntemleri</h2><div id="tYontem"></div></section></div>
+    <div id="alt-bulunanlar" hidden>
+      <section class="kart">
+        <h2>Bulunan kaynaklar <span class="kucuk" id="tBulunanSayi"></span></h2>
+        <div id="tSuzgecKutu"><input type="search" id="tAra" class="ara" placeholder="Eser veya site ara…" aria-label="Bulunanlarda ara"><div class="suzgec" id="tSuzgec"></div></div>
+        <div id="tBulunan"></div>
+      </section>
+    </div>
+  </div>
+
+  <div id="sekme-petek">
   <section class="kart">
     <h2>Soru sor <span class="kucuk" id="servisDurum"></span></h2>
     <textarea id="soru" rows="2" maxlength="2000" placeholder="Sorunuzu yazın (Enter gönderir, Shift+Enter yeni satır)"></textarea>
@@ -1617,6 +1668,7 @@ SAYFA_HTML = r"""<!doctype html>
       <div class="scroll"><table class="tbl" id="eserTbl"><thead><tr><th>Eser</th><th>Tür</th><th>Chunk</th><th>Sayfa</th><th>Ham</th></tr></thead><tbody></tbody></table></div>
     </section>
   </div>
+  </div>
   <footer class="alt">Kaynak: /api/durum · 2,5 sn'de bir yenilenir · KOVAN Panel (stdlib, çevrimdışı)</footer>
 </div>
 
@@ -1699,6 +1751,7 @@ function ciz(d){
 
   // Eserler
   sonVeri = d; eserleriCiz();
+  toplamaCiz(d.toplama);
 }
 
 // ---- kaynak geçmişi (son 60 dk özeti) ----
@@ -1893,6 +1946,83 @@ $('btnMetin').onclick = async () => {
   try { await tekYukle(new File([t], ad, {type: 'text/plain'})); $('metin').value = ''; $('yukleDurum').textContent = 'Metin kuyruğa eklendi'; await yenile(); }
   catch(e){ $('yukleDurum').textContent = 'Metin eklenemedi: ' + e.message; }
 };
+
+// ---- sekmeler (adres: #petek, #collecting, #collecting/sira …; yenileyince aynı yerde kalır) ----
+function sekmeAc(){
+  const [ana, alt] = location.hash.slice(1).split('/');
+  const sekme = ana === 'collecting' ? 'collecting' : 'petek';
+  const altSec = ['sira', 'yontemler', 'bulunanlar'].includes(alt) ? alt : 'arastirma';
+  const isaretle = (a, acik) => { if (acik) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); };
+  document.querySelectorAll('[data-sekme]').forEach(a => { isaretle(a, a.dataset.sekme === sekme); $('sekme-' + a.dataset.sekme).hidden = a.dataset.sekme !== sekme; });
+  document.querySelectorAll('[data-alt]').forEach(a => { isaretle(a, a.dataset.alt === altSec); $('alt-' + a.dataset.alt).hidden = a.dataset.alt !== altSec; });
+}
+window.addEventListener('hashchange', sekmeAc);
+
+// ---- Collecting: d.toplama verisini çizer (alanlar: docs/panel.md). Sunucu bu alanı henüz göndermiyor. ----
+const T_ADIMLAR = [['kapsam','Kapsam'],['arama','Arama'],['eleme','Eleme'],['indirme','İndirme'],['dogrulama','Doğrulama'],['teslim','Kuyruğa teslim']];
+const T_ADIM_DURUM = {bekliyor:'Bekliyor', suruyor:'Sürüyor', bitti:'Bitti', hata:'Hata'};
+const T_DURUM = {aday:['Aday',''], indiriliyor:['İndiriliyor','calisiyor'], dogrulandi:['Doğrulandı','ok'], elle:['Elle indirilecek','calisiyor'], elendi:['Elendi','hata']};
+const T_ORNEK = {
+  aktif:{ad:'ornek-korpus', konu:'Örnek konu: kompozit yapılar', durum:'suruyor', baslangic:'10:20',
+    adimlar:{kapsam:{durum:'bitti',not:'6 alt konu'}, arama:{durum:'bitti',not:'84 aday'}, eleme:{durum:'bitti',not:'31 uygun'}, indirme:{durum:'suruyor',not:'12 / 31'}, dogrulama:{durum:'bekliyor'}, teslim:{durum:'bekliyor'}}},
+  sira:[{ad:'ornek-korpus-2', konu:'Örnek konu: itki sistemleri', not:'Kapsamı hazır'},{ad:'ornek-korpus-3', konu:'Örnek konu: aviyonik', not:'Kapsamı yazılacak'}],
+  yontemler:[{ad:'Web tarama (scraping)', aciklama:'Sitelerdeki sayfaları gezip dosya bağlantılarını bulur', durum:'suruyor', bulunan:46},{ad:'Katalog / API', aciklama:'Açık arşivlerin arama servislerini sorgular', durum:'bitti', bulunan:38},{ad:'Elle ekleme', aciklama:'Kullanıcının verdiği dosya ve bağlantılar', durum:'bekliyor', bulunan:0}],
+  bulunanlar:[{eser:'Örnek eser A', site:'arsiv.example', yontem:'Katalog / API', lisans:'Açık', durum:'dogrulandi'},{eser:'Örnek eser B', site:'universite.example', yontem:'Web tarama', lisans:'Kişisel kullanım', durum:'indiriliyor'},{eser:'Örnek eser C', site:'yayinci.example', yontem:'Web tarama', lisans:'Belirsiz', durum:'elle', not:'Site otomatik indirmeye izin vermiyor'},{eser:'Örnek eser D', site:'arsiv.example', yontem:'Katalog / API', lisans:'Açık', durum:'elendi', not:'Başlık içerikle uyuşmuyor'},{eser:'Örnek eser E', site:'arsiv.example', yontem:'Katalog / API', lisans:'Açık', durum:'aday'}],
+  gunluk:[{zaman:'10:52', metin:'Örnek eser A doğrulandı'},{zaman:'10:49', metin:'Örnek eser C elle indirilecekler listesine alındı'},{zaman:'10:41', metin:'Eleme bitti: 84 adaydan 31 uygun'}]
+};
+let tVeri = {}, tOrnek = false, tSon = '', tSecili = '';
+function bos(kutu, baslik, metin){ const e = el('div', 'bos'); e.appendChild(el('b', '', baslik)); e.appendChild(el('span', '', metin)); kutu.appendChild(e); return e; }
+function tablo(kutu, basliklar, satirlar){
+  const s = el('div', 'scroll'), t = el('table', 'tbl'), h = el('tr'), th = el('thead'), tb = el('tbody');
+  basliklar.forEach(b => h.appendChild(el('th', '', b))); th.appendChild(h);
+  satirlar.forEach(r => { const tr = el('tr'); r.forEach(v => { const td = el('td'); if (v instanceof Node) td.appendChild(v); else td.textContent = (v === undefined || v === null || v === '') ? '—' : v; tr.appendChild(td); }); tb.appendChild(tr); });
+  t.append(th, tb); s.appendChild(t); kutu.appendChild(s);
+}
+function toplamaCiz(gelen){
+  const v = tOrnek ? T_ORNEK : (gelen || {}), imza = JSON.stringify(v);
+  if (imza === tSon) return;
+  tSon = imza; tVeri = v;
+  $('tOrnekSerit').hidden = !tOrnek;
+  const ar = $('tArastirma'), a = v.aktif; ar.textContent = '';
+  if (!a){
+    const b = bos(ar, 'Şu an süren araştırma yok', 'Toplama yöntemi tanımlanınca süren ya da sıradaki korpusun araştırması burada görünecek.');
+    const d = el('div', 'satir'), btn = el('button', '', 'Tasarımı örnek veriyle göster'); d.style.justifyContent = 'center';
+    btn.onclick = () => { tOrnek = true; toplamaCiz(); }; d.appendChild(btn); b.appendChild(d);
+  } else {
+    ar.appendChild(el('h2', '', a.durum === 'sirada' ? 'Sıradaki korpusun araştırması' : 'Süren araştırma'));
+    ar.appendChild(el('div', 'buyuk', a.konu || a.ad));
+    ar.appendChild(el('div', 'alt', 'Korpus: ' + a.ad + (a.baslangic ? ' · başlangıç ' + a.baslangic : '')));
+    const ol = el('ol', 'adimlar');
+    T_ADIMLAR.forEach(([k, ad]) => { const x = (a.adimlar || {})[k] || {}, d = T_ADIM_DURUM[x.durum] ? x.durum : 'bekliyor', li = el('li', d);
+      li.appendChild(el('div', 'adim-ad', ad)); li.appendChild(el('div', 'alt', T_ADIM_DURUM[d] + (x.not ? ' · ' + x.not : ''))); ol.appendChild(li); });
+    ar.appendChild(ol);
+  }
+  const g = v.gunluk || []; $('tGunlukKart').hidden = !g.length; $('tGunluk').textContent = '';
+  g.forEach(x => $('tGunluk').appendChild(el('div', '', x.zaman + '  ' + x.metin)));
+  const s = $('tSira'); s.textContent = '';
+  if ((v.sira || []).length) tablo(s, ['Sıra', 'Konu', 'Korpus', 'Hazırlık'], v.sira.map((x, i) => [String(i + 1), x.konu, x.ad, x.not]));
+  else bos(s, 'Sırada korpus yok', 'Araştırılacak korpuslar işlenme sırasıyla burada listelenecek.');
+  const y = $('tYontem'); y.textContent = '';
+  if ((v.yontemler || []).length) tablo(y, ['Yöntem', 'Ne yapar', 'Durum', 'Bulunan'], v.yontemler.map(x => [x.ad, x.aciklama, T_ADIM_DURUM[x.durum], bicim(x.bulunan)]));
+  else bos(y, 'Yöntem tanımlı değil', 'Web tarama ve diğer toplama yöntemleri, durumları ve buldukları kaynak sayısıyla burada görünecek.');
+  bulunanCiz();
+}
+function bulunanCiz(){
+  const hepsi = tVeri.bulunanlar || [], kutu = $('tBulunan'), sz = $('tSuzgec'); kutu.textContent = ''; sz.textContent = '';
+  $('tSuzgecKutu').hidden = !hepsi.length; $('tBulunanSayi').textContent = '';
+  if (!hepsi.length){ bos(kutu, 'Henüz kaynak bulunmadı', 'Bulunan eserler; sitesi, lisansı ve doğrulama durumuyla burada listelenecek.'); return; }
+  [['', 'Tümü']].concat(Object.entries(T_DURUM).map(([k, d]) => [k, d[0]])).forEach(([k, ad]) => {
+    const b = el('button', '', ad + ' ' + bicim(k ? hepsi.filter(x => x.durum === k).length : hepsi.length));
+    b.setAttribute('aria-pressed', String(k === tSecili)); b.onclick = () => { tSecili = k; bulunanCiz(); $('tSuzgec').querySelector('[aria-pressed="true"]').focus(); }; sz.appendChild(b); });
+  const q = $('tAra').value.toLocaleLowerCase('tr-TR');
+  const l = hepsi.filter(x => (!tSecili || x.durum === tSecili) && (x.eser + ' ' + (x.site || '')).toLocaleLowerCase('tr-TR').includes(q));
+  $('tBulunanSayi').textContent = '— ' + bicim(l.length) + ' / ' + bicim(hepsi.length);
+  if (!l.length){ bos(kutu, 'Eşleşen kaynak yok', 'Aramayı veya durum seçimini değiştirin.'); return; }
+  tablo(kutu, ['Eser', 'Site', 'Yöntem', 'Lisans', 'Durum', 'Not'], l.map(x => { const d = T_DURUM[x.durum] || [x.durum || '—', '']; return [x.eser, x.site, x.yontem, x.lisans, el('span', 'cip ' + d[1], d[0]), x.not]; }));
+}
+$('tAra').oninput = bulunanCiz;
+$('btnOrnekKapat').onclick = () => { tOrnek = false; tSecili = ''; $('tAra').value = ''; toplamaCiz(sonVeri && sonVeri.toplama); };
+sekmeAc(); toplamaCiz();
 
 async function yenile(){
   try {

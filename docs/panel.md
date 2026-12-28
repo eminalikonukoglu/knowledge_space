@@ -35,6 +35,24 @@ $env:PYTHONIOENCODING='utf-8'
   & "D:/kovan/.venv/Scripts/python.exe" scripts\kovan_grind.py --space spaces/aero-control --once
   ```
 
+## Sekmeler
+
+Üstte iki sekme vardır: **Petek** (aşağıdaki bölümler) ve **Collecting** (süren ya da sıradaki korpusun kaynak araştırması).
+Collecting menüsü: Araştırma (altı adım + son olaylar), Sıradakiler, Yöntemler, Bulunanlar.
+
+**Durum: yalnız arayüz.** Toplama işi henüz yazılmadı ve sunucu veri göndermiyor; ekranlar boş görünür, "Tasarımı örnek
+veriyle göster" düğmesi uydurma veriyi etiketli olarak açar. İş yazılınca `/api/durum` yanıtına şu alan eklenir:
+
+```
+toplama: {
+  aktif: {ad, konu, durum: suruyor|sirada, baslangic, adimlar: {kapsam|arama|eleme|indirme|dogrulama|teslim: {durum, not}}},
+  sira: [{ad, konu, not}],
+  yontemler: [{ad, aciklama, durum, bulunan}],            # adım/yöntem durumu: bekliyor|suruyor|bitti|hata
+  bulunanlar: [{eser, site, yontem, lisans, durum, not}], # durum: aday|indiriliyor|dogrulandi|elle|elendi
+  gunluk: [{zaman, metin}]                                # en yeni üstte
+}
+```
+
 ## Ekran bölümleri
 
 | Bölüm | Ne gösterir | Kaynak |
