@@ -289,7 +289,7 @@ class TekTurTest(Temel):
             self.assertTrue(son2, o.durum())
             self.assertEqual([c["ad"] for c in self.calistirici.cagrilar].count("korpus_paketi.py"), 2)
         finally:
-            o.durdur(2.0)
+            o.durdur(15.0)
         self.assertFalse(o.durum()["aktif"])
         self.assertFalse((self.space / "outputs" / "logs" / "otonom_isleyici.lock").exists())
 
@@ -445,7 +445,7 @@ class YarimKalanTest(Temel):
             adlar = [c["ad"] for c in self.calistirici.cagrilar]
             self.assertEqual(adlar, ["kovan_grind.py", "space_pack.py", "korpus_paketi.py"])
         finally:
-            o.durdur(2.0)
+            o.durdur(15.0)
 
     def test_kismi_turda_da_pack_korpus_calisir(self):
         # 2 öğeden 1'i işlenir, 1'i kalır: tur kısmi sayılır ama pack + korpus yine çalışır
@@ -520,7 +520,7 @@ class YarimKalanTest(Temel):
             self.assertIsNone(d["son_hata"])
             self.assertEqual(d["ardisik_hata"], 0)
         finally:
-            o.durdur(2.0)
+            o.durdur(15.0)
 
     def test_korpus_hatasi_yeniden_denenir_ve_basarisizsa_hata_surer(self):
         # Yeniden deneme de başarısızsa durum kısmi kalır, grind yine çalışmaz (geri çekilme artar).
@@ -532,7 +532,8 @@ class YarimKalanTest(Temel):
             o.v.update(son_durum="kismi", asama="korpus", ardisik_hata=1, bekleme_sn=0.0, aktif=False)
         o.basla()
         try:
-            ok = self._bekle(lambda: [c["ad"] for c in self.calistirici.cagrilar].count("korpus_paketi.py") >= 1, 8.0)
+            # çağrı yapılmış olması yetmez: durum önce "hata", hemen ardından "kismi" yazılır
+            ok = self._bekle(lambda: (o.durum()["son_durum"], o.durum()["ardisik_hata"]) == ("kismi", 2), 8.0)
             self.assertTrue(ok, o.durum())
             adlar = [c["ad"] for c in self.calistirici.cagrilar]
             self.assertEqual(adlar, ["space_pack.py", "korpus_paketi.py"])
@@ -542,7 +543,7 @@ class YarimKalanTest(Temel):
             self.assertEqual(d["ardisik_hata"], 2)
             self.assertGreaterEqual(d["bekleme_sn"], 60)
         finally:
-            o.durdur(2.0)
+            o.durdur(15.0)
 
     def test_acilista_onceki_korpus_hatasi_durumunu_devralir_ve_yeniden_dener(self):
         # Yeni süreç: durum dosyasında yalnız korpus hatası kalmış (grind_status temiz) → pack+korpus
@@ -562,7 +563,7 @@ class YarimKalanTest(Temel):
             self.assertEqual([c["ad"] for c in self.calistirici.cagrilar], ["space_pack.py", "korpus_paketi.py"])
             self.assertIsNone(o.durum()["son_hata"])
         finally:
-            o.durdur(2.0)
+            o.durdur(15.0)
 
     def test_acilista_pasif_durum_devralinmaz(self):
         with open(self.space / "outputs" / "logs" / "otonom_isleyici.json", "w", encoding="utf-8") as f:
@@ -647,7 +648,7 @@ class YarimKalanTest(Temel):
             self.assertEqual(adlar, ["kovan_grind.py", "space_pack.py", "korpus_paketi.py"])
             self.assertEqual(deneme["n"], 1)
         finally:
-            o.durdur(2.0)
+            o.durdur(15.0)
 
     def test_hata_sonrasi_yarim_yoksa_bekler(self):
         # Hata var, geri çekilme doldu ama yarım tur yok: grind kendiliğinden başlatılmaz.
@@ -663,7 +664,7 @@ class YarimKalanTest(Temel):
             self.assertEqual(self.calistirici.cagrilar, [])
             self.assertEqual(o.durum()["son_durum"], "hata")
         finally:
-            o.durdur(2.0)
+            o.durdur(15.0)
 
 
 if __name__ == "__main__":
