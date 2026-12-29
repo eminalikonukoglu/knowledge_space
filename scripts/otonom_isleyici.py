@@ -286,6 +286,19 @@ class OtonomIsleyici:
             "ardisik_hata": 0, "son_hata": None, "bekleme_sn": 0,
             "adimlar": {"grind": None, "pack": None, "korpus": None},
         }
+        # Önceki süreçten kalan durum dosyasını devral (yeni süreç "bekliyor" ile başlayıp önceki
+        # hata/kısmi durumunu unutmasın: ör. grind tamam, yalnız korpus hatası kalmışsa pack+korpus
+        # yeniden denenir; geri çekilme sayacı korunur). "pasif" durumu devralınmaz.
+        kayitli = _json_oku(self.durum_yolu, None)
+        if isinstance(kayitli, dict) and kayitli.get("son_durum") not in (None, "", "pasif"):
+            for k in ("son_durum", "asama", "ardisik_hata", "bekleme_sn", "son_hata", "son_tur", "sorgu", "adimlar"):
+                if k in kayitli:
+                    self.v[k] = kayitli[k]
+            try:
+                self._ardisik_hata = int(kayitli.get("ardisik_hata") or 0)
+            except (TypeError, ValueError):
+                self._ardisik_hata = 0
+            self.v["aktif"] = False
 
     # ---- durum / kayıt
     def durum(self) -> dict:
@@ -388,6 +401,44 @@ class OtonomIsleyici:
     def _kisa(metin: str, n: int = 240) -> str:
         return " ".join(str(metin or "").split())[:n]
 
+    # ---- pack + korpus (ortak adımlar)
+    def _pack_korpus(self, adimlar: dict) -> str | None:
+        """space_pack + korpus_paketi (--eksikleri-atla) çalıştırır; adimlar['pack'|'korpus'] doldurur.
+
+        Hata yoksa None, varsa 'pack: ...; korpus: ...' özeti döner.
+        """
+        self._guncelle(asama="pack")
+        komut = [self.python, str(self.scripts_dir / "space_pack.py"), str(self.space)]
+        rc, out, err = self._calistir(komut, _zaman_asimi("pack"))
+        adimlar["pack"] = {"durum": "bitti" if rc == 0 else "hata", "rc": int(rc), "not": self._kisa(err or out)}
+        self._guncelle(asama="korpus")
+        # --eksikleri-atla: henüz işlenmemiş (sıradaki) açık eserler korpusu engellemez.
+        komut = [self.python, str(self.scripts_dir / "korpus_paketi.py"), "--space", str(self.space),
+                 "--eksikleri-atla"]
+        rc2, out2, err2 = self._calistir(komut, _zaman_asimi("korpus"))
+        adimlar["korpus"] = {"durum": "bitti" if rc2 == 0 else "hata", "rc": int(rc2),
+                             "not": self._kisa(err2 or out2), "zip": _son_korpus_zip(self.space)}
+        if adimlar["pack"]["durum"] == "hata" or adimlar["korpus"]["durum"] == "hata":
+            return "; ".join(f"{a}: {adimlar[a]['not']}" for a in ("pack", "korpus")
+                             if adimlar[a]["durum"] == "hata")
+        return None
+
+    def _yeniden_pack_korpus(self) -> dict:
+        """Grind'ı tekrarlamadan yalnız pack + korpus aşamalarını yeniden dener (korpus hatası sonrası)."""
+        t0 = time.monotonic()
+        onceki = (self.v.get("son_tur") or {}).get("adimlar") if isinstance(self.v.get("son_tur"), dict) else {}
+        adimlar = {"grind": (onceki or {}).get("grind"), "pack": None, "korpus": None}
+        self._guncelle(aktif=True, son_durum="suruyor", asama="pack", son_hata=None, bekleme_sn=0, baslangic=_simdi())
+        self._olay("basladi", bekleyen=0, sorgu=self.v.get("sorgu"), sebep="yeniden-korpus")
+        hata = self._pack_korpus(adimlar)
+        if hata:
+            self._hata_isle("korpus", hata)
+            self._son_tur_yaz(t0, adimlar, "kismi")
+            return {"tamam": False, "asama": "korpus", "adimlar": adimlar, "hata": hata}
+        self._ardisik_hata = 0
+        self._son_tur_yaz(t0, adimlar, "bitti")
+        return {"tamam": True, "adimlar": adimlar, "sure_sn": round(time.monotonic() - t0, 1)}
+
     # ---- tek tur
     def tek_tur(self, zorla: bool = False, sebep: str | None = None) -> dict:
         """Bekleyen varsa (veya zorla=True ise: yarım kalmış turu sürdürmek için) grind+pack+korpus çalıştırır."""
@@ -448,18 +499,8 @@ class OtonomIsleyici:
             #    işlediklerini görsün); hiç ilerlemeyen turda (inbox'ta aynı öğeler duruyor) çalışmaz.
             #    --eksikleri-atla: henüz işlenmemiş (sıradaki) açık eserler korpusu engellemez.
             if self.otomatik_korpus and (kalan == 0 or ilk_bekleyen == 0 or kalan < ilk_bekleyen):
-                self._guncelle(asama="pack")
-                komut = [self.python, str(self.scripts_dir / "space_pack.py"), str(self.space)]
-                rc, out, err = self._calistir(komut, _zaman_asimi("pack"))
-                adimlar["pack"] = {"durum": "bitti" if rc == 0 else "hata", "rc": int(rc), "not": self._kisa(err or out)}
-                self._guncelle(asama="korpus")
-                komut = [self.python, str(self.scripts_dir / "korpus_paketi.py"), "--space", str(self.space),
-                         "--eksikleri-atla"]
-                rc2, out2, err2 = self._calistir(komut, _zaman_asimi("korpus"))
-                adimlar["korpus"] = {"durum": "bitti" if rc2 == 0 else "hata", "rc": int(rc2),
-                                    "not": self._kisa(err2 or out2), "zip": _son_korpus_zip(self.space)}
-                if adimlar["pack"]["durum"] == "hata" or adimlar["korpus"]["durum"] == "hata":
-                    hata = "; ".join(f"{a}: {adimlar[a]['not']}" for a in ("pack", "korpus") if adimlar[a]["durum"] == "hata")
+                hata = self._pack_korpus(adimlar)
+                if hata:
                     self._hata_isle("korpus", hata)
                     self._son_tur_yaz(t0, adimlar, "kismi")
                     return {"tamam": False, "asama": "korpus", "adimlar": adimlar, "hata": hata}
@@ -528,6 +569,16 @@ class OtonomIsleyici:
                     else:
                         self._guncelle(bekleyen=0)
                         r = self.tek_tur(zorla=True, sebep="yarim")
+                        bekle = max(self.poll, 2.0) if r.get("tamam") else max(self.poll, float(self.v.get("bekleme_sn") or 30))
+                elif (n <= 0 and not grinder_calisiyor(self.space) and not yarim_kalmis_mi(self.space)
+                      and self.v.get("son_durum") in ("kismi", "hata")
+                      and self.v.get("asama") in ("pack", "korpus") and self.otomatik_korpus):
+                    # Grind tamam (grind_status temiz); yalnız pack/korpus hatası kaldı (ör. korpus doğrulaması).
+                    # Geri çekilme süresi dolunca grind tekrarlanmadan pack + korpus yeniden denenir.
+                    if float(self.v.get("bekleme_sn") or 0) > 0:
+                        self._guncelle(bekleme_sn=max(0, float(self.v.get("bekleme_sn") or 0) - self.poll))
+                    else:
+                        r = self._yeniden_pack_korpus()
                         bekle = max(self.poll, 2.0) if r.get("tamam") else max(self.poll, float(self.v.get("bekleme_sn") or 30))
                 elif self.v.get("son_durum") in ("suruyor",):
                     self._guncelle(aktif=False, son_durum="bekliyor", asama=None)

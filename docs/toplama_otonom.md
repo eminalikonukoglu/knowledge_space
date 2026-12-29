@@ -300,3 +300,71 @@ Paylaş'ta "Yeniden üret" hata veriyordu (aşağıda 6).
    `tests/test_korpus_paketi.py` **9 test** (+1: `eksikleri_atla`); `tests/test_panel.py` **57 test**.
    İlgili paket (otonom + korpus + toplama + köprü + panel) birlikte **156 test OK**;
    `discover` toplam **1372 test**.
+
+---
+
+## 9. Lead güncellemesi — 28 Aralık 18:10 → 29 Aralık 08:40: gece turu (169 eser), korpus yanlış pozitifi ve devralma
+
+### 9.1 Gece boyunca olanlar (otomatik)
+
+- **18:09** Tur 9 bitti (26 eser; `graph` HATA, diğer aşamalar OK). Devralma betiği 18:09–18:10'da eski
+  otonom işleyiciyi durdurdu, `space_pack` (33 kitap) + `korpus_paketi --eksikleri-atla` (33 eser,
+  95 eser henüz işlenmedi uyarısı) çalıştı, yeni otonom işleyiciyi (`KOVAN_OTONOM_GRIND_TIMEOUT=86400`,
+  `--poll 0.5`) başlattı.
+- **18:10:38 tur 10**: intake 169 PDF (hepsi alındı, 0 kopya/red) → verify OK. `convert` 3 saatlik aşama
+  zaman aşımına takıldı (169 PDF > 10800 sn; "pdf: zaman aşımı (10800 sn)"), `vector` OK, `graph` HATA
+  (max_tokens=4096 + thinking; bkz. `docs/llm_harici.md` güncellemesi), `norm` OK, `cards` OK, `pack` OK.
+- **21:48:55** `bitti` (tur 10 sonrası paket+korpus) → ardından `yarim_kalmis_mi` (convert/graph `ok=False`)
+  nedeniyle **tur 11** (21:49–01:27; convert yine 3 saatte zaman aşımı), **tur 12** (01:29–03:02; convert OK,
+  graph HATA) ve **tur 13** (03:06–03:10; convert OK, **graph OK** — `.env` düzeltmesi sonrası: 10 todo
+  chunk, 2 batch, 41 sn) çalıştı. Tur 11/12/13 sonrasında `pack` OK oldu; **her seferinde `korpus` adımı
+  doğrulamada düştü** (aşağıda 9.2) → işleyici 03:12:35'te `kismi / asama=korpus / ardisik_hata=3` ile
+  takılı kaldı (yeni `_dongu` kuralı yokken: inbox boş + `yarim_kalmis_mi=False` → yeniden deneme yok).
+- **Sabah durumu (08:20):** cleaned 334 eser (tüm eserler işlenmiş: 128 açık + 206 kapsam dışı),
+  eksik 0, inbox 0; pack: 128 kitap · 30.424 chunk · 61.625 varlık · 50.471 ilişki · 61.821 kart.
+  Korpus zip'i 21:48:54'ten (71 eserli, bayat) kalmıştı.
+
+### 9.2 Korpus yanlış pozitifi: `sifre_iz_taramasi` — başka kullanıcının yolu
+
+- **Hata:** `korpus doğrulama başarısız: sifre_iz_taramasi: cleaned/lookahead-noise-intervention-optimization-lnio-second-experimental-rep/…md: C:\Users\; index/vector/_all.meta.jsonl: C:\Users\`, …
+- **Neden:** Makale (LNIO — Second Experimental Report, açık lisanslı, yazarın LLM'i ile üretilmiş)
+  içindeki kod çıktısı `C:\Users\2060x\Desktop\runs\...`, `C:\Users\2060x\.conda\...` yollarını içeriyor.
+  `tasinabilir_paket.SIFRE_IZ_DESENLERI`'ndeki genel `C:\Users\` deseni bunu "yerel iz sızıntısı" saydı.
+  Bu **bu makinenin** yolu değil (kullanıcı `108097`; o zaten ayrı desenle yakalanır) → belge içeriği.
+- **Düzeltme (`korpus_paketi._korpus_sizintilari`):** korpus taramasında `C:\Users\` etiketi yalnız metin
+  BU makinenin kullanıcı klasörünü (`C:\Users\<home.name>`, `C:/Users/<home.name>`) içeriyorsa sorun
+  sayılır; başka kullanıcı adları belge içeriği olarak muaf tutulur. Diğer desenler (test123,
+  OPENCODE_PASSWORD=, KOVAN_GATEWAY_PASSWORD=, D:\kovan, 108097, service.json-parola, gerçek `.env`
+  sırları, KOVAN_LLM_API_KEY) aynen uygulanır. `tasinabilir_paket` desenleri DEĞİŞMEDİ (taşınabilir paket
+  için genel `C:\Users\` taraması aynen sürüyor).
+- **Test:** `test_korpus_paketi.test_baska_kullanici_yolu_belge_icerigi_olarak_muaf` (başka kullanıcı
+  yolu muaf; bu makinenin kullanıcısı yakalanır; `test_sizinti_tarayici_yerel_izleri_yakalar` korunur).
+
+### 9.3 Otonom işleyici: korpus hatası sonrası yeniden deneme + açılışta durum devralma
+
+- `_pack_korpus(adimlar)` yardımcısı (space_pack + `korpus_paketi --eksikleri-atla`; `tek_tur` de bunu
+  kullanır). Yeni `_yeniden_pack_korpus()`: grind'ı tekrarlamadan yalnız pack + korpus'u yeniden dener.
+- `_dongu`: inbox boş, öğütücü yok, `yarim_kalmis_mi=False`, `son_durum in (kismi, hata)` ve
+  `asama in (pack, korpus)` ise geri çekilme (`bekleme_sn`) dolunca `_yeniden_pack_korpus()` çağrılır;
+  böylece yalnız korpus/pack hatası kaldığında işleyici takılı kalmaz.
+- `OtonomIsleyici.__init__`: önceki süreçten kalan `otonom_isleyici.json`'daki durum devralınır
+  (`son_durum, asama, ardisik_hata, bekleme_sn, son_hata, son_tur, sorgu, adimlar`; `pasif` devralınmaz,
+  `aktif=False`). Böylece yeniden başlatılan işleyici önceki korpus hatasını bilir ve dener.
+- **Canlı devralma (08:34–08:36):** Panel (eski kopya) ve geçici süreçler kapatıldı; durum dosyası
+  `kismi/korpus` olarak kurtarıldı; yeni işleyici (`--poll 0.5`, `KOVAN_OTONOM_GRIND_TIMEOUT=86400`)
+  başlatıldı → `08:34:55 basladi sebep="yeniden-korpus"` → `08:36:20 bitti (84.7 sn)`:
+  `pack` OK (128 kitap · 30.424 chunk · 61.625 varlık · 50.471 ilişki), `korpus` OK
+  (cleaned 128 eser · 30.424 chunk · 59.101 kart · doğrulama TAMAM · FTS5). Yeni zip:
+  `D:\kovan\spaces\aero-control\outputs\korpus\aero-control-korpus.zip` — 60.730.139 bayt (57,92 MB),
+  2026-12-29 08:36:20. Panel yeniden başlatıldı; `GET /api/durum`:
+  `korpuslar[aero-control] = {durum: "hazir", guncel: true, eser: 128, chunk: 30424, kart: 59101, varlik: 61625, iliski: 50471, zip_boyut_mb: 57.92, zip_zaman: "2026-12-29 08:36", kapsam: "acik"}`,
+  `otonom_isleyici = {pid: 36008, son_durum: "bitti", baska_isleyici: true}`,
+  `kuyruk = {grinder_calisiyor: false, inbox_bekleyen: 0}`, `toplama` 7 kaynak.
+- **Temizlik:** `outputs/collecting/gelen` içindeki 5 gereksiz artık silindi (2 kopya/red + 3 eski turun
+  bot-check HTML'i); "kontrol" durumundaki 2 eserin dosyası ("Yine de ekle" için) korundu.
+- **Not (gelecek turlar):** convert aşaması 169 eser için 3 saatlik `--stage-timeout`'a takıldı; tur 10/11
+  kesintisiz devam ettiği ve çıktılar artımlı olduğu için veri kaybı olmadı. `KOVAN_LLM_THINKING=disabled`
+  ile görsel tasviri ~24 sn → ~7 sn'ye indiğinden sonraki turlarda convert belirgin hızlıdır.
+- **Testler:** `tests/test_otonom_isleyici.py` **31 test** (+4: kısmi turda pack+korpus, zorla turda yeni öğe,
+  korpus hatası sonrası grind'siz yeniden deneme, açılışta durum devralma / pasif devralınmama),
+  `tests/test_korpus_paketi.py` **10 test** (+1: başka kullanıcı yolu muafiyeti).

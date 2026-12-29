@@ -428,6 +428,82 @@ class YarimKalanTest(Temel):
         d = o.durum()
         self.assertEqual((d["son_durum"], d["adimlar"]["korpus"]["durum"]), ("kismi", "bitti"))
 
+    def test_korpus_hatasi_sonrasi_grind_tekrarlanmadan_pack_korpus_yeniden_denenir(self):
+        # Grind tamam (grind_status temiz); yalnız korpus doğrulaması hata vermiş: geri çekilme dolunca
+        # grind tekrarlanmadan yalnız space_pack + korpus_paketi yeniden çalışır ve durum "bitti" olur.
+        self._durum_yaz({a: {"ok": True} for a in oi.ASAMA_SIRASI})
+        self.calistirici.davranis = {"korpus_paketi.py": self._korpus_zip_uret}
+        o = self._isleyici()
+        o._ardisik_hata = 1
+        with o._kilit:
+            o.v.update(son_durum="kismi", asama="korpus", ardisik_hata=1, bekleme_sn=0.5, aktif=False,
+                       son_hata="korpus: HATA: korpus doğrulama başarısız: sifre_iz_taramasi: ...",
+                       son_tur={"zaman": oi._simdi(), "sure_sn": 1.0, "durum": "kismi", "sorgu": "x",
+                                "adimlar": {"grind": {"durum": "bitti", "rc": 0, "tur": 1, "not": "ok"},
+                                            "pack": {"durum": "bitti", "rc": 0, "not": "ok"},
+                                            "korpus": {"durum": "hata", "rc": 1, "not": "hata"}}})
+        o.basla()
+        try:
+            ok = self._bekle(lambda: o.durum()["son_durum"] == "bitti", 8.0)
+            self.assertTrue(ok, o.durum())
+            adlar = [c["ad"] for c in self.calistirici.cagrilar]
+            self.assertEqual(adlar, ["space_pack.py", "korpus_paketi.py"])    # grind YOK
+            d = o.durum()
+            self.assertEqual(d["adimlar"]["korpus"]["durum"], "bitti")
+            self.assertIsNone(d["son_hata"])
+            self.assertEqual(d["ardisik_hata"], 0)
+        finally:
+            o.durdur(2.0)
+
+    def test_korpus_hatasi_yeniden_denenir_ve_basarisizsa_hata_surer(self):
+        # Yeniden deneme de başarısızsa durum kısmi kalır, grind yine çalışmaz (geri çekilme artar).
+        self._durum_yaz({a: {"ok": True} for a in oi.ASAMA_SIRASI})
+        self.calistirici.davranis = {"korpus_paketi.py": (3, "", "doğrulama hatası")}
+        o = self._isleyici()
+        o._ardisik_hata = 1
+        with o._kilit:
+            o.v.update(son_durum="kismi", asama="korpus", ardisik_hata=1, bekleme_sn=0.0, aktif=False)
+        o.basla()
+        try:
+            ok = self._bekle(lambda: [c["ad"] for c in self.calistirici.cagrilar].count("korpus_paketi.py") >= 1, 8.0)
+            self.assertTrue(ok, o.durum())
+            adlar = [c["ad"] for c in self.calistirici.cagrilar]
+            self.assertEqual(adlar, ["space_pack.py", "korpus_paketi.py"])
+            d = o.durum()
+            self.assertEqual(d["son_durum"], "kismi")
+            self.assertEqual(d["asama"], "korpus")
+            self.assertEqual(d["ardisik_hata"], 2)
+            self.assertGreaterEqual(d["bekleme_sn"], 60)
+        finally:
+            o.durdur(2.0)
+
+    def test_acilista_onceki_korpus_hatasi_durumunu_devralir_ve_yeniden_dener(self):
+        # Yeni süreç: durum dosyasında yalnız korpus hatası kalmış (grind_status temiz) → pack+korpus
+        # yeniden denenir. (Durum dosyası devralınmazsa yeni süreç "bekliyor"da kalıp hatayı unuturdu.)
+        self._durum_yaz({a: {"ok": True} for a in oi.ASAMA_SIRASI})
+        with open(self.space / "outputs" / "logs" / "otonom_isleyici.json", "w", encoding="utf-8") as f:
+            json.dump({"pid": 99999999, "son_durum": "kismi", "asama": "korpus", "ardisik_hata": 1,
+                       "bekleme_sn": 0.0, "aktif": False, "son_hata": "korpus: HATA: doğrulama",
+                       "guncelleme": oi._simdi()}, f)
+        self.calistirici.davranis = {"korpus_paketi.py": self._korpus_zip_uret}
+        o = self._isleyici()
+        self.assertEqual((o.v["son_durum"], o.v["asama"], o._ardisik_hata), ("kismi", "korpus", 1))
+        o.basla()
+        try:
+            ok = self._bekle(lambda: o.durum()["son_durum"] == "bitti", 8.0)
+            self.assertTrue(ok, o.durum())
+            self.assertEqual([c["ad"] for c in self.calistirici.cagrilar], ["space_pack.py", "korpus_paketi.py"])
+            self.assertIsNone(o.durum()["son_hata"])
+        finally:
+            o.durdur(2.0)
+
+    def test_acilista_pasif_durum_devralinmaz(self):
+        with open(self.space / "outputs" / "logs" / "otonom_isleyici.json", "w", encoding="utf-8") as f:
+            json.dump({"pid": 99999999, "son_durum": "pasif", "asama": None, "ardisik_hata": 2,
+                       "bekleme_sn": 30, "guncelleme": oi._simdi()}, f)
+        o = self._isleyici()
+        self.assertEqual((o.v["son_durum"], o._ardisik_hata), ("bekliyor", 0))
+
     def test_baska_isleyici_varken_dosya_ezilmez_ve_durum_onun(self):
         with open(self.space / "outputs" / "logs" / "otonom_isleyici.json", "w", encoding="utf-8") as f:
             json.dump({"pid": os.getppid(), "son_durum": "suruyor", "asama": "grind", "aktif": True,

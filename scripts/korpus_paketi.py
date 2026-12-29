@@ -397,6 +397,29 @@ def _metin_dosyalari(kok: Path):
             yield p
 
 
+_EV_KULLANICI = Path.home().name or ""
+_EV_KULLANICI_RX = (re.compile(r"C:(?:\\{1,2}|/)Users(?:\\{1,2}|/)" + re.escape(_EV_KULLANICI) + r"(?![\w.-])",
+                               re.IGNORECASE)
+                    if _EV_KULLANICI else None)
+
+
+def _ev_kullanici_yolu_var(metin: str) -> bool:
+    """Metinde BU makinenin kullanıcı klasörü (C:\\Users\\<home> ya da C:/Users/<home>) geçiyor mu?"""
+    return bool(_EV_KULLANICI_RX and _EV_KULLANICI_RX.search(metin))
+
+
+def _korpus_sizintilari(metin: str, sirlar) -> list:
+    """Korpus için sızıntı desenleri: 'C:\\Users\\' yalnız BU makinenin kullanıcısına aitse sorun sayılır.
+
+    Başka kullanıcı adları (ör. yayınlanmış bir makalenin kod çıktısındaki 'C:\\Users\\2060x\\...') belge
+    içeriğidir, sızıntı değildir; bu makinenin kullanıcı adı ('108097') zaten ayrı desenle yakalanır.
+    """
+    bul = tp._metin_sizinti_desenleri(metin, sirlar)
+    if "C:\\Users\\" in bul and not _ev_kullanici_yolu_var(metin):
+        bul = [b for b in bul if b != "C:\\Users\\"]
+    return bul
+
+
 def _sizinti_tara(kok: Path, skill_metni: str = "") -> list:
     """Şifre / yerel iz taraması (metin dosyaları + SKILL.md + lexical.sqlite bayt)."""
     try:
@@ -409,11 +432,11 @@ def _sizinti_tara(kok: Path, skill_metni: str = "") -> list:
             metin = p.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        bul = tp._metin_sizinti_desenleri(metin, sirlar)
+        bul = _korpus_sizintilari(metin, sirlar)
         if bul:
             sorunlar.append(f"{p.relative_to(kok).as_posix()}: {', '.join(bul)}")
     if skill_metni:
-        bul = tp._metin_sizinti_desenleri(skill_metni, sirlar)
+        bul = _korpus_sizintilari(skill_metni, sirlar)
         if bul:
             sorunlar.append(f"SKILL.md: {', '.join(bul)}")
     for ikili in (kok / "index" / "lexical.sqlite",):

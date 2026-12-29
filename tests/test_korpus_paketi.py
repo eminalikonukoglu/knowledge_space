@@ -302,6 +302,19 @@ class KorpusPaketiTestleri(unittest.TestCase):
         _yaz(temiz / "a.md", "Uçak kararlılığı. Stability and control.")
         self.assertEqual(kk._sizinti_tara(temiz, "temiz skill"), [])
 
+    def test_baska_kullanici_yolu_belge_icerigi_olarak_muaf(self):
+        # Başka bir kullanıcının yolu (yayınlanmış makalenin kod çıktısı) sızıntı sayılmaz;
+        # BU makinenin kullanıcı klasörü ise yakalanır.
+        d = self.kok / "baska"
+        _yaz(d / "a.md", "Output directory: C:\\Users\\2060x\\Desktop\\runs\\lnio_v6_stochastic")
+        self.assertEqual(kk._sizinti_tara(d), [])
+        if not kk._EV_KULLANICI:
+            self.skipTest("home adı boş")
+        _yaz(d / "b.md", "C:\\Users\\" + kk._EV_KULLANICI + "\\Desktop\\not.txt")
+        sorunlar = kk._sizinti_tara(d)
+        self.assertTrue(any("b.md" in s for s in sorunlar))
+        self.assertFalse(any(s.startswith("a.md") for s in sorunlar))
+
 
 if __name__ == "__main__":
     unittest.main()
