@@ -381,6 +381,25 @@ def jdump(name, obj):
     finally:
         os.close(fd)
 
+
+def jdump_many(name, satirlar):
+    """Coklu satiri tek open/write/close ile ekler (LOCK altinda toplu yazim).
+
+    29 Ara 14:05 difuzyon-modelleri graph kosusunda satir basina open/write/close (ML makalelerinde
+    batch basina ~100-200 varlik/iliskisi) LOCK altinda worker'lari yavaslatiyordu; tum batch tek
+    yazimla eklenir. Coklu surecte satir bozulmaz (O_APPEND + tek WriteFile).
+    """
+    if not satirlar:
+        return
+    p = PETEK_ROOT / "outputs" / "logs" / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    veri = "".join(json.dumps(o, ensure_ascii=False) + "\n" for o in satirlar).encode("utf-8")
+    fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+    try:
+        os.write(fd, veri)
+    finally:
+        os.close(fd)
+
 def parse_json(s):
     s = s.strip()
     s = re.sub(r"^```(?:json)?|```$", "", s, flags=re.M).strip()
@@ -539,16 +558,17 @@ def main(argv=None, llm=None):
                     i = item.get("index", -1)
                     if isinstance(i, int) and 0 <= i < len(batch) and i not in seen:
                         seen[i] = item
+                ent_tum, rel_tum = [], []
                 for i in range(len(batch)):
                     item = seen.get(i)
                     if item is None:
                         continue
-                    for e in _dict_items(item.get("entities")):
-                        jdump("graph_entities.jsonl", {"h": hs[i], "file": batch[i]["file"], **e})
-                    for rel in _dict_items(item.get("relations")):
-                        jdump("graph_edges.jsonl", {"h": hs[i], "file": batch[i]["file"], **rel})
+                    ent_tum += [{"h": hs[i], "file": batch[i]["file"], **e} for e in _dict_items(item.get("entities"))]
+                    rel_tum += [{"h": hs[i], "file": batch[i]["file"], **rel} for rel in _dict_items(item.get("relations"))]
                     st[hs[i]] = "ok"
                     ok_n += 1
+                jdump_many("graph_entities.jsonl", ent_tum)
+                jdump_many("graph_edges.jsonl", rel_tum)
                 missing = len(batch) - ok_n
                 if missing > 0 and err is None:
                     err = f"eksik-chunk:{missing}/{len(batch)}"
