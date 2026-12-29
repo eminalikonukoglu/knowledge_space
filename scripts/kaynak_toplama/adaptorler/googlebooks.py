@@ -31,7 +31,7 @@ class GoogleBooksAdaptor(Adaptor):
             params["key"] = key
         url = "https://www.googleapis.com/books/v1/volumes?" + urllib.parse.urlencode(params)
         data = istemci.json(url, cache_ttl=6 * 3600, kaynak="googlebooks", timeout=min(sorgu.timeout_s, 20),
-                            deneme=2 if key else 1)
+                            deneme=2)
         kayitlar = []
         for it in data.get("items") or []:
             if not isinstance(it, dict):

@@ -37,10 +37,28 @@ import kimlik as km
 import pdf_bul_ve_indir as pbi
 
 UA = "bal-toplama/1.0"
+
+
+def _llm_harici_mi() -> bool:
+    """KOVAN_LLM_API_KEY ortamda ya da runtime/.env içinde tanımlı mı? (ağ çağrısı yapmaz).
+
+    Panel .env'i kendiliğinden yüklemediği için `saglik.llm_harici` yanlış negatif dönüyordu; bu yardımcı
+    kaynak_toplama.ayarlar._dotenv_yukle() üzerinden .env'i (mevcut ortamı ezmeden) okur.
+    """
+    if (os.environ.get("KOVAN_LLM_API_KEY") or "").strip():
+        return True
+    try:
+        from kaynak_toplama.ayarlar import _dotenv_yukle
+        _dotenv_yukle()
+        return bool((os.environ.get("KOVAN_LLM_API_KEY") or "").strip())
+    except Exception:
+        return False
+
+
 SORGU_BASINA = 10
 ELEME_PARTI = 25
 ELEME_PARALEL = 8
-KAYNAK_SURE = 45.0          # bir kaynağın araması en çok bu kadar sürer (sn)
+KAYNAK_SURE = 180.0         # bir kaynağın araması en çok bu kadar sürer (sn); KOVAN_TOPLAMA_KAYNAK_SURE ile değişir
 EN_COK_KONU = 20
 EN_AZ_KONU = 15
 EN_COK_KELIME = 24
@@ -218,14 +236,35 @@ _AYIR_ISTEM = (
 
 
 def lisans_coz(lisans) -> tuple[str, str]:
-    """Lisans metni/adresi → (etiket, kullanim). Bilinmeyen her şey 'belirsiz'."""
+    """Lisans metni/adresi → (etiket, kullanim). Plan L1–L14 ile uyumlu (kaynak_toplama.politika):
+
+    - CC0 / kamu malı → acik
+    - CC BY, CC BY-SA, CC BY-NC, CC BY-NC-SA → acik (L3/L4; NC/SA ticari kısıtlı ama paylaşılabilir)
+    - CC BY-ND, CC BY-NC-ND → belirsiz (L5; türev kısıtı, insan onayı)
+    - arXiv dağıtım lisansı (nonexclusive) → acik (L6)
+    - MIT, Apache-2.0, BSD, MPL-2.0, OGL-3.0, Etalab, GPL ailesi → acik (OSI/SPDX açık lisans)
+    - Bilinmeyen her şey → belirsiz (inmez; onay kuyruğu)
+    """
     s = str(lisans or "").lower()
-    if "publicdomain" in s or "public domain" in s or re.search(r"\bcc0|cc-zero|zero/1", s):
+    if "publicdomain" in s or "public domain" in s or re.search(r"\bcc0|cc-zero|zero/1", s) or "kamu mal" in s:
         return "Kamu malı", "acik"
+    if "nonexclusive" in s or "non-exclusive" in s:
+        return "arXiv non-exclusive license", "acik"
     m = re.search(r"(?:licenses/|cc[- ])(by(?:-(?:nc|nd|sa))*)", s)
     if m:
         tur = m.group(1)
-        return "CC " + tur.upper(), "kisisel" if "nc" in tur or "nd" in tur else "acik"
+        return "CC " + tur.upper(), "belirsiz" if "nd" in tur else "acik"
+    for etiket, rx in (("MIT", r"(?<![a-z0-9])mit(?![a-z0-9])"),
+                       ("Apache-2.0", r"apache"),
+                       ("MPL-2.0", r"(?<![a-z0-9])mpl(?:[\s_-]?2)?(?![a-z0-9])|mozilla public licen[cs]e"),
+                       ("OGL-3.0", r"(?<![a-z0-9])ogl(?![a-z0-9])|open government licen[cs]e"),
+                       ("Etalab-2.0", r"etalab"),
+                       ("LGPL-3.0", r"(?<![a-z0-9])lgpl(?:[\s_-]?3)?(?![a-z0-9])|gnu lesser general public licen[cs]e"),
+                       ("AGPL-3.0", r"(?<![a-z0-9])agpl(?:[\s_-]?3)?(?![a-z0-9])|gnu affero general public licen[cs]e"),
+                       ("GPL-3.0", r"(?<![a-z0-9])gpl(?:[\s_-]?3)?(?![a-z0-9])|gnu general public licen[cs]e"),
+                       ("BSD", r"(?<![a-z0-9])bsd(?![a-z0-9])")):
+        if re.search(rx, s):
+            return etiket, "acik"
     return "Belirsiz", "belirsiz"
 
 
@@ -712,7 +751,7 @@ class Toplama:
         except Exception:
             pass
         try:
-            s["llm_harici"] = bool(os.environ.get("KOVAN_LLM_API_KEY", "").strip())
+            s["llm_harici"] = _llm_harici_mi()
         except Exception:
             pass
         try:
@@ -944,19 +983,26 @@ class Toplama:
     def _kaynak_tara(self, kaynak, konular):
         ad, _acik, ara, _sunucu, ara_sn = kaynak
         bulunan, hata, ust_uste = [], None, 0
+        # Kaynak başına süre sınırı: ortam değişkeni > varsayılan 180 sn (eski 45 sn son işte sorguların ~%78'ini kesiyordu)
+        try:
+            sure_siniri = float(os.environ.get("KOVAN_TOPLAMA_KAYNAK_SURE") or KAYNAK_SURE)
+        except ValueError:
+            sure_siniri = KAYNAK_SURE
         with self._kilit:
             self.v["bulunan"][ad] = {"durum": "suruyor", "sayi": 0}
         t0 = time.monotonic()
         for i, (sorgu, konu) in enumerate(sorgular(konular)):
-            if self._dur.is_set() or time.monotonic() - t0 > KAYNAK_SURE or (i and self._dur.wait(ara_sn)):
+            if self._dur.is_set() or time.monotonic() - t0 > sure_siniri or (i and self._dur.wait(ara_sn)):
                 break
             try:
                 bulunan += [{**c, "konu": konu} for c in ara(sorgu, self._getir)]
                 ust_uste = 0
             except Exception as e:
                 hata, ust_uste = type(e).__name__, ust_uste + 1
-                if ust_uste >= 2:       # servis cevap vermiyor: diğer kaynakları bekletme
+                if ust_uste >= 3:       # servis art arda 3 kez cevap vermiyor: diğer kaynakları bekletme
                     break
+            if time.monotonic() - t0 > sure_siniri:   # yavaş tek istek sınırı aşabilir; sonraki sorguya geçme
+                break
         with self._kilit:
             self.v["bulunan"][ad] = {"durum": "hata" if hata and not bulunan else "bitti", "sayi": len(bulunan)}
             biten = sum(b["durum"] != "suruyor" for b in self.v["bulunan"].values())

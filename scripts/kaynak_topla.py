@@ -72,6 +72,8 @@ def _ortak_argumanlar(p: argparse.ArgumentParser) -> None:
     p.add_argument("--tarih-baslangic", default=None, help="bioRxiv/medRxiv için YYYY-MM-DD")
     p.add_argument("--tarih-bitis", default=None, help="bioRxiv/medRxiv için YYYY-MM-DD")
     p.add_argument("--biorxiv-sunucu", default="biorxiv", choices=["biorxiv", "medrxiv"])
+    p.add_argument("--biorxiv-maks-sayfa", type=int, default=None,
+                   help="bioRxiv firehose için en fazla sayfa (1-50; varsayılan 5 = 500 kayıt; KOVAN_BIORXIV_MAKS_SAYFA)")
     p.add_argument("--hathi-kimlik", default=None, help="HathiTrust kimlikle künye (OCLC/ISBN/LCCN/HTID)")
     p.add_argument("--zenginlestirme-yok", action="store_true", help="Unpaywall/IA/PMC zenginleştirmesini kapat")
     p.add_argument("--onbellek-yok", action="store_true", help="HTTP önbelleğini kullanma")
@@ -108,6 +110,8 @@ def _ortak_degerler(a) -> dict:
         ek["biorxiv_bitis"] = a.tarih_bitis
     if getattr(a, "hathi_kimlik", None):
         ek["hathi_identifier"] = a.hathi_kimlik
+    if getattr(a, "biorxiv_maks_sayfa", None):
+        ek["biorxiv_maks_sayfa"] = int(a.biorxiv_maks_sayfa)
     try:
         adp.adaptor_sec(a.kaynak)  # bilinmeyen kaynağı erkenden bildir
     except ValueError as e:

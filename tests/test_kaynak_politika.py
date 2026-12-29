@@ -146,6 +146,26 @@ class LisansTabloTest(unittest.TestCase):
         self.assertEqual([a["spdx"] for a in pol.lisans_analizleri("https://creativecommons.org/publicdomain/zero/1.0/")], ["CC0-1.0"])
         self.assertEqual(pol.lisans_analizleri("All rights reserved"), [])
         self.assertEqual(len(pol.lisans_analizleri("CC BY 4.0 ve CC BY-NC 4.0")), 2)
+        # sürüm korunur; sürümsüz varsayılan 4.0
+        self.assertEqual([a["spdx"] for a in pol.lisans_analizleri("https://creativecommons.org/licenses/by/3.0/")],
+                         ["CC-BY-3.0"])
+        # SPDX/OSI açık lisansları (MIT, Apache, BSD, MPL, OGL, GPL ailesi) tanınır
+        for metin, spdx in (("MIT License", "MIT"), ("MIT", "MIT"), ("Apache License 2.0", "Apache-2.0"),
+                            ("apache-2.0", "Apache-2.0"), ("BSD-3-Clause", "BSD-3-Clause"), ("BSD 2-Clause", "BSD-2-Clause"),
+                            ("MPL-2.0", "MPL-2.0"), ("Open Government Licence v3.0", "OGL-3.0"),
+                            ("GNU General Public License v3.0", "GPL-3.0"), ("LGPL-3.0", "LGPL-3.0"),
+                            ("AGPL-3.0", "AGPL-3.0"), ("Etalab-2.0", "Etalab-2.0")):
+            self.assertEqual([a["spdx"] for a in pol.lisans_analizleri(metin)], [spdx], metin)
+        self.assertEqual(pol.lisans_analizleri("submit an article"), [])
+
+    def test_spdx_lisanslari_acik_sayilir(self):
+        for ifade, spdx in (("MIT License", "MIT"), ("Apache-2.0", "Apache-2.0"), ("BSD-3-Clause", "BSD-3-Clause"),
+                            ("MPL-2.0", "MPL-2.0"), ("OGL-3.0", "OGL-3.0")):
+            k = _k(lisans={"ifade": ifade}, acik_erisim=True, kaynaklar=["zenodo"])
+            _sinif(k)
+            self.assertEqual((k.kosul, k.hukuki_durum), ("acik", "acik_erisim"), ifade)
+            self.assertEqual(k.lisans.get("spdx"), spdx)
+            self.assertTrue(k.lisans["ticari_izni"] and k.lisans["turev_izni"] and k.lisans["atif_gerekli"])
 
 
 class OnayTest(unittest.TestCase):

@@ -26,7 +26,7 @@ class DataCiteAdaptor(Adaptor):
         n = max(1, min(int(kalan), 100))
         url = "https://api.datacite.org/dois?" + urllib.parse.urlencode({"query": ifade, "page[size]": str(n)})
         data = istemci.json(url, headers={"Accept": "application/json"}, cache_ttl=6 * 3600, kaynak="datacite",
-                            timeout=min(sorgu.timeout_s, 15), deneme=1)
+                            timeout=min(sorgu.timeout_s, 15), deneme=2)
         kayitlar = [self._kayit(r) for r in (data.get("data") or []) if isinstance(r, dict)]
         kayitlar = [k for k in kayitlar if k]
         kayitlar = yil_filtrele(kayitlar, sorgu)

@@ -145,6 +145,23 @@ class TekTurTest(Temel):
         self.assertIn("basladi", olaylar)
         self.assertIn("bitti", olaylar)
 
+    def test_grind_stage_timeout_env_ile_aktarilir(self):
+        import os
+        from unittest import mock
+        self._dosya("a.pdf")
+        self.calistirici.davranis = {
+            "kovan_grind.py": lambda k: ((self.inbox / "a.pdf").unlink(), (0, "ok", ""))[1],
+        }
+        with mock.patch.dict(os.environ, {"KOVAN_OTONOM_GRIND_TIMEOUT": "43200"}, clear=False):
+            o = self._isleyici(otomatik_korpus=False)
+            r = o.tek_tur()
+        self.assertTrue(r["tamam"], r)
+        k = self.calistirici.cagrilar[0]
+        self.assertEqual(k["ad"], "kovan_grind.py")
+        i = k["komut"].index("--stage-timeout")
+        self.assertEqual(k["komut"][i + 1], "43200")
+        self.assertEqual(k["timeout"], 43200.0)
+
     def test_korpus_yok_yalniz_grind(self):
         self._dosya("a.pdf")
         self.calistirici.davranis = {

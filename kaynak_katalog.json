@@ -1,6 +1,6 @@
 {
  "surum": "1.0",
- "guncelleme": "2026-12-28",
+ "guncelleme": "2026-12-29",
  "kaynaklar": [
   {
    "id": "openalex",
@@ -808,7 +808,222 @@
     "scripts/kaynak_toplama/adaptorler/hathitrust.py",
     "tests/fixtures/kaynak_toplama/hathitrust_brief.json"
    ]
-  }
+  },
+ {
+  "id": "oapen_doab",
+  "ad": "OAPEN / DOAB",
+  "kategori": "açık erişim kitap",
+  "oncelik": "P2",
+  "durum": "planned",
+  "son_dogrulama": "29 Aralık 2026 analizi: plan §0 ve §4.2'de geçiyor; adaptör henüz yazılmadı (P2).",
+  "kaynak_url": "https://library.oapen.org",
+  "aciklama": "Açık erişimli akademik kitaplar (OAPEN/DOAB); PDF/EPUB bağlantıları",
+  "api": [
+   {
+    "yontem": "GET",
+    "url": "https://library.oapen.org/oai/request?verb=ListRecords&metadataPrefix=oai_dc",
+    "parametreler": [
+     "(plan) OAI-PMH; uç nokta canlı doğrulanmadan etkinleştirilmez"
+    ],
+    "not": "Plan §4.4.7; DOAB için directory.doabooks.org. Uygulanmadı."
+   }
+  ],
+  "auth": {
+   "gerekli": false,
+   "env": [],
+   "baslik": null,
+   "not": "API anahtarı yok."
+  },
+  "kota_notu": "Uygulanmadı — P2 yol haritası (bkz. analiz_5ajan/00_MASTER_RAPOR.md).",
+  "tam_metin": {
+   "formatlar": [
+    "pdf",
+    "epub"
+   ],
+   "adaylar": [],
+   "not": "Adaptör yok; aday üretilmiyor."
+  },
+  "lisans_notu": "Yayıncı OA lisansı (CC/PD) → L1-L7.",
+  "ozel": false,
+  "ipuclari": [
+   "Planda var, kodda yok (P2): OAPEN/DOAB adaptörü henüz yazılmadı."
+  ],
+  "testler": [],
+  "kaynakca": [
+   "docs/kaynak_toplama_entegrasyon_plani.md §4.2, §4.4.7"
+  ]
+ },
+ {
+  "id": "wikisource",
+  "ad": "Wikisource",
+  "kategori": "kamu malı metin",
+  "oncelik": "P2",
+  "durum": "planned",
+  "son_dogrulama": "29 Aralık 2026 analizi: plan §0 ve §4.4'te geçiyor; adaptör henüz yazılmadı (P2).",
+  "kaynak_url": "https://wikisource.org",
+  "aciklama": "Kamu malı / serbest lisanslı metinler (MediaWiki API)",
+  "api": [
+   {
+    "yontem": "GET",
+    "url": "https://<dil>.wikisource.org/w/api.php?action=query&list=search",
+    "parametreler": [
+     "srsearch: arama ifadesi",
+     "(plan) action=parse ile metin çıkarma"
+    ],
+    "not": "Plan §4.4.9; dil uç noktası seçilir. Uygulanmadı."
+   }
+  ],
+  "auth": {
+   "gerekli": false,
+   "env": [],
+   "baslik": null,
+   "not": "API anahtarı yok."
+  },
+  "kota_notu": "Uygulanmadı — P2 yol haritası.",
+  "tam_metin": {
+   "formatlar": [
+    "txt",
+    "html"
+   ],
+   "adaylar": [],
+   "not": "Adaptör yok."
+  },
+  "lisans_notu": "Kamu malı / CC BY-SA → L1/L3.",
+  "ozel": false,
+  "ipuclari": [
+   "Planda var, kodda yok (P2): Wikisource adaptörü henüz yazılmadı."
+  ],
+  "testler": [],
+  "kaynakca": [
+   "docs/kaynak_toplama_entegrasyon_plani.md §4.4.9"
+  ]
+ },
+ {
+  "id": "figshare",
+  "ad": "Figshare",
+  "kategori": "araştırma verisi",
+  "oncelik": "P2",
+  "durum": "planned",
+  "son_dogrulama": "29 Aralık 2026 analizi: plan §0 ve §4.4.10'da geçiyor; adaptör henüz yazılmadı (P2).",
+  "kaynak_url": "https://figshare.com",
+  "aciklama": "Araştırma verisi / yazılım / poster metadata'sı (P2)",
+  "api": [
+   {
+    "yontem": "POST",
+    "url": "https://api.figshare.com/v2/articles/search",
+    "parametreler": [
+     "search_for",
+     "page_size"
+    ],
+    "not": "Plan §4.4.10; uç nokta canlı doğrulanmadan etkinleştirilmez."
+   }
+  ],
+  "auth": {
+   "gerekli": false,
+   "env": [],
+   "baslik": null,
+   "not": "API anahtarı yok (arama için)."
+  },
+  "kota_notu": "Uygulanmadı — P2 yol haritası.",
+  "tam_metin": {
+   "formatlar": [],
+   "adaylar": [],
+   "not": "v1'de yalnız metadata planlanıyor."
+  },
+  "lisans_notu": "Kayıt lisansına göre L1-L13.",
+  "ozel": false,
+  "ipuclari": [
+   "Planda var, kodda yok (P2)."
+  ],
+  "testler": [],
+  "kaynakca": [
+   "docs/kaynak_toplama_entegrasyon_plani.md §4.4.10"
+  ]
+ },
+ {
+  "id": "dryad",
+  "ad": "Dryad",
+  "kategori": "araştırma verisi",
+  "oncelik": "P2",
+  "durum": "planned",
+  "son_dogrulama": "29 Aralık 2026 analizi: plan §0 ve §4.4.10'da geçiyor; adaptör henüz yazılmadı (P2).",
+  "kaynak_url": "https://datadryad.org",
+  "aciklama": "Araştırma verisi metadata'sı (P2)",
+  "api": [
+   {
+    "yontem": "GET",
+    "url": "https://datadryad.org/api/v2/search",
+    "parametreler": [
+     "q",
+     "per_page"
+    ],
+    "not": "Plan §4.4.10; uç nokta canlı doğrulanmadan etkinleştirilmez."
+   }
+  ],
+  "auth": {
+   "gerekli": false,
+   "env": [],
+   "baslik": null,
+   "not": "API anahtarı yok (arama için)."
+  },
+  "kota_notu": "Uygulanmadı — P2 yol haritası.",
+  "tam_metin": {
+   "formatlar": [],
+   "adaylar": [],
+   "not": "v1'de yalnız metadata planlanıyor."
+  },
+  "lisans_notu": "Kayıt lisansına göre L1-L13.",
+  "ozel": false,
+  "ipuclari": [
+   "Planda var, kodda yok (P2)."
+  ],
+  "testler": [],
+  "kaynakca": [
+   "docs/kaynak_toplama_entegrasyon_plani.md §4.4.10"
+  ]
+ },
+ {
+  "id": "osf",
+  "ad": "OSF",
+  "kategori": "araştırma verisi",
+  "oncelik": "P2",
+  "durum": "planned",
+  "son_dogrulama": "29 Aralık 2026 analizi: plan §0 ve §4.4.10'da geçiyor; adaptör henüz yazılmadı (P2).",
+  "kaynak_url": "https://osf.io",
+  "aciklama": "OSF proje/depo metadata'sı (P2)",
+  "api": [
+   {
+    "yontem": "GET",
+    "url": "https://api.osf.io/v2/nodes/",
+    "parametreler": [
+     "filter[title]",
+     "page[size]"
+    ],
+    "not": "Plan §4.4.10; uç nokta canlı doğrulanmadan etkinleştirilmez."
+   }
+  ],
+  "auth": {
+   "gerekli": false,
+   "env": [],
+   "baslik": null,
+   "not": "API anahtarı yok (arama için)."
+  },
+  "kota_notu": "Uygulanmadı — P2 yol haritası.",
+  "tam_metin": {
+   "formatlar": [],
+   "adaylar": [],
+   "not": "v1'de yalnız metadata planlanıyor."
+  },
+  "lisans_notu": "Kayıt lisansına göre L1-L13.",
+  "ozel": false,
+  "ipuclari": [
+   "Planda var, kodda yok (P2)."
+  ],
+  "testler": [],
+  "kaynakca": [
+   "docs/kaynak_toplama_entegrasyon_plani.md §4.4.10"
+  ]
+ }
  ],
  "zenginlestiriciler": [
   {

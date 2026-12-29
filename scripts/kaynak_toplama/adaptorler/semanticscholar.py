@@ -30,7 +30,7 @@ class SemanticScholarAdaptor(Adaptor):
             {"query": ifade, "limit": str(n), "fields": _FIELDS})
         basliklar = {"x-api-key": istemci.ayarlar.s2_key} if istemci.ayarlar.s2_key else {}
         data = istemci.json(url, headers=basliklar, cache_ttl=6 * 3600, kaynak="semanticscholar",
-                            timeout=min(sorgu.timeout_s, 25), deneme=3 if istemci.ayarlar.s2_key else 1)
+                            timeout=min(sorgu.timeout_s, 25), deneme=3 if istemci.ayarlar.s2_key else 2)
         kayitlar = []
         for it in data.get("data") or []:
             if not isinstance(it, dict):
