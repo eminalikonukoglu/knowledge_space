@@ -140,8 +140,8 @@ SIFRE_IZ_DESENLERI = (
 )
 KOVAN_LLM_ANAHTAR_RX = re.compile(r"KOVAN_LLM_API_KEY\s*=([^\r\n#]*)")
 
-# 'C:\Users\' deseni: yalniz BU makinenin kullanici klasoru (home.name) sizintidir; baska kullanici adlari
-# (ör. yayimlanmis bir makalenin kod ciktisindaki 'C:\Users\2060x\...') belge icerigidir (korpus_paketi ile ayni kural).
+# 'C:\\Users\\' deseni: yalniz BU makinenin kullanici klasoru (home.name) sizintidir; baska kullanici adlari
+# (ör. yayimlanmis bir makalenin kod ciktisindaki 'C:\\Users\\2060x\\...') belge icerigidir (korpus_paketi ile ayni kural).
 _EV_KULLANICI = Path.home().name or ""
 _EV_KULLANICI_RX = (re.compile(r"C:(?:\\{1,2}|/)Users(?:\\{1,2}|/)" + re.escape(_EV_KULLANICI) + r"(?![\w.-])",
                                re.IGNORECASE)
@@ -465,8 +465,8 @@ def _sifre_iz_tara(hedef: Path, ek_sirlar=None) -> list:
             return
         bulunan = _metin_sizinti_desenleri(metin, sirlar)
         if "C:\\Users\\" in bulunan and not _ev_kullanici_yolu_var(metin):
-            # Baska kullanici adlari belge icerigidir (ör. LNIO makalesindeki 'C:\Users\2060x\Desktop\runs');
-            # bu makinenin kullanici adi zaten ayri '108097' deseniyle yakalanir.
+            # Baska kullanici adlari belge icerigidir (ör. LNIO makalesindeki 'C:\\Users\\2060x\\Desktop\\runs');
+            # bu makinenin kullanici adi zaten ayri desenle yakalanir.
             bulunan = [b for b in bulunan if b != "C:\\Users\\"]
         if bulunan:
             sorunlar.append(f"{_goreli(p)}: {', '.join(bulunan)}")
