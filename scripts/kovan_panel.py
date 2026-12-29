@@ -1327,8 +1327,8 @@ class PanelHandler(BaseHTTPRequestHandler):
         except Exception as e:
             self._json_gonder(500, {"ok": False, "hata": f"{type(e).__name__}: {e}"})
 
-    def _json_govde(self):
-        """application/json gövdesi (en çok 64 KB) → dict; hata yanıtı gönderildiyse None."""
+    def _json_govde(self, en_cok=65536):
+        """application/json gövdesi (en çok `en_cok` bayt) → dict; hata yanıtı gönderildiyse None."""
         if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
             self._json_gonder(415, {"ok": False, "hata": "Content-Type application/json olmalı"}, kapat=True)
             return
@@ -1336,7 +1336,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             uzunluk = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             uzunluk = 0
-        if not 0 < uzunluk <= 65536:
+        if not 0 < uzunluk <= en_cok:
             self._json_gonder(400, {"ok": False, "hata": "geçersiz gövde boyutu"}, kapat=True)
             return
         try:
@@ -1349,15 +1349,19 @@ class PanelHandler(BaseHTTPRequestHandler):
         return veri
 
     def _toplama(self, yol: str) -> None:
-        """POST /api/ayir {"soru"} — soruyu konulara ayırır; POST /api/toplama {"islem", ...} — Collecting komutu."""
+        """POST /api/ayir {"soru"} — soruyu konulara ayırır; POST /api/toplama {"islem", ...} — Collecting komutu;
+        POST /api/adimla {"metin"} — uzun/maddeli metni araştırma adımlarına böler (iş başlatmaz)."""
         import toplama as tp
-        veri = self._json_govde()
+        veri = self._json_govde(65536 if yol == "/api/ayir" else 524288)
         if veri is None:
             return
         t = self.server.toplama
         try:
             if yol == "/api/ayir":
                 self._json_gonder(200, {"ok": True, "ayrim": t.ayir(str(veri.get("soru") or ""))})
+                return
+            if yol == "/api/adimla":
+                self._json_gonder(200, {"ok": True, "plan": t.adimla(veri.get("metin") if isinstance(veri.get("metin"), str) else "")})
                 return
             islem, ek = veri.get("islem"), {}
             if islem == "baslat":
@@ -1374,6 +1378,13 @@ class PanelHandler(BaseHTTPRequestHandler):
                 t.durdur()
             elif islem == "kapat":
                 t.kapat()
+            elif islem == "toplu_baslat":
+                ek = t.toplu_baslat(veri.get("baslik"), veri.get("adimlar"), veri.get("baglam"),
+                                    hedef=str(veri.get("hedef") or tp.YENI))
+            elif islem == "toplu_devam":
+                t.toplu_devam()
+            elif islem == "toplu_cikar":
+                t.toplu_cikar(str(veri.get("id")))
             elif islem == "cikar":
                 t.siradan_cikar(str(veri.get("id")))
             else:
@@ -1465,7 +1476,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             if self._anahtar_denetimi():
                 self._petek()
             return
-        if u.path in ("/api/ayir", "/api/toplama"):
+        if u.path in ("/api/ayir", "/api/adimla", "/api/toplama"):
             if self._anahtar_denetimi():
                 self._toplama(u.path)
             return
@@ -1771,7 +1782,7 @@ SAYFA_HTML = r"""<!doctype html>
   .ust{background:#fff;border-bottom:1px solid var(--cizgi)}
   .ust-ic{max-width:1160px;margin:0 auto;padding:12px 20px;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:16px}
   .marka{display:flex;align-items:center;gap:10px;min-width:0}
-  .petek-sec,.ay-hedef select{font:inherit;font-size:14px;color:var(--yazi);background:#fff;border:1px solid var(--cizgi);border-radius:10px;padding:8px 10px;cursor:pointer}
+  .petek-sec,.tp-bas select,.ay-hedef select{font:inherit;font-size:14px;color:var(--yazi);background:#fff;border:1px solid var(--cizgi);border-radius:10px;padding:8px 10px;cursor:pointer}
   .petek-sec{max-width:200px;min-width:0;text-overflow:ellipsis;font-weight:600}
   .ay-hedef{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px} .ay-hedef select,.ay-hedef input{width:100%;min-width:0} .ay-hedef input[hidden]{display:none}
   .marka b{font:700 22px/1 "Segoe UI Variable Display","Segoe UI",sans-serif;letter-spacing:.04em}
@@ -1868,6 +1879,14 @@ SAYFA_HTML = r"""<!doctype html>
   .kaydir{overflow-x:auto} table.t{width:100%;border-collapse:collapse;font-size:13.5px} .t th{text-align:left;color:var(--soluk);font-weight:600;padding:6px 12px 6px 0;border-bottom:1px solid var(--cizgi)} .t td{padding:7px 12px 7px 0;border-bottom:1px solid var(--cizgi);vertical-align:top} .t tr:last-child td{border:0}
 
   /* Collecting */
+  .yalin{border:0;background:none;color:var(--soluk);text-decoration:underline;min-height:28px;padding:0 6px;font-size:14px}
+  .toplu{max-width:860px;margin:18px auto 0;text-align:left} .tp-bas{display:flex;gap:8px;flex-wrap:wrap} .tp-bas input{flex:1 1 260px;font-weight:600} .tp-bas select{flex:0 1 220px;min-width:0}
+  .tp-bas input,.tp-ad,.tp-metin{font:inherit;border:1px solid var(--cizgi);border-radius:9px;padding:8px 12px;min-width:0;background:#fff;color:inherit}
+  .tp-liste{list-style:none;padding:0;margin:14px 0} .tp-liste li{display:grid;grid-template-columns:34px minmax(0,1fr) auto;gap:4px 10px;align-items:center;padding:9px 0;border-top:1px solid var(--cizgi)}
+  .tp-liste .hex{width:32px;height:36px;font-size:13px} .tp-liste .hex svg{width:16px;height:16px} .tp-ad{width:100%;border-color:transparent;padding:6px 8px;font-weight:600} .tp-ad:hover,.tp-ad:focus{border-color:var(--cizgi)}
+  .tp-alt{grid-column:2/-1;padding-left:8px} .tp-alt .cip{font-size:13px;line-height:24px;padding:0 9px} .tp-metin{width:100%;margin-top:6px;font-size:14px;resize:vertical} .tp-alt summary{font-size:13px;color:var(--soluk);cursor:pointer}
+  .tp-dugme{display:flex;gap:2px} .tp-liste .bitti .hex{background:var(--yesil-acik);color:var(--yesil)} .tp-liste .suruyor .hex{background:var(--bal);color:var(--yazi)} .tp-liste .hata .hex{background:var(--kirmizi-acik);color:var(--kirmizi)}
+  .tp-kuyruk{max-height:440px;overflow:auto} .tp-kuyruk .soluk{font-size:14px} .tp-cubuk{height:6px;border-radius:3px;background:var(--gri);overflow:hidden;margin-top:14px} .tp-cubuk span{display:block;height:100%;background:var(--bal)}
   .adimlar{list-style:none;padding:0;display:grid;grid-template-columns:repeat(6,1fr);margin-top:22px}
   .adimlar li{position:relative;display:grid;justify-items:center;text-align:center;gap:2px;color:var(--soluk)}
   .adimlar li+li::before{content:"";position:absolute;top:31px;right:calc(50% + 38px);left:calc(-50% + 38px);height:2px;background:var(--gri)}
@@ -1924,8 +1943,13 @@ SAYFA_HTML = r"""<!doctype html>
 
   <section id="s-sor" class="bos-hal" hidden>
     <h1>Kitaplığa sor</h1>
-    <div class="sorkutu"><textarea id="soru" rows="1" maxlength="2000" placeholder="Sorunuzu yazın" aria-label="Sorunuz"></textarea><button id="btnSor" class="ana" aria-label="Sor" title="Sor (Enter)"><svg class="i"><use href="#i-gonder"/></svg></button></div>
-    <div class="hazirlik" id="hazirlik" role="status"><span class="nokta" id="servisNokta"></span><span id="soruDurum"></span></div>
+    <div class="sorkutu"><textarea id="soru" rows="1" maxlength="60000" placeholder="Sorunuzu ya da araştırma listenizi yazın" aria-label="Sorunuz"></textarea><button id="btnSor" class="ana" aria-label="Sor" title="Sor (Enter)"><svg class="i"><use href="#i-gonder"/></svg></button></div>
+    <div class="hazirlik" id="hazirlik" role="status"><span class="nokta" id="servisNokta"></span><span id="soruDurum"></span><button id="btnTekSoru" type="button" class="yalin" hidden>Tek soru olarak sor</button></div>
+    <div class="kart toplu" id="toplu" aria-live="polite" hidden>
+      <div class="tp-bas"><input id="tpAd" type="text" maxlength="90" placeholder="Korpus adı" aria-label="Araştırmanın adı" autocomplete="off"><select id="tpHedef" aria-label="Eserler hangi korpusa eklensin"></select></div>
+      <ol class="tp-liste" id="tpListe"></ol>
+      <div class="ay-alt"><button id="tpEkle" type="button"><svg class="i"><use href="#i-ekle"/></svg><span>Adım ekle</span></button><span class="kucuk soluk" id="tpDurum" role="status"></span><button id="tpBasla" class="ana"><svg class="i"><use href="#i-topla"/></svg><span>Toplamayı başlat</span></button></div>
+    </div>
     <div class="kart ayrim" id="ayrim" aria-live="polite" hidden>
       <div class="ay-sat"><svg class="i"><use href="#i-ara"/></svg><b>Anahtar kelimeler</b><div class="ay-govde"><div id="ayKelime" class="cipler"></div><div class="ay-ekle"><input id="ayKelimeGirdi" type="text" maxlength="60" placeholder="Yeni anahtar kelime" aria-label="Yeni anahtar kelime" autocomplete="off"><button id="ayKelimeEkle" type="button">Ekle</button></div></div></div>
       <div class="ay-sat"><svg class="i"><use href="#i-hedef"/></svg><b>Araştırma konuları</b><div class="ay-govde"><div id="ayKonu" class="cipler"></div><div class="ay-ekle"><input id="ayKonuAd" type="text" maxlength="80" placeholder="Konu adı" aria-label="Yeni konu adı" autocomplete="off"><input id="ayKonuSorgu" type="text" maxlength="160" placeholder="Sorgu: microplastics review; microplastics methods" aria-label="Yeni konu sorgusu" autocomplete="off"><button id="ayKonuEkle" type="button">Ekle</button></div></div></div>
@@ -1980,6 +2004,7 @@ SAYFA_HTML = r"""<!doctype html>
 
   <section id="s-collecting" hidden>
     <div class="uyari hata" id="tHata" role="alert" hidden><svg class="i"><use href="#i-uyari"/></svg><span></span></div>
+    <div class="kart" id="tPlan" style="margin-bottom:20px" hidden></div>
     <div class="kart" id="tArastirma"></div>
     <div class="kart otonom" id="tOtonom" hidden></div>
     <div class="kart" style="margin-top:20px">
@@ -2050,6 +2075,7 @@ function petekCiz(secili, l){
   sec(h, 'yeni', 'Yeni korpus aç');
   l.forEach(p => { sec(s, p.slug, p.baslik + ' · ' + bicim(p.eser)); sec(h, p.slug, 'Ekle: ' + p.baslik); });
   s.value = secili; s.title = (l.find(p => p.slug === secili) || {}).baslik || ''; s.hidden = l.length < 2;
+  const t = $('tpHedef'), te = t.value; t.replaceChildren(...[...h.options].map(o => o.cloneNode(true))); t.value = l.some(p => p.slug === te) ? te : 'yeni';
   h.value = l.some(p => p.slug === eski) ? eski : 'yeni'; hedefCiz();
 }
 function hedefCiz(){ $('ayAd').hidden = $('ayHedef').value !== 'yeni'; }
@@ -2354,8 +2380,13 @@ function kaynakCiz(kaynaklar, not){
 
 // ---- soru ----
 const soruBoy = () => { const t = $('soru'); t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; };
-async function soruSor(){
+// Uzun ya da maddeli metin tek soru değildir: adımlara bölünüp toplama kuyruğuna girer.
+const topluMu = (m) => { const l = m.split('\n').filter(x => x.trim()); return m.length > 700 || l.length >= 3 || l.filter(x => /^\s*(?:[-*•]|\(?\d{1,3}[.)]|#{1,6})\s+\S/.test(x)).length >= 2; };
+function topluIpucu(){ const m = $('soru').value.trim(), t = topluMu(m); $('btnTekSoru').hidden = !t || m.length > 2000; $('btnSor').title = t ? 'Adımlara böl (Enter)' : 'Sor (Enter)'; }
+async function soruSor(tek){
   const soru = $('soru').value.trim(); if (!soru || soruyor) return;
+  if (tek !== true && topluMu(soru)) return adimlaSor(soru);
+  $('toplu').hidden = true; tpNo++;
   const b = $('btnSor'), t0 = Date.now(), sn = () => Math.round((Date.now() - t0) / 1000), h = $('hazirlik');
   soruAyir(soru); $('s-sor').classList.remove('bos-hal');
   soruyor = b.disabled = true; h.classList.add('ariyor'); $('servisNokta').className = 'nokta is'; $('cevapDuzen').hidden = true; $('cevapUyari').textContent = '';
@@ -2371,8 +2402,40 @@ async function soruSor(){
   } catch(e){ $('cevapSoru').textContent = soru; $('cevap').textContent = ''; kaynakCiz([]); uyar('Cevap alınamadı: ' + e.message, true); }
   finally { clearInterval(say); soruyor = b.disabled = false; h.classList.remove('ariyor'); h.dataset.sabit = '1'; $('soruDurum').textContent = son; $('s-sor').classList.remove('bos-hal'); $('cevapDuzen').hidden = false; yenile(); }
 }
-$('btnSor').onclick = soruSor;
-$('soru').addEventListener('input', soruBoy);
+$('btnSor').onclick = () => soruSor(); $('btnTekSoru').onclick = () => soruSor(true);
+$('soru').addEventListener('input', () => { soruBoy(); topluIpucu(); });
+
+// ---- toplu metin → adım listesi (düzenlenir, sonra kuyruk başlar) ----
+let tp = null, tpNo = 0;
+function tpCiz(){
+  const l = $('tpListe'); l.textContent = ''; if (!tp) return;
+  tp.adimlar.forEach((a, i) => {
+    const li = el('li'), ad = el('input', 'tp-ad'), db = el('div', 'tp-dugme'), alt = el('div', 'tp-alt'), ay = el('details'), m = el('textarea', 'tp-metin');
+    ad.value = a.baslik; ad.maxLength = 120; ad.setAttribute('aria-label', (i + 1) + '. adımın başlığı'); ad.oninput = () => { a.baslik = ad.value; };
+    const git = (n) => { const x = tp.adimlar.splice(i, 1)[0]; tp.adimlar.splice(n, 0, x); tpCiz(); };
+    const kucuk = (yazi, ipucu, fn, kapali) => { const b = el('button', 'cip-sil', yazi); b.type = 'button'; b.title = ipucu; b.setAttribute('aria-label', ipucu + ': ' + a.baslik); b.disabled = !!kapali; b.onclick = fn; db.appendChild(b); };
+    kucuk('↑', 'Yukarı taşı', () => git(i - 1), !i); kucuk('↓', 'Aşağı taşı', () => git(i + 1), i === tp.adimlar.length - 1); kucuk('×', 'Adımı sil', () => { tp.adimlar.splice(i, 1); tpCiz(); });
+    if ((a.terimler || []).length){ const c = el('div', 'cipler'); a.terimler.forEach(t => c.appendChild(el('span', 'cip', t))); alt.appendChild(c); }
+    m.value = a.metin; m.rows = 4; m.maxLength = 2200; m.setAttribute('aria-label', (i + 1) + '. adımın metni'); m.oninput = () => { a.metin = m.value; };
+    ay.append(el('summary', '', 'Metin'), m); alt.appendChild(ay); li.append(hex(String(i + 1)), ad, db, alt); l.appendChild(li);
+  });
+  $('tpDurum').textContent = tp.adimlar.length + ' adım'; $('tpBasla').disabled = !tp.adimlar.length;
+}
+async function adimlaSor(metin){
+  const no = ++tpNo; ayNo++; tp = null; $('ayrim').hidden = $('cevapDuzen').hidden = true; $('toplu').hidden = false; $('s-sor').classList.remove('bos-hal');
+  $('tpListe').textContent = ''; $('tpAd').value = ''; $('tpBasla').disabled = $('tpEkle').disabled = true; $('tpDurum').textContent = 'Adımlara bölünüyor';
+  let p; try { p = (await postJson('/api/adimla', {metin})).plan; } catch(e){ if (no === tpNo) $('tpDurum').textContent = 'Bölünemedi: ' + e.message; return; }
+  if (no !== tpNo) return;
+  tp = p; $('tpAd').value = p.baslik; $('tpHedef').value = 'yeni'; $('tpEkle').disabled = false; tpCiz();
+}
+$('tpEkle').onclick = () => { if (!tp) return; tp.adimlar.push({baslik:'', metin:'', terimler:[]}); tpCiz(); $('tpListe').lastElementChild.querySelector('.tp-ad').focus(); };
+$('tpBasla').onclick = async () => {
+  if (!tp) return; const b = $('tpBasla'); b.disabled = true;
+  try {
+    const j = await postJson('/api/toplama', {islem:'toplu_baslat', baslik: $('tpAd').value.trim() || tp.baslik, baglam: tp.baglam, hedef: $('tpHedef').value, adimlar: tp.adimlar.map(a => ({baslik: a.baslik, metin: a.metin}))});
+    tp = null; $('toplu').hidden = true; $('soru').value = ''; soruBoy(); topluIpucu(); toplamaCiz(j.toplama, tSunucuOtonom); location.hash = j.sirada ? '#collecting/sira' : '#collecting';
+  } catch(e){ $('tpDurum').textContent = 'Başlatılamadı: ' + e.message; b.disabled = false; }
+};
 $('soru').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing){ e.preventDefault(); soruSor(); } });
 
 // ---- Collecting (iş: scripts/toplama.py; alanlar: docs/panel.md) ----
@@ -2454,13 +2517,28 @@ function toplamaCiz(gelen, sunucuOtonom){
   // eleme bitince (a.durum !== 'suruyor') tüm uygun eserler (uygun===true ya da durum==='aday') seçili gelir;
   // aynı iş içindeki sonraki yenilemelerde kullanıcının seçimi korunur (tSecIs === a.id).
   if (a && a.durum !== 'suruyor' && hepsi.length && tSecIs !== a.id){ tSecIs = a.id; tSec = new Set(hepsi.filter(x => x.uygun === true || x.durum === 'aday').map(x => x.id)); tSecili = ''; }
-  otonomCiz(v, so);
+  otonomCiz(v, so); planCiz();
   aktifCiz();
   const liste = (id, ik, yok, bas, sat) => { const e = $(id); e.textContent = ''; if (sat.length) tablo(e, bas, sat); else e.appendChild(bos(ik, yok)); };
   liste('alt-sira', 'bekle', 'Sırada araştırma yok', ['', 'Araştırma', 'Konular', ''], (v.sira || []).map((x, i) => [String(i + 1), x.konu, (x.alt || []).join(', '), dugme('Çıkar', '', () => toplaKomut({islem:'cikar', id: x.id}))]));
   liste('alt-yontemler', 'topla', 'Kaynak yok', ['Kaynak', 'İçerik', 'Durum', 'Sonuç'], (v.yontemler || []).map(x => [x.ad, x.aciklama, tRozet(T_ADIM_DURUM, x.durum), bicim(x.bulunan)]));
   liste('alt-olaylar', 'bekle', 'Olay yok', ['Saat', 'Olay'], (v.gunluk || []).map(x => [x.zaman, x.metin]));
   bulunanCiz();
+}
+function planCiz(){
+  const p = tVeri.plan, k = $('tPlan'), eski = k.querySelector('.tp-kuyruk'), kay = eski ? eski.scrollTop : 0; k.textContent = ''; k.hidden = !p; if (!p) return;
+  const biten = p.adimlar.filter(a => a.durum === 'bitti').length, kalan = p.adimlar.some(a => a.durum === 'bekliyor' || a.durum === 'hata'), top = p.adimlar.length, bas = el('div', 'baslik'), sol = el('div'), c = el('div', 'tp-cubuk'), d = el('span'), ol = el('ol', 'tp-liste tp-kuyruk');
+  bas.style.margin = '0'; sol.append(el('h1', '', p.baslik), el('span', 'soluk', biten + ' / ' + top + ' adım · ' + bicim(p.adimlar.reduce((t, a) => t + (a.eklenen || 0), 0)) + ' eser eklendi' + (p.durum === 'durdu' ? ' · Durdu' : ''))); bas.appendChild(sol);
+  if (p.durum !== 'suruyor' && kalan) bas.appendChild(dugme(p.durum === 'durdu' ? 'Devam et' : 'Hatalıları yeniden dene', 'ana', () => toplaKomut({islem:'toplu_devam'}), 'yenile'));
+  d.style.width = (top ? 100 * biten / top : 0) + '%'; c.appendChild(d);
+  p.adimlar.forEach((a, i) => {
+    const li = el('li', a.durum), o = el('div'), sil = el('div');
+    o.append(el('b', '', a.baslik), el('div', 'soluk', [a.sorgu_sayisi && a.sorgu_sayisi + ' sorgu', a.eklenen !== null && a.eklenen !== undefined && a.eklenen + ' eklendi', a.onay && a.onay + ' onay bekliyor', a.not].filter(Boolean).join(' · ')));
+    if ((a.anahtar_kelimeler || []).length) li.title = a.anahtar_kelimeler.join(', ');
+    if (a.durum === 'bekliyor' || a.durum === 'hata') sil.appendChild(dugme('Çıkar', '', () => toplaKomut({islem:'toplu_cikar', id: a.id})));
+    li.append(hex(a.durum === 'bitti' ? ikon('tamam') : a.durum === 'hata' ? ikon('uyari') : String(i + 1)), o, sil); ol.appendChild(li);
+  });
+  k.append(bas, c, ol); ol.scrollTop = kay;
 }
 function aktifCiz(){
   const a = tVeri.aktif, hepsi = tVeri.bulunanlar || [], kutu = $('tArastirma'), bas = el('div', 'baslik'), sol = el('div'), dg = el('div', 'dugmeler'); kutu.textContent = ''; bas.style.margin = '0';
@@ -2471,14 +2549,14 @@ function aktifCiz(){
   else if (suruyor) dg.append(dugme('Durdur', '', () => toplaKomut({islem:'durdur'})));
   else {
     const secili = hepsi.filter(x => tSec.has(x.id) && tSecilebilir(x)), n = secili.length;
-    dg.append(dugme((tVeri.sira || []).length ? 'Sıradakine geç' : 'Kapat', '', () => toplaKomut({islem:'kapat'})));
+    dg.append(dugme((tVeri.sira || []).length ? 'Sıradakine geç' : 'Kapat', '', () => { const p = tVeri.plan, n = p && p.durum === 'durdu' ? p.adimlar.filter(x => x.durum !== 'bitti').length : 0; if (n && !confirm('Kalan ' + n + ' adım kuyruktan silinecek. Kapatılsın mı?')) return; return toplaKomut({islem:'kapat'}); }));
     if (n) dg.append(dugme('İndir · ' + n, 'ana', () => toplaKomut({islem:'indir', idler: secili.map(x => x.id)}), 'indir'));
     else if (hepsi.some(x => x.durum === 'teslim')) dg.append(dugme('Kitaplığa git', 'ana', () => { location.hash = '#kitaplik'; }, 'kitap'));
   }
   bas.append(sol, dg); const ol = el('ol', 'adimlar'); let suren = '';
   T_ADIMLAR.forEach(([k, ad, ik]) => { const x = ((a || {}).adimlar || {})[k] || {}, d = T_ADIM_DURUM[x.durum] ? x.durum : 'bekliyor', li = el('li', d); if (d === 'suruyor' && !suren) suren = ad;
     li.append(hex(ikon(d === 'bitti' ? 'tamam' : d === 'hata' ? 'uyari' : ik)), el('b', '', ad), el('small', '', x.not || '')); if (a) li.title = T_ADIM_DURUM[d][0]; ol.appendChild(li); });
-  kutu.append(bas, ol); $('nCollecting').textContent = suruyor ? suren.toLocaleLowerCase('tr-TR') : a && a.durum === 'onay' ? 'onay bekliyor' : '';
+  kutu.append(bas, ol); const pl = tVeri.plan; $('nCollecting').textContent = suruyor && pl ? 'adım ' + Math.min(pl.adimlar.length, pl.adimlar.filter(x => x.durum === 'bitti' || x.durum === 'hata').length + 1) + ' / ' + pl.adimlar.length : suruyor ? suren.toLocaleLowerCase('tr-TR') : a && a.durum === 'onay' ? 'onay bekliyor' : '';
 }
 function tSecDugmeCiz(){
   const hepsi = tVeri.bulunanlar || [], bosta = !!(tVeri.aktif && tVeri.aktif.durum !== 'suruyor'), secilebilir = hepsi.filter(tSecilebilir);
