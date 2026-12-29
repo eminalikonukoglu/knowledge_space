@@ -200,19 +200,34 @@ class AkisTestleri(IndirTemel):
         self.assertFalse((self.gelen / "_red").exists())
         self.assertIn("sha256", sonuc)
 
-    def test_politika_izin_vermiyorsa_istek_yok(self):
+    def test_lisans_etiketi_engel_degil_yalniz_acik_eski(self):
+        # D27: lisans bilgi amaçlı — varsayılan indirici belirsiz/kişisel kaydı indirir (lisans nedeniyle ret yok).
         self._rotalar_pdf()
         k = self._kayit()
         k.kosul, k.hukuki_durum = "belirsiz", "bilinmiyor"
         sonuc = self._indirici().indir_kayit(k)
-        self.assertEqual((sonuc["durum"], sonuc["neden"]), ("planlandi", "lisans-bilinmiyor"))
-        self.assertEqual(self._istek_sayisi(), 0)
-        # kisisel kayıt + yalniz_mod kapalı
-        k2 = self._kayit(id="kisisel-kayit")
-        k2.kosul, k2.hukuki_durum = "kisisel", "telifli_serbest_erisim"
+        self.assertEqual((sonuc["durum"], sonuc["neden"]), ("dogrulandi", None))
+        self.assertEqual(self._istek_sayisi(), 1)
+        # --yalniz-acik (kisisel_dahil=False) eski davranışı korur: belirsiz inmez, istek atılmaz
+        k2 = self._kayit(id="belirsiz-kayit")
+        k2.kosul, k2.hukuki_durum = "belirsiz", "bilinmiyor"
         s2 = self._indirici(kisisel_dahil=False).indir_kayit(k2)
-        self.assertEqual((s2["durum"], s2["neden"]), ("planlandi", "yalniz-acik"))
-        self.assertEqual(self._istek_sayisi(), 0)
+        self.assertEqual((s2["durum"], s2["neden"]), ("planlandi", "lisans-bilinmiyor"))
+        self.assertEqual(self._istek_sayisi(), 1)
+        # kisisel kayıt + yalniz-acik: eski davranış
+        k3 = self._kayit(id="kisisel-kayit")
+        k3.kosul, k3.hukuki_durum = "kisisel", "telifli_serbest_erisim"
+        s3 = self._indirici(kisisel_dahil=False).indir_kayit(k3)
+        self.assertEqual((s3["durum"], s3["neden"]), ("planlandi", "yalniz-acik"))
+        self.assertEqual(self._istek_sayisi(), 1)
+        # kara liste (politika_disi) her iki modda da engeldir; istek atılmaz
+        k4 = self._kayit(id="politika-disi-kayit")
+        k4.kosul, k4.hukuki_durum = "belirsiz", "politika_disi"
+        s4 = self._indirici().indir_kayit(k4)
+        self.assertEqual((s4["durum"], s4["neden"]), ("planlandi", "politika-disi-alan-adi"))
+        s5 = self._indirici(kisisel_dahil=False).indir_kayit(k4)
+        self.assertEqual((s5["durum"], s5["neden"]), ("planlandi", "politika-disi-alan-adi"))
+        self.assertEqual(self._istek_sayisi(), 1)
 
     def test_kara_liste_ve_http_istek_yok(self):
         ay = self.ayarlar

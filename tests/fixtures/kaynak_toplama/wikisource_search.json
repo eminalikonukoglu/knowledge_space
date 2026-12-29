@@ -1,0 +1,33 @@
+{
+  "batchcomplete": "",
+  "continue": {"sroffset": 10, "continue": "-||"},
+  "query": {
+    "searchinfo": {"totalhits": 42},
+    "search": [
+      {
+        "ns": 0,
+        "title": "Microplastics",
+        "pageid": 12345,
+        "snippet": "<span class=\"searchmatch\">Microplastics</span> are small plastic particles in the environment.",
+        "wordcount": 1200,
+        "timestamp": "2024-05-01T10:00:00Z"
+      },
+      {
+        "ns": 0,
+        "title": "The Ocean and Microplastics",
+        "pageid": 67890,
+        "snippet": "Marine debris includes <b>microplastics</b> from packaging.",
+        "wordcount": 540,
+        "timestamp": "2023-09-12T11:30:00Z"
+      },
+      {
+        "ns": 1,
+        "title": "Talk:Microplastics",
+        "pageid": 11111,
+        "snippet": "Discussion page about microplastics",
+        "wordcount": 80,
+        "timestamp": "2024-01-01T00:00:00Z"
+      }
+    ]
+  }
+}

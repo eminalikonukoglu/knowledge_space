@@ -26,10 +26,10 @@ LLM grafı türleri: varsayılan GRAF_KINDS binary hariç tüm içerik türlerid
 csv/html/epub/ipynb/text/image/py/repo; 8. tur). Maliyet/geri dönüş için `KOVAN_GRAF_KINDS` env
 virgülle kind listesi alır (ör. `KOVAN_GRAF_KINDS=book` eski davranış; `book,py` yalnız ikisi).
 
-H18 kimlik filtresi: <petek>/kimlikler.json varsa `kullanim` alanı "kisisel" veya "belirsiz"
-olan eserler graf çıkarımına ALINMAZ (load_chunks atlar; main atlanan eser sayısını loglar;
-state budama da bu eserleri geçersiz sayar → eski state hash'leri temizlenir). Kimlikler.json
-yoksa eski davranış: kısıt yok. `--kitap <slug> --temizle` tür/kimlik filtresiz çalışır.
+H18 kimlik filtresi (D33/S-1): varsayılan olarak KAPALI — lisans/kullanım etiketi bilgi
+amaçlıdır; `kisisel`/`belirsiz` eserler de graf çıkarımına girer (`KAYNAK_DISI_KULLANIMLAR`
+boş). Eski davranış `KOVAN_H18=1` ortam değişkeniyle geri gelir: kimlikler.json'da `kullanim`
+"kisisel"/"belirsiz" olan eserler atlanır. `--kitap <slug> --temizle` tür/kimlik filtresiz çalışır.
 """
 import argparse, concurrent.futures as cf, hashlib, json, os, re, shutil, sys, tempfile, threading, time
 import unicodedata
@@ -41,7 +41,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kovan_paths as kp
 
 PETEK_ROOT = kp.space_root()
-KAYNAK_DISI_KULLANIMLAR = ("kisisel", "belirsiz")   # H18: yalnız yerel vektör + kelime indeksine girer
+# D33/S-1: varsayılan boş (lisans/kullanım bilgi amaçlı; kisisel/belirsiz de grafa girer).
+# KOVAN_H18=1 eski H18 davranışını (kisisel/belirsiz eserleri graf dışı bırakma) geri getirir.
+ESKI_H18_KULLANIMLAR = ("kisisel", "belirsiz")
+KAYNAK_DISI_KULLANIMLAR = frozenset()
+
+
+def h18_eski_mod() -> bool:
+    """KOVAN_H18=1/true/evet/on ise eski H18 filtresi etkin (varsayılan kapalı)."""
+    return (os.environ.get("KOVAN_H18") or "").strip().lower() in ("1", "true", "evet", "yes", "on")
+
+
+def kaynak_disi_kullanimlar():
+    """Etkin graf-dışı `kullanim` kümesi: varsayılan boş, KOVAN_H18=1 ile (kisisel, belirsiz)."""
+    return ESKI_H18_KULLANIMLAR if h18_eski_mod() else KAYNAK_DISI_KULLANIMLAR
 
 SYSTEM = ("Sen bir bilgi grafiği kurucusun. Verilen metin parçalarından varlık ve "
           "ilişki çıkarımı yapacaksın. SADECE geçerli JSON döndür, başka hiçbir metin yazma.")
@@ -111,11 +124,16 @@ def _fold_kimlik(s):
 
 
 def kimlik_haric_sluglar(space=None):
-    """<petek>/kimlikler.json → graf dışı (kisisel/belirsiz) eser slug kümesi (H18).
+    """<petek>/kimlikler.json → graf dışı eser slug kümesi.
 
-    Dosya yoksa eski davranış: boş küme. Bozuk dosyada uyarı basılır ve kısıt uygulanmaz.
+    D33/S-1: varsayılan olarak filtre YOKTUR (etkin küme boş) → her zaman boş küme döner.
+    `KOVAN_H18=1` iken eski H18: `kullanim` "kisisel"/"belirsiz" eserler dışarıda kalır.
+    Dosya yoksa boş küme. Bozuk dosyada uyarı basılır ve kısıt uygulanmaz.
     Sözleşme: {"eserler": {"<slug>": {"kullanim": "mevcut"|"acik"|"kisisel"|"belirsiz", ...}}}.
     """
+    kd = kaynak_disi_kullanimlar()
+    if not kd:
+        return set()
     kok = Path(space) if space is not None else Path(PETEK_ROOT)
     p = kok / "kimlikler.json"
     if not p.is_file():
@@ -135,7 +153,7 @@ def kimlik_haric_sluglar(space=None):
     for slug, rec in ciftler:
         if not isinstance(rec, dict):
             continue
-        if _fold_kimlik(str(rec.get("kullanim") or "").strip()) in KAYNAK_DISI_KULLANIMLAR:
+        if _fold_kimlik(str(rec.get("kullanim") or "").strip()) in kd:
             ad = str(rec.get("slug") or slug).strip()
             if ad:
                 haric.add(ad)
@@ -159,7 +177,7 @@ def load_chunks(book=None):
     `KOVAN_GRAF_KINDS` env ile tür listesi değiştirilebilir (ör. `book` = eski davranış).
     `binary` varsayılan olarak graf dışıdır (katalog sayfası içerik taşımaz). State budama da
     aynı kümeyi geçerli sayar; `--kitap <slug> --temizle` tür filtresi olmadan (`_load_chunks_raw`) çalışır.
-    H18: kimlikler.json'da `kullanim` "kisisel"/"belirsiz" olan eserler atlanır (dosya yoksa kısıt yok).
+    D33/S-1: varsayılan kimlik filtresi yok (kisisel/belirsiz de girer); `KOVAN_H18=1` eski davranış.
     """
     izinli = aktif_graf_kinds()
     haric = kimlik_haric_sluglar()
@@ -371,35 +389,53 @@ def retry_sleep(seconds=None):
         time.sleep(s)
 
 
+#: Yanit kesilmis sayilan stop_reason degerleri (OpenAI finish_reason / Anthropic stop_reason).
+KESIK_STOP_REASONS = ("length", "max_tokens", "max_output_tokens")
+
+
 def run_batch(llm, batch, ents, rels):
-    """Tek batch: (hs, res|None, sure_sn, hata|None). Hata durumunda res None'dir."""
+    """Tek batch: (hs, res|None, sure_sn, hata|None). Hata durumunda res None'dir.
+
+    Tek retry (G3.6): ask istisnasi, bos/hata yaniti, JSON/sema hatasi ve kesilmis yanit
+    (stop_reason length/max_tokens) durumunda bir kez daha denenir; ikinci de basarisizsa
+    hata son nedenden raporlanir (basarisiz batch state'e yazilmaz, sonraki kosuda resume).
+    """
     prompt = (SYSTEM + "\n\n" + USER_TMPL.format(
         entities=ents, relations=rels, n=len(batch),
         chunks="\n\n".join(f"--- PARÇA {i} ({b['file']}:{b['idx']}) ---\n{b['text']}"
                            for i, b in enumerate(batch))))
     hs = [hashlib.sha1(b["text"].encode()).hexdigest()[:12] for b in batch]
     t0 = time.time()
-    r = None
-    for deneme in (1, 2):  # gecici ag/servis hatalarina karsi tek retry
+    son_hata = None
+    for deneme in (1, 2):  # gecici hatalar + bozuk/kesik yanitlara karsi tek retry
         try:
             r = llm.ask(prompt)
-            break
         except Exception as e:
-            if deneme == 2:
-                return hs, None, time.time() - t0, f"ask-istisna:{type(e).__name__}"
+            son_hata = f"ask-istisna:{type(e).__name__}"
+            if deneme == 1:
+                retry_sleep()
+                continue
+            return hs, None, time.time() - t0, son_hata
+        dt = time.time() - t0
+        if not isinstance(r, dict):
+            son_hata = f"hata:yanit-tipi:{type(r).__name__}"
+        elif r.get("error") or not r.get("text"):
+            son_hata = f"hata:{r.get('error')}"
+        elif r.get("stop_reason") in KESIK_STOP_REASONS:
+            son_hata = f"stop:{r.get('stop_reason')}"
+        else:
+            try:
+                res = parse_json(r["text"])
+            except Exception as e:
+                son_hata = f"json:{type(e).__name__}"
+            else:
+                if not isinstance(res, dict) or not isinstance(res.get("chunks"), list):
+                    son_hata = "json:sema (chunks listesi yok)"
+                else:
+                    return hs, res, dt, None
+        if deneme == 1:
             retry_sleep()
-    dt = time.time() - t0
-    if not isinstance(r, dict):
-        return hs, None, dt, f"hata:yanit-tipi:{type(r).__name__}"
-    if r.get("error") or not r.get("text"):
-        return hs, None, dt, f"hata:{r.get('error')}"
-    try:
-        res = parse_json(r["text"])
-    except Exception as e:
-        return hs, None, dt, f"json:{type(e).__name__}"
-    if not isinstance(res, dict) or not isinstance(res.get("chunks"), list):
-        return hs, None, dt, "json:sema (chunks listesi yok)"
-    return hs, res, dt, None
+    return hs, None, time.time() - t0, son_hata
 
 
 def main(argv=None, llm=None):
@@ -430,7 +466,7 @@ def main(argv=None, llm=None):
             return 1
         return 0
 
-    # H18: kimlikler.json'daki kisisel/belirsiz eserler graf cikarimina alinmaz (atlanan sayisi loglanir).
+    # D33/S-1: varsayilan kimlik filtresi yok; KOVAN_H18=1 ise kisisel/belirsiz eserler atlanir (loglanir).
     haric = kimlik_haric_sluglar()
     if haric:
         cleaned_klasor = PETEK_ROOT / "cleaned"

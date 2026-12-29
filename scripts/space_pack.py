@@ -17,8 +17,12 @@ v2 ekleri (`cleaned/<slug>/_meta.json` ve yeni `index/` dosyaları yoksa da çal
   - layers: mevcut v1 anahtarları korunur + metin/symbols/tables/slides/repo_map/package (path/size/count/exists);
   - `cleaned/<slug>/_meta.json` bozuksa çökmez: o eser "book" sayılır + notlarda uyarı.
 
+Kapsam (D28/S-3):
+  varsayılan `tum`  tüm eserler pakete girer (kullanım/lisans etiketi bilgi amaçlı; engel değil)
+  `--kapsam acik`   eski davranış: yalnız kimlikler.json'da `kullanim == "acik"` eserler
+
 Kullanım:
-  python space_pack.py <space_kökü> [--max-entities N]
+  python space_pack.py <space_kökü> [--max-entities N] [--kapsam tum|acik]
 
 Tüm çıktılar UTF-8'dir; `generated_at` dışında deterministiktir ve tekrar koşulabilir (idempotent).
 """
@@ -86,16 +90,24 @@ def fold(s):
     return (s or "").casefold().translate(FOLD_TABLE)
 
 
-# H18 + denetim düzeltmesi (2026-12-24) — paylaşım filtresi (kimlikler.json).
-# Paylaşılabilir = YALNIZ `kullanim == "acik"`. "mevcut" (eski eserler; lisansları doğrulanmadı,
-# ticari olabilir), "kisisel", "belirsiz" ve tanımsız/boş kullanım paylaşılan pakete GİRMEZ.
+# D27/D28 (2026-12-29) — kapsam sözleşmesi (S-3): VARSAYILAN `tum` = tüm eserler.
+# Kullanım/lisans etiketi (`kullanim`: mevcut/acik/kisisel/belirsiz) yalnız BİLGİ amaçlıdır; paket,
+# paylaşım veya cevap engeli değildir. Eski "yalnız açık lisans" davranışı isteğe bağlı korunur:
+#   --kapsam acik  (paylaşılabilir = YALNIZ `kullanim == "acik"`; diğerleri paylaşım dışı)
 # Yerel indeksler (cleaned/, sources/, index/vector, index/lexical.sqlite, index/fact_cards)
-# değiştirilmez; kişisel/belirsiz eserler yerel aramada kalır (silinmez).
-PAYLASIM_KAPSAM = "acik"
+# hiçbir kapsamda değiştirilmez.
+PAYLASIM_KAPSAM = "tum"          # varsayılan kapsam (D28)
+PAYLASIM_KAPSAM_ACIK = "acik"    # eski davranış (isteğe bağlı)
+KAPSAM_GECERLI = (PAYLASIM_KAPSAM, PAYLASIM_KAPSAM_ACIK)
 PAYLASIM_DISI_KULLANIMLAR = ("mevcut", "kisisel", "belirsiz")
 PAYLASIM_NEDEN_SIRA = ("mevcut", "kisisel", "belirsiz")
 PAYLASIM_NOT = ("Bu klasör yerel tam metinleri (cleaned/, sources/, index/) içerir; ham petek klasörünü "
                 "paylaşmayın. Paylaşmak için: python scripts/tasinabilir_paket.py --kapsam acik")
+KAPSAM_TUM_NOT = ("Kapsam tum (varsayılan): tüm eserler paket kapsamındadır; kullanım/lisans etiketi "
+                  "(mevcut/acik/kisisel/belirsiz) bilgi amaçlıdır, paylaşım engeli değildir (D27/D28). "
+                  "Bu klasör yerel tam metinleri (cleaned/, sources/, index/) içerir; ham petek klasörünü "
+                  "paylaşmayın. Taşınabilir paket: python scripts/tasinabilir_paket.py --kapsam tum "
+                  "(eski yalnız-açık davranış: --kapsam acik).")
 
 
 def _kimlik_kayitlari(space):
@@ -110,7 +122,7 @@ def _kimlik_kayitlari(space):
     try:
         veri = json.loads(p.read_text(encoding="utf-8"))
     except Exception as e:
-        print(f"uyarı: kimlikler.json okunamadı ({type(e).__name__}: {e}) → paylaşım filtresi yok", flush=True)
+        print(f"uyarı: kimlikler.json okunamadı ({type(e).__name__}: {e}) → kapsam filtresi uygulanamaz", flush=True)
         return [], "bozuk"
     eserler = veri.get("eserler") if isinstance(veri, dict) else None
     ciftler = []
@@ -119,7 +131,7 @@ def _kimlik_kayitlari(space):
     elif isinstance(eserler, list):
         ciftler = [(str(v.get("slug") or ""), v) for v in eserler if isinstance(v, dict)]
     if not any(isinstance(v, dict) for _k, v in ciftler):
-        print("uyarı: kimlikler.json geçersiz/boş (eserler yok) → paylaşım filtresi yok", flush=True)
+        print("uyarı: kimlikler.json geçersiz/boş (eserler yok) → kapsam filtresi uygulanamaz", flush=True)
         return [], "bozuk"
     return ciftler, "var"
 
@@ -132,14 +144,18 @@ def _neden_sirali(neden):
     return {k: int(v) for k, v in sorted((neden or {}).items(), key=_anahtar)}
 
 
-def paylasim_plani(space):
-    """Paylaşım filtresi planı: {"durum", "haric": set, "acik": set, "neden": {kullanim: sayı}}.
+def paylasim_plani(space, kapsam=PAYLASIM_KAPSAM):
+    """Kapsam planı: {"kapsam", "durum", "haric": set, "acik": set, "neden": {kullanim: sayı}}.
 
-    - Paylaşılabilir = yalnız `kullanim == "acik"`; diğer her değer ("mevcut", "kisisel",
-      "belirsiz", tanımsız/boş) paylaşım dışıdır (haric).
-    - `kimlikler.json` yok/bozuksa kısıt uygulanamaz: haric boş küme (eski davranış), durum
-      "yok"/"bozuk"; çağıran uyarı + not ekler.
+    - kapsam "tum" (VARSAYILAN, D28): tüm eserler kapsamdadır; `kullanım` etiketi ne olursa olsun
+      hiçbir eser dışlanmaz (haric boş küme). `acik`/`neden` yalnız bilgi amaçlı doldurulur.
+    - kapsam "acik" (eski davranış): paylaşılabilir = yalnız `kullanim == "acik"`; diğer her değer
+      ("mevcut", "kisisel", "belirsiz", tanımsız/boş) paylaşım dışıdır (haric).
+    - `kimlikler.json` yok/bozuksa kısıt uygulanamaz: haric boş küme, durum "yok"/"bozuk";
+      çağıran (acik kapsamda) uyarı + not ekler.
     """
+    if kapsam not in KAPSAM_GECERLI:
+        raise ValueError(f"geçersiz kapsam: {kapsam!r} ({'|'.join(KAPSAM_GECERLI)})")
     ciftler, durum = _kimlik_kayitlari(space)
     haric, acik, neden = set(), set(), Counter()
     for slug, rec in ciftler:
@@ -149,23 +165,25 @@ def paylasim_plani(space):
         if not ad:
             continue
         k = fold(str(rec.get("kullanim") or "").strip())
-        if k == PAYLASIM_KAPSAM:
+        if k == PAYLASIM_KAPSAM_ACIK:
             acik.add(ad)
         else:
-            haric.add(ad)
             neden[k or "bilinmeyen"] += 1
-    return {"durum": durum, "haric": haric, "acik": acik, "neden": dict(neden)}
+            if kapsam == PAYLASIM_KAPSAM_ACIK:
+                haric.add(ad)
+    return {"kapsam": kapsam, "durum": durum, "haric": haric, "acik": acik, "neden": dict(neden)}
 
 
-def kimlik_haric_sluglar(space):
-    """<space>/kimlikler.json → paylaşılan pakete alınmayacak eser slug kümesi (H18).
+def kimlik_haric_sluglar(space, kapsam=PAYLASIM_KAPSAM):
+    """<space>/kimlikler.json → pakete alınmayacak eser slug kümesi.
 
-    Paylaşılabilir = yalnız `kullanim == "acik"`; "mevcut", "kisisel", "belirsiz" ve tanımsız
-    kullanım paylaşım dışıdır. Paket çıktılarına (manifest, space_map, SPACE_GUIDE, README,
-    toc.jsonl, entity_index.tsv) girmez; yerel index/ (vector, lexical, fact_cards) dosyalarına
-    dokunulmaz. Dosya yok/bozuksa eski davranış: boş küme (kısıt uygulanamaz).
+    Varsayılan kapsam "tum": boş küme (tüm eserler pakettedir; D28). `kapsam="acik"` eski
+    davranış: yalnız `kullanim == "acik"` paylaşılabilir; "mevcut", "kisisel", "belirsiz" ve
+    tanımsız kullanım paylaşım dışıdır. Paket çıktılarına (manifest, space_map, SPACE_GUIDE,
+    README, toc.jsonl, entity_index.tsv) kapsam dışı eser girmez; yerel index/ (vector, lexical,
+    fact_cards) dosyalarına dokunulmaz.
     """
-    return set(paylasim_plani(space)["haric"])
+    return set(paylasim_plani(space, kapsam)["haric"])
 
 
 def clean_cell(s):
@@ -487,11 +505,10 @@ def count_lines(path):
 
 
 def _jsonl_satir_haric(path, haric, alan="file"):
-    """JSONL satırlarını sayar; `alan` değeri `haric` kümesindeki bir eser olan satırlar sayılmaz.
+    """JSONL satırlarını sayar; `alan` (file/book) değeri `haric` kümesindeki bir eser olan satırlar sayılmaz.
 
-    `alan="books"` ise değer virgülle/listeyle verilen kitap adlarıdır: kart yalnız paylaşım dışı
-    kitaplara dayanıyorsa (tüm kitapları haric) sayılmaz. Bozuk/JSON olmayan satır sayılır
-    (count_lines ile aynı davranış). `haric` boşsa count_lines(path) ile birebir aynıdır.
+    Bozuk/JSON olmayan satır sayılır (count_lines ile aynı davranış). `haric` boşsa
+    count_lines(path) ile birebir aynıdır. (Kart sayımı için ayrı kural: `kart_sayisi`.)
     """
     if not haric:
         return count_lines(path)
@@ -508,18 +525,51 @@ def _jsonl_satir_haric(path, haric, alan="file"):
                 r = None
             if isinstance(r, dict):
                 v = r.get(alan)
-                if alan == "books":
-                    if isinstance(v, str):
-                        kitaplar = [x.strip() for x in v.split(",") if x.strip()]
-                    elif isinstance(v, list):
-                        kitaplar = [str(x).strip() for x in v if str(x).strip()]
-                    else:
-                        kitaplar = []
-                    if kitaplar and all(k in haric for k in kitaplar):
-                        continue
-                elif isinstance(v, str):
-                    if v.strip() in haric:
-                        continue
+                if isinstance(v, str) and v.strip() in haric:
+                    continue
+            n += 1
+    return n
+
+
+def kart_kitaplari(kart):
+    """Kartın kaynak kitapları: `books` ∪ `kaynak_kitaplar` (tek kural; tasinabilir_paket._kart_kitaplari aynı)."""
+    kk = set()
+    lst = (kart or {}).get("kaynak_kitaplar")
+    if isinstance(lst, (list, tuple)):
+        kk |= {str(x).strip() for x in lst if str(x).strip()}
+    elif isinstance(lst, str):
+        kk |= {x.strip() for x in lst.split(",") if x.strip()}
+    bs = (kart or {}).get("books")
+    if isinstance(bs, str):
+        kk |= {x.strip() for x in bs.split(",") if x.strip()}
+    elif isinstance(bs, (list, tuple)):
+        kk |= {str(x).strip() for x in bs if str(x).strip()}
+    return kk
+
+
+def kart_sayisi(path, haric=None):
+    """Kapsamdaki fact-card sayısı — TEK KURAL (pack = korpus = tasinabilir `_kart_filtrele`):
+    kart, kaynak kitaplarının TÜMÜ (books ∪ kaynak_kitaplar) kapsam içindeyse ve en az bir
+    kaynağı varsa sayılır. `haric` kapsam dışı eser kümesidir; boşsa (kapsam=tum) yalnız
+    kaynağı olan kartlar sayılır. Bozuk/JSON olmayan satır sayılmaz (filtre de düşürür).
+    """
+    if not path.exists():
+        return 0
+    haric = set(haric or ())
+    n = 0
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            try:
+                r = json.loads(line)
+            except Exception:
+                continue
+            if not isinstance(r, dict):
+                continue
+            kk = kart_kitaplari(r)
+            if not kk or (kk & haric):
+                continue
             n += 1
     return n
 
@@ -570,7 +620,8 @@ def local_counts(space):
             "cards": int|None, "lexical_chunks": int|None}
     - books: cleaned/<slug>/<slug>.md olan eser klasörü sayısı (tüm türler)
     - chunks: index/vector/_all.meta.jsonl satır sayısı; yoksa per-book *.meta.jsonl toplamı
-    - entities/relations/cards: ilgili jsonl dosyasının satır sayısı (dosya yoksa None)
+    - entities/relations: ilgili jsonl dosyasının satır sayısı (dosya yoksa None)
+    - cards: kart_sayisi() — kaynak kitapları (books ∪ kaynak_kitaplar) dolu olan kartlar (dosya yoksa None)
     - lexical_chunks: index/lexical.sqlite meta.chunk değeri (db yoksa None)
     """
     space = Path(space)
@@ -591,7 +642,7 @@ def local_counts(space):
         "chunks": chunks,
         "entities": count_lines(ents_p) if ents_p.is_file() else None,
         "relations": count_lines(edges_p) if edges_p.is_file() else None,
-        "cards": count_lines(cards_p) if cards_p.is_file() else None,
+        "cards": kart_sayisi(cards_p) if cards_p.is_file() else None,
         "lexical_chunks": _lexical_chunk_sayisi(space),
     }
 
@@ -1069,9 +1120,13 @@ def main(argv=None):
     ap.add_argument("space", help="space kök klasörü (manifest.json, cleaned/, index/ bu klasörde)")
     ap.add_argument("--max-entities", type=int, default=0,
                     help="entity_index.tsv için en fazla satır (0 = hepsi; varsayılan)")
+    ap.add_argument("--kapsam", choices=list(KAPSAM_GECERLI), default=PAYLASIM_KAPSAM,
+                    help="tum (varsayılan): tüm eserler (kullanım/lisans etiketi bilgi amaçlı); "
+                         "acik: eski davranış, yalnız kullanim=acik eserler")
     args = ap.parse_args(argv)
     if args.max_entities < 0:
         ap.error("--max-entities negatif olamaz")
+    kapsam = args.kapsam
 
     space = Path(args.space).expanduser().resolve()
     if not space.is_dir():
@@ -1082,12 +1137,12 @@ def main(argv=None):
 
     slug, title = read_config(space)
     generated_at = datetime.now().isoformat(timespec="seconds")
-    # H18 + denetim (2026-12-24): paylaşılabilir = yalnız kullanim == "acik". "mevcut" (lisans
-    # doğrulanmadı), "kisisel", "belirsiz" ve tanımsız eserler paylaşılan paket çıktılarına alınmaz.
-    plan = paylasim_plani(space)
+    # D27/D28 (S-3): varsayılan kapsam "tum" → tüm eserler pakettedir (kullanım etiketi bilgi amaçlı).
+    # "--kapsam acik" eski davranış: paylaşılabilir = yalnız kullanim == "acik"; diğerleri dışarıda.
+    plan = paylasim_plani(space, kapsam)
     haric = set(plan["haric"])
     paylasim_durum = plan["durum"]
-    if paylasim_durum == "yok":
+    if kapsam == PAYLASIM_KAPSAM_ACIK and paylasim_durum == "yok":
         print("uyarı: kimlikler.json yok → paylaşım filtresi uygulanamadı; paket tüm yerel eserleri içerir "
               "(paylaşmadan önce kimlikler.json gerekli)", flush=True)
 
@@ -1116,7 +1171,7 @@ def main(argv=None):
     cards_path = index_dir / "fact_cards" / "cards.jsonl"
     n_entities = _jsonl_satir_haric(ents_path, haric, "file")
     n_relations = _jsonl_satir_haric(edges_path, haric, "file")
-    n_cards = _jsonl_satir_haric(cards_path, haric, "books")
+    n_cards = kart_sayisi(cards_path, haric)
     print(f"graf: {fmt_n(n_entities)} varlık kaydı → {fmt_n(len(ent_rows))} tekil ad · {fmt_n(n_relations)} ilişki · {fmt_n(n_cards)} kart",
           flush=True)
 
@@ -1308,12 +1363,23 @@ def main(argv=None):
         return fmt_n(v) if isinstance(v, int) and not isinstance(v, bool) else "yok"
 
     notes.append(
-        f"yerel indeks (paylaşım filtresi dahil): {fmt_n(lc['books'])} eser, {fmt_n(lc['chunks'])} chunk, "
+        f"yerel indeks (tüm eserler): {fmt_n(lc['books'])} eser, {fmt_n(lc['chunks'])} chunk, "
         f"{_lc_fmt(lc['entities'])} varlık, {_lc_fmt(lc['relations'])} ilişki, {_lc_fmt(lc['cards'])} kart — "
-        f"manifest 'counts' paylaşılan paket kapsamıdır ({fmt_n(counts['books'])} eser/{fmt_n(counts['chunks'])} chunk)."
+        f"manifest 'counts' kapsam ({kapsam}) sayımlarıdır ({fmt_n(counts['books'])} eser/{fmt_n(counts['chunks'])} chunk)."
     )
     neden_sirali = _neden_sirali(plan["neden"])
-    if paylasim_durum == "var":
+    etiket_ozeti = ", ".join(
+        f"{fmt_n(n)} {k}" for k, n in ([("acik", len(plan["acik"]))] + list(neden_sirali.items())) if n)
+    if kapsam == PAYLASIM_KAPSAM:
+        notes.append(
+            "kapsam: tum — tüm eserler paket kapsamındadır; kullanım/lisans etiketi (mevcut/acik/kisisel/belirsiz) "
+            "bilgi amaçlıdır, paket/paylaşım engeli değildir (D27/D28; kapsam dışı eser yok)."
+            + (f" Kullanım etiketleri (bilgi): {etiket_ozeti}." if etiket_ozeti else "")
+            + " Eski yalnız-açık davranış: python scripts/space_pack.py <petek> --kapsam acik. "
+              "Ham petek klasörü tam metinleri (cleaned/, sources/, index/) içerir — "
+              "paylaşmak için: python scripts/tasinabilir_paket.py --kapsam tum"
+        )
+    elif paylasim_durum == "var":
         if haric:
             neden_metin = " + ".join(
                 f"{fmt_n(n)} {k}" + (" [lisans doğrulanmadı]" if k == "mevcut" else "")
@@ -1321,34 +1387,43 @@ def main(argv=None):
             notes.append(
                 f"paylaşım dışı: {len(haric)} eser ({neden_metin}) paylaşılan pakete "
                 "(manifest, space_map, SPACE_GUIDE, README, toc.jsonl, entity_index.tsv) alınmadı; "
-                "yalnız kullanım koşulu 'acik' eserler paylaşılabilir. Kişisel/belirsiz eserler yerel aramada "
-                "kalır (silinmez); yerel indeksler (index/vector, index/lexical.sqlite, index/fact_cards) "
-                "değiştirilmedi. Ham petek klasörü tam metinleri (cleaned/, sources/, index/) içerir — "
-                "paylaşmak için: python scripts/tasinabilir_paket.py --kapsam acik"
+                "yalnız kullanım koşulu 'acik' eserler paylaşılabilir (--kapsam acik). Kişisel/belirsiz eserler "
+                "yerel aramada kalır (silinmez); yerel indeksler (index/vector, index/lexical.sqlite, "
+                "index/fact_cards) değiştirilmedi. Ham petek klasörü tam metinleri (cleaned/, sources/, index/) "
+                "içerir — paylaşmak için: python scripts/tasinabilir_paket.py --kapsam acik"
             )
         else:
             notes.append(
-                "paylaşım filtresi: kimlikler.json'daki tüm eserler kullanım koşulu 'acik' (paylaşım dışı eser yok); "
-                "yalnız bu eserler paylaşılabilir. Ham petek klasörü tam metinleri (cleaned/, sources/, index/) içerir — "
-                "paylaşmak için: python scripts/tasinabilir_paket.py --kapsam acik"
+                "paylaşım filtresi (--kapsam acik): kimlikler.json'daki tüm eserler kullanım koşulu 'acik' "
+                "(paylaşım dışı eser yok); yalnız bu eserler paylaşılabilir. Ham petek klasörü tam metinleri "
+                "(cleaned/, sources/, index/) içerir — paylaşmak için: python scripts/tasinabilir_paket.py --kapsam acik"
             )
     elif paylasim_durum == "yok":
         notes.append(
-            "uyarı: kimlikler.json yok — paylaşım filtresi uygulanamadı; bu paket tüm yerel eserleri içerir. "
-            "Paylaşmadan önce kimlikler.json ekleyip space_pack.py'yi yeniden koşun; paylaşım için yalnız "
-            "kullanım koşulu 'acik' eserler alınır (python scripts/tasinabilir_paket.py --kapsam acik). "
+            "uyarı: kimlikler.json yok — '--kapsam acik' filtresi uygulanamadı; bu paket tüm yerel eserleri içerir. "
+            "Paylaşmadan önce kimlikler.json ekleyip space_pack.py --kapsam acik komutunu yeniden koşun. "
             "Ham petek klasörü tam metinleri (cleaned/, sources/, index/) içerir."
         )
     else:  # "bozuk"
         notes.append(
-            "uyarı: kimlikler.json okunamadı/boş — paylaşım filtresi uygulanamadı; bu paket tüm yerel eserleri içerir. "
-            "Paylaşmadan önce kimlikler.json'u düzeltip space_pack.py'yi yeniden koşun. "
-            "Ham petek klasörü tam metinleri (cleaned/, sources/, index/) içerir."
+            "uyarı: kimlikler.json okunamadı/boş — '--kapsam acik' filtresi uygulanamadı; bu paket tüm yerel "
+            "eserleri içerir. Paylaşmadan önce kimlikler.json'u düzeltip space_pack.py --kapsam acik komutunu "
+            "yeniden koşun. Ham petek klasörü tam metinleri (cleaned/, sources/, index/) içerir."
         )
 
-    if paylasim_durum == "var":
+    if kapsam == PAYLASIM_KAPSAM:
         paylasim = {
             "kapsam": PAYLASIM_KAPSAM,
+            "kapsamdaki_eser": int(counts["books"]),
+            "paylasilabilir_eser": int(counts["books"]),
+            "disarida": 0,
+            "disarida_neden": {},
+            "not": KAPSAM_TUM_NOT,
+        }
+    elif paylasim_durum == "var":
+        paylasim = {
+            "kapsam": PAYLASIM_KAPSAM_ACIK,
+            "kapsamdaki_eser": int(counts["books"]),
             "paylasilabilir_eser": int(counts["books"]),
             "disarida": len(haric),
             "disarida_neden": neden_sirali,
@@ -1357,11 +1432,12 @@ def main(argv=None):
     else:
         paylasim = {
             "kapsam": "filtre-yok",
+            "kapsamdaki_eser": int(counts["books"]),
             "paylasilabilir_eser": int(counts["books"]),
             "disarida": 0,
             "disarida_neden": {},
             "not": ("uyarı: kimlikler.json " + ("yok" if paylasim_durum == "yok" else "okunamadı/boş") +
-                    " — paylaşım filtresi uygulanamadı; bu paket tüm yerel eserleri içerir. " + PAYLASIM_NOT),
+                    " — '--kapsam acik' filtresi uygulanamadı; bu paket tüm yerel eserleri içerir. " + PAYLASIM_NOT),
         }
 
     layers = {

@@ -13,12 +13,23 @@ Komutlar:
   onayla    Onay kuyruğu: belirsiz → kisisel|acik|reddet (gerekçe zorunlu)
   rapor     rapor.md/durum.json/CSV/kuyruğu yeniden üret
   kaynaklar Kayıtlı adaptörler + kota
+  toplu     Toplu ithalat: DOI/arXiv/URL listesi, BibTeX, RIS, CSV → kayıt + (--indir) indirme
+  url       Tek URL ithalatı (doğrudan PDF/EPUB/TXT/XML adayı)
+  klasor    Yerel klasörü gelen/ (inbox) kutusuna kopyala
   temizle   Sahipsiz .part artıkları / eski iş klasörleri
+
+D27 (lisans bilgi amaçlı): varsayılan kaynaklar = tüm yasal adaptörler (21); lisans/koşul etiketi
+indirmeyi engellemez (tek engel kara liste + güvenlik). Eski "yalnız açık" davranış --yalniz-acik'tedir.
 
 Örnekler:
   python scripts/kaynak_topla.py ara "microplastics" --limit 10
-  python scripts/kaynak_topla.py topla "microplastics" --kaynak openalex,crossref,arxiv,europepmc,doaj,openlibrary,archive,zenodo,datacite --limit 30 --indir --indirme-limiti 10
+  python scripts/kaynak_topla.py topla "microplastics" --kaynak openalex,crossref,arxiv,europepmc,doaj --limit 30 --indir --indirme-limiti 10
   python scripts/kaynak_topla.py topla "yaw damper" --kaynak arxiv,europepmc --limit 5 --indir --json
+  python scripts/kaynak_topla.py topla "microplastics" --limit 10 --indir --indirme-limiti 5
+  python scripts/kaynak_topla.py toplu listem.csv --tur csv --indir
+  python scripts/kaynak_topla.py toplu kaynaklar.bib --indir
+  python scripts/kaynak_topla.py url https://example.org/a.pdf --indir
+  python scripts/kaynak_topla.py klasor ./belgelerim --petek <petek>
   python scripts/kaynak_topla.py onayla --job <job-id> --id <kayit-id> --kosul kisisel --not "gerekçe"
 """
 from __future__ import annotations
@@ -33,7 +44,7 @@ if _SCRIPTS not in sys.path:
     sys.path.insert(0, _SCRIPTS)
 
 import kaynak_veri as kv  # noqa: E402
-from kaynak_toplama import SURUM, akis  # noqa: E402
+from kaynak_toplama import SURUM, akis, toplu  # noqa: E402
 from kaynak_toplama import adaptorler as adp  # noqa: E402
 from kaynak_toplama import rapor as rp  # noqa: E402
 from kaynak_toplama.ayarlar import ayarlari_yukle, maskele_metin  # noqa: E402
@@ -58,13 +69,14 @@ def _yaz_hata(metin):
 def _ortak_argumanlar(p: argparse.ArgumentParser) -> None:
     p.add_argument("konu", nargs="?", help="Araştırma konusu / sorgu")
     p.add_argument("--kaynak", default=None,
-                   help="Virgülle kaynak listesi (varsayılan: 9 P0 kaynağı; 'hepsi' = özel olmayan tüm yasal adaptörler)")
+                   help="Virgülle kaynak listesi (varsayılan: tüm yasal adaptörler (21); 'hepsi' = tümü, özel dahil)")
     p.add_argument("--limit", type=int, default=10, help="Kaynak başına en fazla kayıt (1-200; varsayılan 10)")
     p.add_argument("--yil", default=None, help="Yıl veya aralık: 2020 ya da 2015-2026")
     p.add_argument("--yil-min", type=int, default=None, help="En küçük yayın yılı")
     p.add_argument("--yil-max", type=int, default=None, help="En büyük yayın yılı")
-    p.add_argument("--dil", default=None, help="Dil kodu (tr, en ...)")
-    p.add_argument("--tur", default=None, help="Tür listesi: article,book,book_chapter,preprint,report,dataset,software,thesis")
+    p.add_argument("--dil", default=None, help="Dil kodu (tr, en ...); Wikisource dil uç noktasını seçer")
+    p.add_argument("--tur", default=None,
+                   help="Tür listesi (12 tür): article,book,book_chapter,preprint,dataset,software,report,thesis,standard,text,image,other")
     p.add_argument("--oa", action="store_true", help="Yalnız açık erişim işaretli kayıtlar")
     p.add_argument("--min-atif", type=int, default=None, help="En az atıf sayısı")
     p.add_argument("--es-anlamli", action="append", default=[], help="Ek arama ifadesi (tekrarlanabilir; virgülle çoklu)")
@@ -78,6 +90,7 @@ def _ortak_argumanlar(p: argparse.ArgumentParser) -> None:
     p.add_argument("--zenginlestirme-yok", action="store_true", help="Unpaywall/IA/PMC zenginleştirmesini kapat")
     p.add_argument("--onbellek-yok", action="store_true", help="HTTP önbelleğini kullanma")
     p.add_argument("--json", action="store_true", dest="json_cikti", help="Makine-okunur JSON çıktısı")
+    p.add_argument("--json-tam", action="store_true", dest="json_tam", help="JSON çıktısında tüm kayıtları ver (ilk 20 kırpması yok)")
 
 
 def _ortak_degerler(a) -> dict:
@@ -182,9 +195,10 @@ def cmd_ara(a) -> int:
                 "kisisel": sum(1 for k in kayitlar if k.kosul == "kisisel"),
                 "belirsiz": sum(1 for k in kayitlar if k.kosul == "belirsiz")}
     if a.json_cikti:
+        gosterilecek = kayitlar if getattr(a, "json_tam", False) else kayitlar[:20]
         _yaz(json.dumps(_json_temizle({
             "tamam": True, "sorgu": sonuc["sorgu"], "kaynaklar": kds, "sayaclar": sayaclar,
-            "kayitlar": [_kayit_ozeti(k) for k in kayitlar[:20]], "toplam_tekil": len(kayitlar),
+            "kayitlar": [_kayit_ozeti(k) for k in gosterilecek], "toplam_tekil": len(kayitlar),
             "uyarilar": sonuc["uyarilar"], "sure_ms": sonuc["sure_ms"]}), ensure_ascii=False, indent=1))
         return 0
     _konsol_ozet(sonuc["sorgu"], kds, sayaclar, sonuc["uyarilar"])
@@ -210,11 +224,12 @@ def cmd_topla(a) -> int:
         manifest_onerisi_et=bool(a.manifest_onerisi), petek_senkron=bool(a.petek_senkron), grind=bool(a.grind),
         ek=kw["ek"], onbellek=kw["onbellek"])
     if a.json_cikti:
+        gosterilecek = sonuc["kayitlar"] if getattr(a, "json_tam", False) else sonuc["kayitlar"][:20]
         _yaz(json.dumps(_json_temizle({
             "tamam": True, "job_id": sonuc["job_id"], "is_dir": sonuc["is_dir"], "sorgu": sonuc["sorgu"],
             "kaynaklar": sonuc["kaynaklar"], "sayaclar": sonuc["sayaclar"], "ciktilar": sonuc["ciktilar"],
             "uyarilar": sonuc["uyarilar"],
-            "kayitlar": [_kayit_ozeti(k) for k in sonuc["kayitlar"][:20]],
+            "kayitlar": [_kayit_ozeti(k) for k in gosterilecek], "toplam_tekil": len(sonuc["kayitlar"]),
         }), ensure_ascii=False, indent=1))
         return 0
     _konsol_ozet(sonuc["sorgu"], sonuc["kaynaklar"], sonuc["sayaclar"], sonuc["uyarilar"],
@@ -303,6 +318,78 @@ def cmd_kaynaklar(a) -> int:
     return 0
 
 
+def _toplu_yazdir(sonuc: dict, json_tam: bool = False) -> None:
+    """toplu/url/klasor sonucunu konsola (ya da --json ile) yazar."""
+    _yaz(f"Toplu ithalat: iş {sonuc.get('job_id')} · klasör: {sonuc.get('is_dir')}")
+    if sonuc.get("kok"):
+        _yaz(f"  Kaynak klasör: {sonuc['kok']} → gelen/: {sonuc.get('gelen_dir')}")
+        _yaz(f"  Kopyalanan: {sonuc.get('kopyalanan', 0)} · atlanan: {len(sonuc.get('atlanan') or [])}")
+        for x in (sonuc.get("atlanan") or [])[:10]:
+            _yaz(f"    - atlandı: {x.get('dosya')} ({x.get('neden')})")
+    else:
+        _yaz(f"  Girdi: {sonuc.get('girdi', 0)} · çözülen kayıt: {sonuc.get('cozulen', 0)} · atlanan: {sonuc.get('atlanan', 0)}")
+    for k in (sonuc.get("kayitlar") or []):
+        _yaz(_kisa_kayit_satiri(1, k) + (f" → {k.durum}" if k.durum else ""))
+    for r in (sonuc.get("indirme_sonuclari") or []):
+        _yaz(f"  - {(r.get('baslik') or r.get('id') or '')[:70]}: {r.get('durum')}"
+             + (f" ({r.get('neden')})" if r.get("neden") else "")
+             + (f" → gelen/{r.get('dosya_adi')}" if r.get("dosya_adi") else ""))
+    for h in (sonuc.get("hatalar") or [])[:10]:
+        _yaz(f"  ! atlandı: {str(h.get('ham') or h.get('deger') or '')[:80]} — {h.get('neden')}")
+    for u in (sonuc.get("uyarilar") or []):
+        _yaz(f"  ! {u}")
+    if sonuc.get("grind"):
+        _yaz(f"Grind: {sonuc['grind']}")
+    _yaz("Çıktılar: " + " | ".join(f"{k}: {v}" for k, v in (sonuc.get("ciktilar") or {}).items()))
+
+
+def _toplu_json_ozet(sonuc: dict, json_tam: bool = False) -> dict:
+    kayitlar = sonuc.get("kayitlar") or []
+    gosterilecek = kayitlar if json_tam else kayitlar[:20]
+    return _json_temizle({
+        "tamam": bool(sonuc.get("tamam", True)), "job_id": sonuc.get("job_id"), "is_dir": sonuc.get("is_dir"),
+        "girdi": sonuc.get("girdi"), "cozulen": sonuc.get("cozulen"), "atlanan": sonuc.get("atlanan"),
+        "kopyalanan": sonuc.get("kopyalanan"), "gelen_dir": sonuc.get("gelen_dir"),
+        "hatalar": sonuc.get("hatalar") or [], "atlanan_dosyalar": sonuc.get("atlanan") or [],
+        "kayitlar": [_kayit_ozeti(k) for k in gosterilecek], "toplam_tekil": len(kayitlar),
+        "indirme_sonuclari": [{kk: vv for kk, vv in r.items()} for r in (sonuc.get("indirme_sonuclari") or [])],
+        "sayaclar": sonuc.get("sayaclar"), "ciktilar": sonuc.get("ciktilar"), "uyarilar": sonuc.get("uyarilar"),
+        "grind": sonuc.get("grind"),
+    })
+
+
+def cmd_toplu(a) -> int:
+    ay = ayarlari_yukle()
+    sonuc = toplu.toplu_isle(dosya=a.dosya, tur=a.tur, indir=bool(a.indir), cikti=a.cikti, petek=a.petek,
+                             grind=bool(a.grind), eposta=a.eposta, ayarlar=ay)
+    if a.json_cikti:
+        _yaz(json.dumps(_toplu_json_ozet(sonuc, getattr(a, "json_tam", False)), ensure_ascii=False, indent=1))
+        return 0
+    _toplu_yazdir(sonuc, getattr(a, "json_tam", False))
+    return 0
+
+
+def cmd_url(a) -> int:
+    ay = ayarlari_yukle()
+    sonuc = toplu.url_isle(a.url, baslik=a.baslik, indir=bool(a.indir), cikti=a.cikti, eposta=a.eposta, ayarlar=ay)
+    if a.json_cikti:
+        _yaz(json.dumps(_toplu_json_ozet(sonuc, getattr(a, "json_tam", False)), ensure_ascii=False, indent=1))
+        return 0
+    _toplu_yazdir(sonuc)
+    return 0
+
+
+def cmd_klasor(a) -> int:
+    ay = ayarlari_yukle()
+    sonuc = toplu.klasor_isle(a.yol, petek=a.petek, grind=bool(a.grind), cikti=a.cikti, job_id=a.job_id,
+                              yinelemeli=bool(a.yinelemeli), ayarlar=ay)
+    if a.json_cikti:
+        _yaz(json.dumps(_toplu_json_ozet(sonuc, getattr(a, "json_tam", False)), ensure_ascii=False, indent=1))
+        return 0
+    _toplu_yazdir(sonuc)
+    return 0
+
+
 def cmd_temizle(a) -> int:
     if not a.part and not a.isler:
         a.part = True
@@ -326,11 +413,13 @@ def _ayristirici() -> argparse.ArgumentParser:
 
     p_top = sub.add_parser("topla", help="Ara + (isteğe bağlı) indir + gelen/ teslim + raporlar")
     _ortak_argumanlar(p_top)
-    p_top.add_argument("--indir", action="store_true", help="Uygun kayıtların açık dosyalarını gelen/ kutusuna indir")
+    p_top.add_argument("--indir", action="store_true",
+                       help="Kayıtların dosya adaylarını gelen/ kutusuna indir (lisans etiketi engel değil; kara liste engeller)")
     p_top.add_argument("--indirme-limiti", type=int, default=10, help="En fazla başarılı/mevcut dosya (varsayılan 10; 0 = sınırsız)")
     p_top.add_argument("--cikti", default=None, help="İş klasörü (varsayılan: <kaynak_dir>/isler/<job-id>)")
     p_top.add_argument("--petek", default=None, help="İlgili KOVAN petek yolu (senkron/grind için)")
-    p_top.add_argument("--yalniz-acik", action="store_true", help="Yalnız kosul=acik kayıtları indir (kisisel/belirsiz inmez)")
+    p_top.add_argument("--yalniz-acik", action="store_true",
+                       help="Eski davranış: yalnız acik/kisisel iner, belirsiz inmez (varsayılan: lisans etiketi engel değil, tüm adaylar)")
     p_top.add_argument("--ham-sakla", action="store_true", help="XML→MD dönüşümünde ham XML'i iş klasöründe ham/ altına sakla")
     p_top.add_argument("--kimlik-zorunlu", action="store_true", help="PDF başlık uyumu doğrulanmazsa reddet")
     p_top.add_argument("--eski-csv", default=None, help="Doğrulanmış PDF'leri eski 13 sütunlu kuyruk CSV'sine aktar")
@@ -344,7 +433,7 @@ def _ayristirici() -> argparse.ArgumentParser:
     p_ind.add_argument("--job", required=True, help="İş kimliği veya iş klasörü")
     p_ind.add_argument("--id", dest="kayit_id", default=None, help="Yalnız bu kayıt id'si")
     p_ind.add_argument("--indirme-limiti", type=int, default=None, help="En fazla başarılı/mevcut dosya")
-    p_ind.add_argument("--yalniz-acik", action="store_true")
+    p_ind.add_argument("--yalniz-acik", action="store_true", help="Eski davranış: yalnız acik/kisisel iner")
     p_ind.add_argument("--kimlik-zorunlu", action="store_true")
     p_ind.add_argument("--json", action="store_true", dest="json_cikti")
     p_ind.set_defaults(fn=cmd_indir)
@@ -352,7 +441,7 @@ def _ayristirici() -> argparse.ArgumentParser:
     p_dev = sub.add_parser("devam", help="Yarım kalan işi sürdür")
     p_dev.add_argument("--job", required=True)
     p_dev.add_argument("--indirme-limiti", type=int, default=None)
-    p_dev.add_argument("--yalniz-acik", action="store_true")
+    p_dev.add_argument("--yalniz-acik", action="store_true", help="Eski davranış: yalnız acik/kisisel iner")
     p_dev.add_argument("--kimlik-zorunlu", action="store_true")
     p_dev.add_argument("--json", action="store_true", dest="json_cikti")
     p_dev.set_defaults(fn=cmd_devam)
@@ -362,7 +451,8 @@ def _ayristirici() -> argparse.ArgumentParser:
     p_on.add_argument("--id", dest="kayit_id", required=True, help="Kayıt id'si (sonuclar.jsonl içindeki id)")
     p_on.add_argument("--kosul", required=True, choices=["kisisel", "acik", "reddet"])
     p_on.add_argument("--not", dest="not_", required=True, help="Gerekçe (zorunlu)")
-    p_on.add_argument("--kanit-url", default=None, help="acik onayı için lisans kanıtı http(s) URL (zorunlu)")
+    p_on.add_argument("--kanit-url", default=None,
+                      help="acik onayı için isteğe bağlı lisans kanıtı http(s) URL (verilirse kara liste dışı olmalı)")
     p_on.add_argument("--indir", action="store_true", help="Onaydan sonra kaydı indirmeyi dene")
     p_on.add_argument("--json", action="store_true", dest="json_cikti")
     p_on.set_defaults(fn=cmd_onayla)
@@ -375,6 +465,40 @@ def _ayristirici() -> argparse.ArgumentParser:
     p_kay = sub.add_parser("kaynaklar", help="Kayıtlı adaptörler ve kota")
     p_kay.add_argument("--json", action="store_true", dest="json_cikti")
     p_kay.set_defaults(fn=cmd_kaynaklar)
+
+    p_tpl = sub.add_parser("toplu", help="Toplu ithalat: DOI/arXiv/URL listesi, BibTeX, RIS, CSV")
+    p_tpl.add_argument("dosya", help="Girdi dosyası (DOI/arXiv/URL listesi, .bib, .ris, .csv; '-' = stdin)")
+    p_tpl.add_argument("--tur", default=None, choices=list(toplu.TURLER),
+                       help="Girdi türü (varsayılan: uzantı/içerikten otomatik)")
+    p_tpl.add_argument("--indir", action="store_true", help="Çözülen kayıtların dosya adaylarını gelen/ kutusuna indir")
+    p_tpl.add_argument("--cikti", default=None, help="İş klasörü (varsayılan: <kaynak_dir>/isler/toplu-...)")
+    p_tpl.add_argument("--petek", default=None, help="İlgili KOVAN petek yolu (--grind için)")
+    p_tpl.add_argument("--grind", action="store_true", help="İndirme sonrası kovan_grind.py --once çalıştır (--petek gerekir)")
+    p_tpl.add_argument("--eposta", default=None, help="İletişim e-postası (Unpaywall / polite pool)")
+    p_tpl.add_argument("--json", action="store_true", dest="json_cikti")
+    p_tpl.add_argument("--json-tam", action="store_true", dest="json_tam")
+    p_tpl.set_defaults(fn=cmd_toplu)
+
+    p_urlp = sub.add_parser("url", help="Tek URL ithalatı (doğrudan PDF/EPUB/TXT/XML adayı)")
+    p_urlp.add_argument("url", help="http(s) doğrudan dosya adresi")
+    p_urlp.add_argument("--baslik", default=None, help="Kayıt başlığı (varsayılan: dosya adı/URL)")
+    p_urlp.add_argument("--indir", action="store_true", help="Dosyayı gelen/ kutusuna indir")
+    p_urlp.add_argument("--cikti", default=None)
+    p_urlp.add_argument("--eposta", default=None)
+    p_urlp.add_argument("--json", action="store_true", dest="json_cikti")
+    p_urlp.add_argument("--json-tam", action="store_true", dest="json_tam")
+    p_urlp.set_defaults(fn=cmd_url)
+
+    p_kls = sub.add_parser("klasor", help="Yerel klasörü gelen/ (inbox) kutusuna kopyala")
+    p_kls.add_argument("yol", help="Yerel klasör yolu")
+    p_kls.add_argument("--petek", default=None, help="İlgili KOVAN petek yolu (--grind için)")
+    p_kls.add_argument("--grind", action="store_true", help="Kopyalama sonrası kovan_grind.py --once çalıştır")
+    p_kls.add_argument("--yinelemeli", action="store_true", help="Alt klasörleri de tara")
+    p_kls.add_argument("--cikti", default=None)
+    p_kls.add_argument("--job-id", dest="job_id", default=None)
+    p_kls.add_argument("--json", action="store_true", dest="json_cikti")
+    p_kls.add_argument("--json-tam", action="store_true", dest="json_tam")
+    p_kls.set_defaults(fn=cmd_klasor)
 
     p_tem = sub.add_parser("temizle", help="Sahipsiz .part artıkları / eski iş klasörleri")
     p_tem.add_argument("--part", action="store_true", help="gelen/*.part artıklarını sil")

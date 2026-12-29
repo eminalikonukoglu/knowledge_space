@@ -359,6 +359,56 @@ class YarimKalanTest(Temel):
         self._durum_yaz(bozuk)
         self.assertTrue(oi.yarim_kalmis_mi(self.space))
 
+    def test_eksik_asamalar(self):
+        # dosya yok → []
+        self.assertEqual(oi.eksik_asamalar(self.space), [])
+        self._tam_yap()
+        self.assertEqual(oi.eksik_asamalar(self.space), [])
+        self._durum_yaz({"intake": {"ok": True}, "verify": {"ok": True}})
+        self.assertEqual(oi.eksik_asamalar(self.space), ["convert", "vector", "graph", "norm", "cards", "pack"])
+        bozuk = {a: {"ok": True} for a in oi.ASAMA_SIRASI}
+        bozuk["graph"] = {"ok": False, "note": "hata"}
+        self._durum_yaz(bozuk)
+        self.assertEqual(oi.eksik_asamalar(self.space), ["graph"])
+        self._durum_yaz({})
+        self.assertEqual(oi.eksik_asamalar(self.space), [])
+
+    def test_tek_tur_eksik_asamalari_stages_ile_calistirir(self):
+        self._dosya("a.pdf")
+        self._durum_yaz({"intake": {"ok": True}, "verify": {"ok": True}})
+
+        def grind(komut):
+            (self.inbox / "a.pdf").unlink()
+            # kovan_grind.write_status yalnız o turda koşan aşamaları yazar
+            self._durum_yaz({"convert": {"ok": True}, "vector": {"ok": True}, "graph": {"ok": True},
+                             "norm": {"ok": True}, "cards": {"ok": True}, "pack": {"ok": True},
+                             "status": {"ok": True}})
+            return (0, "ok", "")
+
+        self.calistirici.davranis = {"kovan_grind.py": grind, "korpus_paketi.py": self._korpus_zip_uret}
+        o = self._isleyici()
+        r = o.tek_tur()
+        self.assertTrue(r["tamam"], r)
+        grind_c = [c for c in self.calistirici.cagrilar if c["ad"] == "kovan_grind.py"][0]
+        i = grind_c["komut"].index("--stages")
+        self.assertEqual(grind_c["komut"][i + 1], "convert,vector,graph,norm,cards,pack,status")
+        # kısmi koşudan sonra önceki ok aşamalar (intake, verify) korunur; yarım tur algısı biter
+        self.assertEqual(oi.eksik_asamalar(self.space), [])
+        self.assertFalse(oi.yarim_kalmis_mi(self.space))
+        st = json.loads((self.space / "outputs" / "logs" / "grind_status.json").read_text(encoding="utf-8"))
+        self.assertTrue(all(st["stages"][a]["ok"] for a in oi.ASAMA_SIRASI))
+
+    def test_tek_tur_tam_status_stages_eklemez(self):
+        self._dosya("a.pdf")
+        self._tam_yap()
+        self.calistirici.davranis = {"kovan_grind.py": lambda k: ((self.inbox / "a.pdf").unlink(), (0, "ok", ""))[1]}
+        o = self._isleyici(otomatik_korpus=False)
+        r = o.tek_tur()
+        self.assertTrue(r["tamam"], r)
+        komut = self.calistirici.cagrilar[0]["komut"]
+        self.assertNotIn("--stages", komut)
+        self.assertIn("--stage-timeout", komut)
+
     def test_tek_tur_zorla_inbox_bos(self):
         self._durum_yaz({"intake": {"ok": True}, "verify": {"ok": True}})
         self.calistirici.davranis = {"kovan_grind.py": lambda k: (self._tam_yap(), (0, "ok", ""))[1],

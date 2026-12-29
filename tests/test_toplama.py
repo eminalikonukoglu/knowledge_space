@@ -374,8 +374,9 @@ class OtonomTestleri(Temel):
         self.assertEqual(k.adlar(), ["kovan_grind.py", "space_pack.py", "korpus_paketi.py"])
         self.assertEqual([c[1] for c in k.cagrilar], [3600, 600, 900])
         grind = k.cagrilar[0][0]
+        # S-7: iç aşama zaman aşımı (--stage-timeout) dış süreyle birlikte geçirilir; eksik aşama yokken --stages yoktur.
         self.assertEqual(grind, [sys.executable, str(sd / "kovan_grind.py"), "--space", str(self.sp),
-                                 "--inbox", str(self.sp / "inbox"), "--once"])
+                                 "--inbox", str(self.sp / "inbox"), "--once", "--stage-timeout", "3600"])
         self.assertEqual(k.cagrilar[1][0], [sys.executable, str(sd / "space_pack.py"), str(self.sp)])
         self.assertEqual(k.cagrilar[2][0], [sys.executable, str(sd / "korpus_paketi.py"), "--space", str(self.sp),
                                              "--eksikleri-atla"])
@@ -494,6 +495,25 @@ class OtonomTestleri(Temel):
         self.assertIsNone(t._otonom_is)
         self.assertEqual(k.cagrilar, [])
         self.assertIsNone(t.durum()["otonom"])
+
+    def test_otonom_komutlar_stage_timeout_ve_eksik_asamalar(self):
+        t = self._top()
+        k = t._otonom_komutlar()
+        grind = k["grind"][0]
+        # grind_status yokken: --stage-timeout var, --stages yok (komut eskisiyle aynı + stage-timeout)
+        self.assertEqual(grind[grind.index("--stage-timeout") + 1], str(int(tp.OTONOM_SURE["grind"])))
+        self.assertNotIn("--stages", grind)
+        logs = self.sp / "outputs" / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        # yarım tur: yalnız eksik aşamalar (+ status) koşar
+        (logs / "grind_status.json").write_text(
+            json.dumps({"stages": {"intake": {"ok": True}, "verify": {"ok": True}}}), encoding="utf-8")
+        grind = t._otonom_komutlar()["grind"][0]
+        self.assertEqual(grind[grind.index("--stages") + 1], "convert,vector,graph,norm,cards,pack,status")
+        # tam tur: --stages eklenmez
+        tam = {a: {"ok": True} for a in ("intake", "verify", "convert", "vector", "graph", "norm", "cards", "pack")}
+        (logs / "grind_status.json").write_text(json.dumps({"stages": tam}), encoding="utf-8")
+        self.assertNotIn("--stages", t._otonom_komutlar()["grind"][0])
 
     def test_yeni_is_otonomu_sifirlar(self):
         k = SahteKomut()
@@ -759,6 +779,68 @@ class PdfDisiIndirmeTestleri(Temel):
         self.assertEqual(self._bul(t)["Yaw Damper Design"]["durum"], "teslim")
         self.assertTrue((self.sp / "inbox" / "yaw-damper-design.docx").is_file())
         self.assertEqual([p.name for p in (self.sp / "inbox").iterdir()], ["yaw-damper-design.docx"])
+
+
+class LisanssizIndirmeVePuanlamaTestleri(Temel):
+    """D27: lisans/kullanım etiketi indirme engeli değil; _puanla özeti 600 karaktere kadar ister."""
+
+    def test_belirsiz_ve_kisisel_adaylar_da_iner(self):
+        self.eserler = [
+            _eser(1, "Yaw Damper Design", "Ann Smith", "acik"),
+            _eser(4, "Dutch Roll Analysis", "Bob Jones", "belirsiz"),
+            _eser(5, "Phugoid Kisisel", "Cem Kaya", "kisisel"),
+        ]
+        self.icerik = {"1": "Yaw Damper Design by Ann Smith",
+                       "4": "Dutch Roll Analysis by Bob Jones",
+                       "5": "Phugoid Kisisel by Cem Kaya"}
+        t = self._top('{"1": 3, "2": 3, "3": 3}')
+        b = self._tara(t)
+        self.assertEqual({k: (v["durum"], v["kullanim"]) for k, v in b.items()}, {
+            "Yaw Damper Design": ("aday", "acik"),
+            "Dutch Roll Analysis": ("aday", "belirsiz"),
+            "Phugoid Kisisel": ("aday", "kisisel")})
+        t.indir([v["id"] for v in b.values()])
+        t.bekle(20)
+        son = {c["eser"]: (c["durum"], c["kullanim"]) for c in t.durum()["bulunanlar"]}
+        self.assertEqual(son["Yaw Damper Design"], ("teslim", "acik"))
+        self.assertEqual(son["Dutch Roll Analysis"], ("teslim", "belirsiz"))
+        self.assertEqual(son["Phugoid Kisisel"], ("teslim", "kisisel"))
+        self.assertEqual(sorted(p.name for p in (self.sp / "inbox").iterdir()),
+                         ["dutch-roll-analysis.pdf", "phugoid-kisisel.pdf", "yaw-damper-design.pdf"])
+        kim = json.loads((self.sp / "kimlikler.json").read_text(encoding="utf-8"))["eserler"]
+        self.assertEqual({k: kim[k]["kullanim"] for k in ("yaw-damper-design", "dutch-roll-analysis", "phugoid-kisisel")},
+                         {"yaw-damper-design": "acik", "dutch-roll-analysis": "belirsiz",
+                          "phugoid-kisisel": "kisisel"})
+
+    def test_elle_durumundaki_belirsiz_aday_yeniden_indirilince_iner(self):
+        self.eserler = [self.eserler[4]]     # Dutch Roll Analysis (kullanim: belirsiz)
+        self.icerik = {}
+        t = self._top('{"1": 3}')
+        b = self._tara(t)
+        cid = b["Dutch Roll Analysis"]["id"]
+        t.indir([cid])
+        t.bekle(20)
+        self.assertEqual({c["durum"] for c in t.durum()["bulunanlar"]}, {"elle"})
+        self.assertFalse((self.sp / "inbox").exists())
+        # elle (indirilemedi) durumundaki aday, kaynak gelince yine seçilebilir (kullanım belirsiz olsa da)
+        self.icerik = {"4": "Dutch Roll Analysis by Bob Jones"}
+        t.indir([cid])
+        t.bekle(20)
+        son = {c["eser"]: (c["durum"], c["kullanim"]) for c in t.durum()["bulunanlar"]}
+        self.assertEqual(son["Dutch Roll Analysis"], ("teslim", "belirsiz"))
+        self.assertTrue((self.sp / "inbox" / "dutch-roll-analysis.pdf").is_file())
+
+    def test_puanla_ozeti_600_karaktere_kadar_ister(self):
+        t = self._top('{"1": 3}')
+        t.v["aktif"] = {"konu": "Yaw damper", "konular": KONULAR, "anahtar_kelimeler": [],
+                        "adimlar": {a: {"durum": "bekliyor"} for a in tp.ADIMLAR}}
+        c = _eser(9, "Uzun Ozetli Calisma", "Ann Smith", "belirsiz")
+        c["ozet"] = "a" * 550 + "ISARET_550" + "b" * 300
+        t._puanla([c])
+        prompt = t._llm.gelen[-1]
+        self.assertIn("ISARET_550", prompt)            # 200 sınırında kesilseydi görünmezdi
+        self.assertNotIn("b" * 100, prompt)            # 600'den sonrası istenmez
+        self.assertEqual(c["puan"], 3)
 
 
 class AraArxivTest(unittest.TestCase):

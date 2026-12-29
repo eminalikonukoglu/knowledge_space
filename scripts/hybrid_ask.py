@@ -698,8 +698,9 @@ def graf_komsu_kartlari(q, cevrilmis=None, root=None, dogrudan_k=GRAF_KART_K, ko
     Terimler: cevrilmis Ingilizce terimler + orijinal sorgu tokenlari (>=3 harf, stopword haric).
     - Dogrudan kart: adi terimlerle ortusen kartlar (tam ad eslesmesi one).
     - Komsu kart: graph_edges_clean.jsonl'da secili kartin komsusu olan varliklarin kartlari.
-    Kartlarin kaynak kitaplari ("books") korunur; kimlikler.json'da kisisel/belirsiz
-    isaretli kitaba dayanan kartlar elenir.
+    Kartlarin kaynak kitaplari ("books") korunur; varsayilan kapsam tum (D28) oldugu icin kart
+    elenmez. KOVAN_CEVAP_KAPSAM=acik-only iken kimlikler.json'da kisisel/belirsiz isaretli
+    kitaba dayanan kartlar elenir (ask_kovan.kullanilamaz_eserler).
     """
     kok = Path(root) if root is not None else ROOT
     p, idx = _kart_indeksi(kok)
@@ -1003,7 +1004,8 @@ def ask_hibrit(q, motor=None, root=None):
     cfg_uyari = "; ".join(_ayarlar(kok).get("uyarilar") or []) or None
     mod_uyari = "; ".join(x for x in (mod_uyari, cfg_uyari) if x) or None
     hits, ret_s = retrieve_kovan(q)
-    # kimlikler.json: kisisel/belirsiz eserler adaylardan cikarilir (dosya yoksa filtre yok)
+    # kapsam (D27/D28): varsayilan tum -> filtre yok. KOVAN_CEVAP_KAPSAM=acik-only iken
+    # ask_kovan.kullanilamaz_eserler kisisel/belirsiz eserleri dondurur ve adaylar filtrelenir.
     try:
         import ask_kovan as ak
         dis = ak.kullanilamaz_eserler(kok)

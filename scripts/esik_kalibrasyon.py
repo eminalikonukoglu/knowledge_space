@@ -47,6 +47,7 @@ Eski `eval/questions.yaml` (30 soru) yalniz gerileme testidir; `--questions` ile
 Kullanim
 --------
   py esik_kalibrasyon.py                         (tam kosu; GPU; ~3-5 dk)
+  py esik_kalibrasyon.py --petek difuzyon-modelleri   (hedef petek; D36: her petek ayrı eşik)
   py esik_kalibrasyon.py --limit 5 --out x.json  (hizli deneme: ilk 5 + ilk 5)
   py esik_kalibrasyon.py --queries "soru" --out x.json
   py esik_kalibrasyon.py --md rapor.md           (JSON + markdown ozet)
@@ -486,8 +487,45 @@ def markdown_rapor(s):
     return "\n".join(L) + "\n"
 
 
+def _argv_petek(argv):
+    """argv içinden --petek/--space değerini bulur (argparse öncesi; None: verilmemiş)."""
+    argv = list(argv or [])
+    deger = None
+    for i, a in enumerate(argv):
+        if a in ("--petek", "--space") and i + 1 < len(argv):
+            deger = argv[i + 1]
+        elif a.startswith("--petek=") or a.startswith("--space="):
+            deger = a.split("=", 1)[1]
+    return deger
+
+
+def petek_ayarla(argv=None):
+    """--petek/--space: KOVAN_SPACE'i ayarlar ve modül ROOT/varsayılan yollarını günceller.
+
+    ask_kovan/hybrid_ask bu betikte tembel import edilir; env importtan önce set edilirse onlar da
+    aynı peteği kullanır (D36: her petek kendi ayar/sınav seti ve eşiğiyle kalibre edilir).
+    Dönen: seçilen petek Path ya da None (--petek verilmedi → değişiklik yok).
+    """
+    global ROOT, OUT_VARSAYILAN, EVAL_MD_VARSAYILAN, SORULAR_VARSAYILAN
+    deger = _argv_petek(sys.argv[1:] if argv is None else argv)
+    if not deger:
+        return None
+    import os
+    petek = kp.space_root(str(deger)).resolve()
+    os.environ["KOVAN_SPACE"] = str(petek)
+    ROOT = petek
+    OUT_VARSAYILAN = petek / "outputs" / "logs" / "esik_kalibrasyon.json"
+    EVAL_MD_VARSAYILAN = petek / "outputs" / "testler" / "hibrit_eval.md"
+    SORULAR_VARSAYILAN = varsayilan_sorular_yolu()
+    return petek
+
+
 def main(argv=None):
+    petek_ayarla(sys.argv[1:] if argv is None else argv)
     ap = argparse.ArgumentParser(description="KOVAN hibrit yonlendirici rr esigi otomatik kalibrasyonu")
+    ap.add_argument("--petek", "--space", dest="petek", default=None,
+                    help="hedef petek (ad ya da klasör yolu; varsayılan: KOVAN_SPACE / kovan_paths.space_root); "
+                         "eşik ve ayar seti bu peteğe göre belirlenir")
     ap.add_argument("--out", default=None, help=f"JSON cikti (varsayilan: {OUT_VARSAYILAN})")
     ap.add_argument("--md", default=None, help="opsiyonel markdown rapor dosyasi")
     ap.add_argument("--limit", type=int, default=None,

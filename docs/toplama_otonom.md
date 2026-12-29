@@ -398,3 +398,41 @@ Paylaş'ta "Yeniden üret" hata veriyordu (aşağıda 6).
 - `saglik.llm_harici`: `.env`'den `KOVAN_LLM_API_KEY` okunur (`toplama._llm_harici_mi`) → panelde yanlış negatif bitti.
 - Testler: toplama/köprü/otonom hedefli 298 test + panel 57 test OK (13 yeni test). Panelde etkili olması için
   panelin yeniden başlatılması gerekir.
+
+
+---
+
+## 11. Her Şeyi Çek güncellemesi (29 Ara 2026)
+
+**Karar:** D27–D35 ("lisansı falan boşver, motor her şeyi çekebilmeli"); plan
+`knowledge_space/analiz_5ajan/GUNCELLEME_PLANI_5AJAN_2026-12-29.md`. Lisans etiketi artık yalnız bilgi
+amaçlıdır → [lisans_bilgi_karari.md](lisans_bilgi_karari.md).
+
+- **Panel ↔ CLI köprüsü (S-4 / D31):** `toplama_kopru._ek_adaptor_kaynaklari()` CLI
+  `kaynak_toplama.adaptorler.ADAPTORLER` listesini dinamik dolaşır: özel `openalex`, `biorxiv`,
+  `hathitrust` dışındaki tüm adaptörler panele köprülenir (anahtar isteyenler — CORE, Semantic Scholar,
+  Google Books — yalnız `.env`'de anahtarı varsa denenir). `kaynaklar()` sırası: DOAJ, HuggingFace,
+  [dinamik CLI adaptörleri], (OpenAlex anahtarlıysa). Sonuç: panel **17–19 kaynak** dener (CLI'nin
+  anahtarsız adaptörleri + anahtarlılar; `OPENALEX_API_KEY` varsa +1). Kapsam testi:
+  `set(panel adları) ⊇ set(ADAPTORLER) - {"openalex", "biorxiv", "hathitrust"}`.
+- **Lisans etiketi bilgi (D27/S-1):** `toplama.indir()` seçimi lisanstan bağımsızdır
+  (`durum in ("aday", "elle")`); `kullanim` etiketi yazılmaya devam eder; panelde "uygun" = `durum == "aday"`.
+  Belirsiz/kişisel lisanslı aday da iner; tek engel kara liste + güvenliktir (DRM/paywall/captcha aynen yok).
+- **Kapsam `tum` (D28/S-3):** Collecting'in ürettiği `gelen/` → grind → `space_pack` → `korpus_paketi`
+  → `tasinabilir_paket` hattı varsayılan `kapsam=tum` ile tüm eserleri kapsar (334/334); yalnız açık
+  lisanslı eserler için `--kapsam acik` verilir. Cevap hattı eski davranışı `KOVAN_CEVAP_KAPSAM=acik-only`
+  ile, graf/kart eski H18 kümesini `KOVAN_H18=1` ile korur.
+- **Otonom `--stages` / eksik aşama (S-7 / D37):** `otonom_isleyici.eksik_asamalar(space)` grind
+  durumundan `ok=False` aşamaları çıkarır; `tek_tur` grind komutuna eksik varsa `--stages <eksikler>` ekler
+  (eksik yoksa eski komut). `Toplama._otonom_komutlar` da `--stage-timeout` (`KOVAN_OTONOM_GRIND_TIMEOUT`)
+  + gerekirse `--stages` geçirir. `kovan_grind` aşama hatasında rc≠0 döner (`--allow-partial` eski rc=0),
+  convert `--convert-parca N` (varsayılan 40) ile parçalı checkpoint alır → yarım kalan tur sonraki
+  denemede yalnız eksik aşamayı koşar.
+- **Hedef petek (D35):** panel Collecting'de petek seçimi (varsayılan: panelin açık peteği); iş kaydı
+  `petek` alanını taşır; `GET /api/petekler` petek listesini verir.
+- **"Kaynak Toplama" sekmesi / API (S-4):** `GET /api/kaynak_toplama?islem=kaynaklar|durum` ve
+  `POST /api/kaynak_toplama {islem: ara|topla|..., ...}` → `kaynak_toplama.akis` doğrudan (subprocess yok);
+  mevcut Host/Origin/Sec-Fetch-Site + gövde sınırı denetimleri geçerlidir. Toplu ithalat (`toplu|url|klasor`)
+  CLI'dadır (`docs/kaynak_toplama.md` §17.4); panel ucu varsa aynı fonksiyonlara bağlanır.
+- **Not:** panelin yeni kaynakları ve bayrakları görmesi için panelin yeniden başlatılması gerekir.
+  Veri göçü (kapsam `tum`) Dalga C'de `scripts/goc_kapsam_tum.py` ile yapılır.

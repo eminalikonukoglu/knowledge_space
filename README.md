@@ -9,12 +9,15 @@
 Uzman kitaplarını içeren bir bilgi alanını; doğrulanmış korpus → Markdown → vektör indeks +
 bilgi grafiği → **alıntılı cevap veren hibrit retrieval motoru**na dönüştürür.
 
-İlk petek: **`aero-control`** — uçuş kontrolü ve uçuş dinamiği (UAV odaklı), **139 eserle**
-(84 mevcut + 55 yeni; hepsi kimlik doğrulamalı: **139/139 `dogrulandi`**) canlı olarak kanıtlandı.
-**Paylaşım:** paylaşılabilir **26 açık eser / 19.752 chunk**; 84 mevcut + 12 kişisel + 17 belirsiz =
-**113 eser paylaşım dışı** (`space_pack` filtresi yalnız `acik`; ham petek klasörü tam metinleri içerir —
-paylaşmak için `tasinabilir_paket.py --kapsam acik`). İkinci petek **`makine-ogrenmesi`** (6 arXiv makalesi,
-276 chunk) ile taşınabilirlik kanıtı. Güncel taşınabilir paketler (`D:\kovan\tasinabilir\aero-control-acik-20261228`,
+**Üç petek (29 Ara 2026):** **`aero-control`** — uçuş kontrolü ve uçuş dinamiği (UAV odaklı), **139 eser**
+(84 mevcut + 55 yeni; hepsi kimlik doğrulamalı: **139/139 `dogrulandi`**) · **`gizli-latent-iletisim`** (26 eser) ·
+**`difuzyon-modelleri`** (169 eser) → **toplam 334 eser**.
+**Kapsam (29 Ara 2026 — "Her Şeyi Çek", D27/D28):** lisans etiketi artık **bilgi amaçlıdır**; hiçbir aşamada
+engel değildir. `space_pack`, `korpus_paketi`, `tasinabilir_paket`, `space_explore`, graf/kart ve cevap hattı
+varsayılan olarak **tüm eserleri** kapsar (334/334; `--kapsam acik` yalnız `acik` lisanslı 26 eser için isteğe
+bağlı eski davranış; `docs/lisans_bilgi_karari.md`). Kaynak toplama motoru **21 adaptör** (+ Unpaywall) ile
+varsayılan tümüdür; toplu ithalat (`toplu|url|klasor`) eklendi. Ek petek **`makine-ogrenmesi`** (6 arXiv
+makalesi, 276 chunk) taşınabilirlik kanıtıdır. 28 Aralık taşınabilir paketleri (`D:\kovan\tasinabilir\aero-control-acik-20261228`,
 `aero-control-acik-cuda-20261228`, `aero-control-yerel-20261228`) D2 graf/kartları + `ret_mi` D8 + `atif_denetle` + D9
 çeviri önbelleğiyle yeniden üretildi (6,1 / 9,6 / 7,0 GB; `--dogrula` TAMAM); eski paketler `D:\kovan\tasinabilir\_arsiv_20261224\`,
 `_arsiv_20261225_v4\` ve `_arsiv_20261226_v5\` altında (`docs/tasinabilir_paket.md`).
@@ -32,7 +35,7 @@ PDF Toplama ──► Bütünlük Denetimi ──► Markdown ──► Çift İ
 ```
 
 **Hibrit yönlendirici (proje kalbi):**
-1. Vektör arama (bge-m3) + çapraz-encoder rerank (bge-reranker-v2-m3; chunk 700 kar / 350 adım pencerelerle taranır, skor = pencere max'ı) — `kimlikler.json`: kişisel/belirsiz eserler adaylardan çıkarılır
+1. Vektör arama (bge-m3) + çapraz-encoder rerank (bge-reranker-v2-m3; chunk 700 kar / 350 adım pencerelerle taranır, skor = pencere max'ı) — `kimlikler.json` `kullanim` etiketi bilgi amaçlıdır (D27/D33): tüm eserler adaydır (eski davranış: `KOVAN_CEVAP_KAPSAM=acik-only`)
 2. En iyi rerank skoru ≥ **etkin eşik** → **KOVAN native**: sayfa kanıtlı, `[K#]`/`[G#]` alıntılı cevap (`KOVAN_RR_ESIK` env > `outputs/logs/esik_kalibrasyon.json` > 0,15; aero-control **0,33**; `config.yaml` `top_k_after`, bağlam bütçesi, `query.cache` gerçekten okunur)
 3. Skor < etkin eşik → **ikinci arama turu** (LightRAG **varsayılan değil**; `--motor lightrag` ile isteğe bağlı): TR→EN terim çevirisi + FTS5 kelime araması + graf komşusu kartları + rerank; yeni skor ≥ eşik → `KOVAN-native · 2. tur`
 4. Hâlâ eşik altı → **dürüst ret** (`KOVAN-ret`: "Kaynaklarda yok…") — halüsinasyon kapısı; LLM hatası `HATA-LLM`, aralık dışı atıf `geçersiz atıf` uyarısı olarak görünür (`docs/cevap_hatti.md`)
@@ -41,7 +44,7 @@ PDF Toplama ──► Bütünlük Denetimi ──► Markdown ──► Çift İ
 
 | Katman | Ölçüm | Doğrulama |
 |--------|-------|-----------|
-| Korpus | **139 eser** (84 mevcut + 55 yeni; 16 eser gerçek adına taşındı, 6 eser `sources/ayrilan/`) · **paylaşılabilir 26 açık eser / 19.752 chunk** (paket `counts`: 26 kitap, 47.009 varlık, 36.915 ilişki, 48.069 kart — D2 sonrası `manifest.json`) · **113 eser paylaşım dışı** (84 mevcut [lisans doğrulanmadı] + 12 kişisel + 17 belirsiz; graf/kart/paket/cevap dışı; `manifest.paylasim` bloğu) | `kimlikler.json`: **139/139 `dogrulandi`** (11 `insan-baksin` 2026-12-24'te elle doğrulandı; kalan 0); **8 bozuk-OCR kitabı 2026-12-24'te yeniden OCR edildi** (OCR4: duke/heffley/nguyen/maine, 620 s.; OCR5: maine-iliff-identification + barfoot/diebel/luukkonen, 778 s.) → **bozuk-OCR kalmadı**; barfoot/diebel/luukkonen (kişisel/belirsiz) yalnız yerel OCR'lı, graf/kart dışı; `docs/veri_guncelleme_2026-12-23.md` · `docs/ocr4_acik_2026-12-24.md` · `docs/ocr5_kalan_4_2026-12-24.md` · `docs/kimlik.md` |
+| Korpus | **3 petek · 334 eser:** `aero-control` **139** (84 mevcut + 55 yeni; 16 eser gerçek adına taşındı, 6 eser `sources/ayrilan/`) · `gizli-latent-iletisim` **26** · `difuzyon-modelleri` **169**. **Kapsam varsayılanı `tum` (29 Ara 2026 — D27/D28):** lisans etiketi bilgi amaçlı; graf/kart/paket/korpus/cevap 334/334 (eski `acik` filtresi isteğe bağlı: `--kapsam acik`). *D2 (25 Ara) ölçümü — `aero-control` paylaşılabilir 26 açık eser / 19.752 chunk (paket `counts`: 26 kitap, 47.009 varlık, 36.915 ilişki, 48.069 kart), 113 eser paylaşım dışı (84 mevcut + 12 kişisel + 17 belirsiz; H18).* | `kimlikler.json`: **139/139 `dogrulandi`** (11 `insan-baksin` 2026-12-24'te elle doğrulandı; kalan 0); **8 bozuk-OCR kitabı 2026-12-24'te yeniden OCR edildi** (OCR4: duke/heffley/nguyen/maine, 620 s.; OCR5: maine-iliff-identification + barfoot/diebel/luukkonen, 778 s.) → **bozuk-OCR kalmadı**; barfoot/diebel/luukkonen (kişisel/belirsiz) yalnız yerel OCR'lı, graf/kart dışı; `docs/veri_guncelleme_2026-12-23.md` · `docs/ocr4_acik_2026-12-24.md` · `docs/ocr5_kalan_4_2026-12-24.md` · `docs/kimlik.md` |
 | Vektör indeks | **87.953 chunk × 1024** (139 eser; **chunk v2: her chunk ≤1200 kar**; `_all` 343,6 MB; 139/139 stamp `chunk_surum=v2, model=bge-m3`) | 87.241 → 87.953 (OCR5: luukkonen 45→52, diebel 95→163, maine-ident 458→598, barfoot 1159→1653; +712); per-book 88.009 − 56 birebir kopya; `build_vector_index.py` (`docs/ocr5_kalan_4_2026-12-24.md`) |
 | Kapsam (her şeyi işle) | **166 uzantı** (`metin_donustur.DESTEKLENEN` 150 + `.pdf .py` + 14 arşiv: `.zip .tar .tar.gz .tgz .tar.bz2 .tbz2 .tbz .tar.xz .txz .gz .bz2 .xz .7z .rar`) + repo klasörü + arşivler + görseller + medya + bilinmeyen (ikili katalog) | ofis (xlsx/xlsm/xls/ods/pptx/ppt/csv/tsv/html/epub/ipynb: **yorum, grafik, gömülü görsel + alt metin + tasvir, veri doğrulama, koşullu biçim, TR sayı biçimi, pivot özeti, chartEx, SmartArt, ODS formül**), **eski Office `.doc/.ppt/.xls` → Office COM ile modern hatta** (Word/PowerPoint/Excel; Windows + Office kuruluysa otomatik, `KOVAN_MSOFFICE_COM=0` kapatır; yoksa `.xls` calamine, `.doc/.ppt` ikili katalog), DOCX (**OMML denklemi, izlenen silme, görsel→dosya+tasvir**), RTF (**vurgu + tablo**), genel metin (≤2400 blok), `.py` AST + **modül kodu**, repo, **arşiv: `.zip/.tar/.tar.gz/.tgz/.tar.bz2/.tbz2/.tbz/.tar.xz/.txz/.gz/.bz2/.xz/.7z/.rar` + iç içe 3 seviye + arşiv içi belgeler**, görseller (model API'siyle Türkçe tasvir; **HEIC/HEIF/AVIF, GIF çok kare**), **medya (ffprobe + faster-whisper transkripsiyon, `kind:"media"`)**; PDF native'de **pdfplumber tabloları + pypdf gömülü görselleri**; `_desteklenmeyen` kalktı; ayrıntı: `docs/ofis_donustur.md` · `docs/ms_office_com.md` · `docs/docx_donustur.md` · `docs/pdf_yapi.md` · `docs/medya_donustur.md` · `docs/grinder.md` · `docs/gorsel_donustur.md` · `docs/duzeltme_dogrulama_8_2026-12-23.md` |
 | Lexical arama | **FTS5 `index/lexical.sqlite`** (87.953 chunk, 139,1 MB) — `search` ~0,03 sn (hızlı yol; eski BM25 12,2 sn) | `scripts/lexical_indeks.py`; `space_pack` otomatik tazeler; db yoksa eski BM25 fallback |
@@ -51,7 +54,7 @@ PDF Toplama ──► Bütünlük Denetimi ──► Markdown ──► Çift İ
 | **Bağımsız ölçüm — sınav seti (75 soru)** | **Doğru kaynak 44/50 (%88) · sadakat 0,848 (0-5: 4,24; 50/50 cevaplanabilir; JSON özet 0,851 — 51 değerlendirme) · doğru ret 24/25 (%96) · `HATA-LLM` 0/75 · uydurma 1 (o015) · geçersiz atıf 0 · uyarı 0** · 2026-12-26 09:24–10:02 (37 dk 49 sn; `ret_mi` D8 kapsam-dışı ret kuralı + denetçi hakem geçişi; veri D2 sonrası) · eşik **0,33** · sınav seti = 50 cevaplanabilir + 25 konuya yakın cevapsız (32 eser); **eşik ayarında kullanılmadı** · ✗ 6 soru: s003, s005, s014, s031, s035, s047 (Dalga 7 ile aynı; ilk sırada 36; sayfa ±1 37) · **cevaplanabilir ret 0**; **o009 ✓** artık `KOVAN-ret` (2. tur; rr 0,198) · o015 `KOVAN-ret`→`KOVAN-native` (2. tur rr 0,52; LLM bu kez G-karttaki A380-100 262 ft'den ≈79,9 m türetti; hakem 5/5 → otomatik uydurma) · **denetçi istemi ikinci geçiş:** 0,851→0,845 (16 satır fark; sadakatsiz 0) · önceki: Dalga 7: 44/50 · 0,83 · 24/25 · uydurma 1 (o009), Dalga 6: 43/50 · 0,854 · 24/25 · uydurma 1 (o006), Dalga 5: 44/50 · 0,858 · 25/25 · 0, Dalga 4: 44/50 · 0,831 · 25/25, Dalga 3: 45/50 · 0,856 · 25/25 | `outputs/testler/sinav_eval_2026-12-26_d8.json` (ham cevaplar + kaynaklar + kaynak metinleri + puanlar) · `.md` · `hakem_denetci_2026-12-26_d8.json` · `docs/olcum.md` §15 · `docs/sinav_seti.md` §12 |
 | Eşik kalibrasyonu (ayar seti 50 = 28 + 22) | 2026-12-23 ve 2026-12-24/25/26 (Dalga 4 + Dalga 5 + Dalga 6 + Dalga 7 + Dalga 8) ayar seti denemeleri: in-domain min 0,0715 · OOD max 0,7475 → **dağılımlar örtüştü, güvenli aralık yok; mevcut 0,33 korundu** (0,33 ile in-domain 24/28 native, OOD 19/22 fallback) | `outputs/logs/esik_kalibrasyon.json` (öneri **0,33**, aralık [0,2584, 0,4289] — 23 Aralık sabahı 90 eserlik koşu) · arşivler `outputs/logs/_esik_bak_dalga3_20261223_180421/`, `esik_kalibrasyon_dalga4_ortusuk.json|md`, `esik_kalibrasyon_dalga5_ortusuk.json|md`, `esik_kalibrasyon_dalga6_ortusuk.json|md`, `esik_kalibrasyon_dalga7_ortusuk.json|md`, `esik_kalibrasyon_dalga8_ortusuk.json|md` · `docs/esik_kalibrasyon.md` |
 | Eski 30 soru (gerileme) | **30/30 KOVAN-native** (29 1. tur + **ac002 2. tur**; **D8b teyidi `28131d6`** (önbellek temizlenmeden, 2 koşu): **0 ret · 0 HATA · 0 geçersiz atıf · 0 uyarı** — xtra14 `[K7]` yanlış pozitifi kalktı; ac002 2. tur oynaklığı: koşu 2'de rr 0,43 [native], koşu 1'de rr 0,29 → `KOVAN-ret`; Dalga 8: rr 0,53) · rr min 0,43 · ort 0,79–0,80 · max 1,00 · beklenen kaynak **25/30** (4 kitap farkı + xtra18 ayrılan esere işaret) — eski "30/30 doğru" iddiası kullanılmıyor | `outputs/testler/hibrit_eval.md` (D8b) · `hibrit_eval_d8b_kosu1.md` · `docs/olcum.md` §15.6 |
-| **İkinci petek** (`makine-ogrenmesi`) | 6 arXiv makalesi → **276 chunk · 926 varlık · 868 ilişki · 905 kart** (chunk v2; kanıt→sayfa %95,2; kart→sayfa %85,2) | `docs/veri_guncelleme_2026-12-23.md` §8 |
+| **Ek petek** (`makine-ogrenmesi`) | 6 arXiv makalesi → **276 chunk · 926 varlık · 868 ilişki · 905 kart** (chunk v2; kanıt→sayfa %95,2; kart→sayfa %85,2) | `docs/veri_guncelleme_2026-12-23.md` §8 |
 | LLM maliyeti | **0** (harness kanalı, 15 paralel / 0 hata) | `docs/hiz_kalibrasyon.md` |
 
 ## Hızlı Başlangıç
@@ -73,7 +76,7 @@ python scripts/kur_kovan.py --env       # runtime/.env yoksa .env.example'dan ko
 python scripts/kur_kovan.py --models    # eksik bge-m3 + bge-reranker-v2-m3'ü indirir
 python scripts/kur_kovan.py --check     # Python, paketler, GPU/CPU, modeller, .env, petek -> PASS/WARN/FAIL
 
-# 3) Testler (1035 test; GPU'sız koşar; Windows'a özel COM/7z testleri diğer platformda skip; CI: .github/workflows/ci.yml)
+# 3) Testler (tam suite ~1420 test; GPU'sız koşar; Windows'a özel COM/7z testleri diğer platformda skip; CI: .github/workflows/ci.yml)
 python -m unittest discover -s tests -v
 ```
 
@@ -104,6 +107,12 @@ Argümansız `python scripts/kur_kovan.py` da `--all` gibi çalışır.
 | `KOVAN_WHISPER_MODEL` | faster-whisper modeli (`tiny` smoke; ilk kullanımda indirilir) | `small` (~460 MB) |
 | `KOVAN_WHISPER_CIHAZ` / `KOVAN_WHISPER_COMPUTE_TYPE` / `KOVAN_WHISPER_INDIRME` | whisper cihazı · hesap tipi · model önbellek dizini | otomatik (`cuda`→`float16`, `cpu`→`int8`) · `kovan_paths.hf_home()/whisper` |
 | `KOVAN_GIF_KARE_MAX` | GIF/çok kareli görselde açıklanacak kare sayısı (`1` = yalnız ilk kare) | `4` |
+| `KOVAN_H18` | `1` → eski H18 kümesi: `kisisel`/`belirsiz` eserler graf ve kart dışı (D33 geri dönüşü) | boş (filtre yok; 334/334) |
+| `KOVAN_CEVAP_KAPSAM` | `acik-only` → eski cevap kapsamı: yalnız `acik` lisanslı eserler cevap hattında (D33 geri dönüşü) | boş (tüm eserler) |
+| `KOVAN_TOPLAMA_KAYNAK_SURE` | Collecting'de bir kaynağın arama süre sınırı (sn) | `180` |
+| `KOVAN_BIORXIV_MAKS_SAYFA` | bioRxiv/medRxiv firehose için en fazla sayfa (1–50; sayfa başına 100 kayıt) | `5` |
+| `KOVAN_KAYNAK_DOTENV` | `0` → kaynak motoru `.env` dosyalarını yüklemez | `1` (açık) |
+| `KOVAN_OTONOM_GRIND_TIMEOUT` | Otonom işleyicinin `kovan_grind --stage-timeout` değeri (sn; `KOVAN_OTONOM_PACK_TIMEOUT` / `KOVAN_OTONOM_KORPUS_TIMEOUT` da var) | `10800` (3 saat) |
 
 Model snapshot yolları hash'e sabitlenmez: `KOVAN_MODELS_DIR`/`HF_HOME` altındaki
 `hub/models--*--*/snapshots/*` glob ile bulunur (öncelik `refs/main`). GPU yoksa
@@ -202,31 +211,35 @@ python scripts/kovan_panel.py --space spaces/aero-control --port 8090   # http:/
 #    + kaynak geçmişi (outputs/logs/kaynak_gecmisi.jsonl; 20 sn'de bir örnek; son 60 dk özeti) (docs/panel.md)
 
 # 10) Korpus indirme — ajan/RAG için bir md (SKILL.md) + bir klasör (<slug>-korpus/) → tek zip
-python scripts/korpus_paketi.py --space spaces/aero-control --dogrula   # → <petek>/outputs/korpus/aero-control-korpus.zip (~26 MB)
+python scripts/korpus_paketi.py --space spaces/aero-control --dogrula   # → <petek>/outputs/korpus/aero-control-korpus.zip (kapsam tum: 139 eser)
 #    Panelde "Korpuslar" bölümü: İndir / Yenile düğmeleri (GET /api/korpus/indir?ad=<slug>, POST /api/korpus/uret?ad=<slug>)
-#    kapsam: oto → kimlikler.json varsa yalnız "acik" eserler (aero-control: 26; dışarıda 113), yoksa tümü (uyarılı);
+#    kapsam: varsayılan tum (tüm eserler; aero-control 139 — 29 Ara 2026 D28) | acik (eski: yalnız "acik" lisanslı 26 eser);
 #    zip kökü: SKILL.md (skill: ne var, nasıl aranır/okunur, nasıl atıf verilir, gerçek örnek oturum) + <slug>-korpus/
 #    (cleaned, lexical.sqlite, kartlar, graf, arac/space_explore.py) — her şey içinde; Python 3 stdlib yeterli (docs/korpus_paketi.md)
 
 # 11) Taşınabilir paket — tek komutla başka PC'de (Python/kurulum/internet gerekmeden) çalışan klasör
-python scripts/tasinabilir_paket.py --kaynak spaces/aero-control --hedef D:\kovan\tasinabilir\aero-control \
-    --kapsam acik --runtime cpu --model-kaynak D:\kovan\models\hf --dogrula
-#    kapsam: acik (VARSAYILAN; yalnız "acik" lisanslı 26 eser — paylaşım için güvenli) | yerel (139 eser; kendi PC'niz)
+python scripts/tasinabilir_paket.py --kaynak spaces/aero-control --hedef D:\kovan\tasinabilir\aero-control-tum-20261229 \
+    --kapsam tum --runtime cpu --model-kaynak D:\kovan\models\hf --dogrula
+#    kapsam: tum (VARSAYILAN; tüm eserler — aero-control 139; lisans etiketi bilgi amaçlı, D27/D28) | acik (yalnız "acik" lisanslı 26 eser) | yerel (eski ad)
 #    runtime: cpu (torch 2.7.1+cpu, ~6 GB) | cuda (torch cu126, ~10 GB; GPU varsa kullanılır, yoksa CPU hızlı mod)
 #    paket içeriği: yalnız arama verisi (~0,15-1,1 GB) + bge-m3/reranker (safetensors, 4,4 GB) + standalone Python + BASLAT.bat
 #    BASLAT.bat: internetsiz kelime (FTS5) + anlamsal arama (CPU hızlı mod: cand 12, tek pencere ~4-5 sn/soru);
 #    atıflı cevap için paket kökündeki ayarlar.env'e KOVAN_LLM_API_KEY / KOVAN_LLM_API_URL / KOVAN_LLM_MODEL yazın
 #    tazelik içerik tabanlıdır (mtime değil): kopyalanan pakette lexical.sqlite hızlı yol açık kalır (docs/tasinabilir_paket.md)
 
-# 12) Kaynak toplama — çok kaynaklı, yalnız yasal (16 adaptör; varsayılan 9 P0 kaynağı, --kaynak hepsi = tümü)
-python scripts/kaynak_topla.py ara "microplastics" --limit 10        # yalnız ara (dosya yazmaz)
-python scripts/kaynak_topla.py topla "microplastics" --limit 30 --indir --indirme-limiti 10   # ara → politika → indir → gelen/ → raporlar
+# 12) Kaynak toplama — çok kaynaklı, yalnız yasal (21 adaptör + Unpaywall; varsayılan TÜMÜ; lisans etiketi bilgi amaçlı — D27/D29)
+python scripts/kaynak_topla.py ara "microplastics" --limit 10        # yalnız ara (dosya yazmaz; 21 adaptör, --kaynak arxiv,doaj ile daraltılır)
+python scripts/kaynak_topla.py topla "microplastics" --limit 30 --indir --indirme-limiti 10   # ara → politika (yalnız kara liste engeli) → indir → gelen/ → raporlar
 python scripts/kaynak_topla.py indir --job <job-id>                  # tamamlanmış işin kalan indirmeleri
 python scripts/kaynak_topla.py devam --job <job-id>                  # yarım kalan işi sürdür
-python scripts/kaynak_topla.py onayla --job <job-id> --id <kayit-id> --kosul kisisel --not "gerekçe"   # belirsiz → kisisel|acik|reddet
-#    onayla: --not gerekçe zorunlu; --kosul acik için ayrıca --kanit-url <http(s) lisans kanıtı> zorunlu
+python scripts/kaynak_topla.py onayla --job <job-id> --id <kayit-id> --kosul kisisel --not "gerekçe"   # belirsiz → kisisel|acik|reddet (etiket)
+#    onayla: --not gerekçe zorunlu; --kosul acik artık --kanit-url zorunlu değil (lisans etiketi bilgi amaçlı)
+#    eski davranış: --yalniz-acik (yalnız acik/kisisel iner; belirsiz inmez) — docs/lisans_bilgi_karari.md
+python scripts/kaynak_topla.py toplu listem.csv --tur doi --indir --petek aero-control   # toplu ithalat: doi|arxiv|url|bibtex|ris|csv
+python scripts/kaynak_topla.py url https://ornek.org/makale.pdf --indir                   # tek URL → gelen/
+python scripts/kaynak_topla.py klasor .\makaleler --petek aero-control                   # yerel klasör → inbox/
 python scripts/kaynak_topla.py rapor --job <job-id>                  # rapor.md / durum.json / CSV / kuyruğu yenile
-python scripts/kaynak_topla.py kaynaklar                             # kayıtlı adaptörler + kota
+python scripts/kaynak_topla.py kaynaklar                             # kayıtlı 21 adaptör + kota
 python scripts/kaynak_topla.py temizle                               # sahipsiz .part artıkları (--isler: eski iş klasörleri)
 #    teslim: uygun dosyalar gelen/ kutusuna düşer → mevcut öğütücü:
 python scripts/kovan_grind.py --space spaces/aero-control --inbox gelen --once
@@ -284,10 +297,11 @@ knowledge_space/
 │   ├── space_explore.py  # GPU'suz agent gezgini (overview/search/read/card/entity/table/slide/symbol/repo…)
 │   ├── kovan_panel.py    # hafif yerel arayüz (stdlib HTTP: kuyruk + kaynaklar + çıktılar + korpuslar + yükleme; H11 denetimleri; şifre denetimi şimdilik kapalı)
 │   ├── korpus_paketi.py  # indirilebilir ajan korpusu: SKILL.md + <slug>-korpus/ → .zip (kapsam filtresi, doğrulama, bayatlık imzası)
+│   ├── goc_kapsam_tum.py # "Her Şeyi Çek" veri göçü: 3 petekte grind → space_pack → korpus (tum) → tasinabilir (tum); --dry-run
 │   ├── sinav_eval.py     # H6 sınav seti ölçücüsü: doğru kaynak + sadakat + doğru ret (ham cevaplarla JSON/MD)
 │   └── hakem_puanla.py   # H6 hakem (ikinci model/istem) sadakat puanı 0-5
 ├── eval/           # ayar_seti.yaml (eşik ayarı) · sinav_seti.yaml (ölçüm; Dalga 3) · questions.yaml (eski 30, gerileme)
-├── tests/          # unittest — 1035 test (GPU'sız koşar; Windows'a özel COM/7z testleri diğer platformda skip)
+├── tests/          # unittest — tam suite ~1420 test (GPU'sız koşar; Windows'a özel COM/7z testleri diğer platformda skip)
 ├── .github/workflows/ci.yml  # CI: kurulum çözümlemesi (uv dry-run) + GPU'suz birim testleri
 ├── templates/      # yeni petek şablonları + SPACE_GUIDE.template.md
 ├── docs/           # kanıt raporları + operasyon rehberi
@@ -329,7 +343,7 @@ knowledge_space/
 | [`docs/grinder.md`](docs/grinder.md) | Öğütücü (`kovan_grind.py`): aşamalar, çoklu format, gizlilik/makro kontrolleri, repo intake, kilit, `--watch`, hata izolasyonu; **8. tur + C2 + C2-ek:** `.tar/.tar.gz/.tgz/.tar.bz2/.tbz2/.tbz/.tar.xz/.txz/.gz/.bz2/.xz/.7z/.rar` + iç içe 3 seviye + arşiv içi belge yönlendirme (`sources/raw/<slug>__…`) + medya adımı |
 | [`docs/space_paketi.md`](docs/space_paketi.md) | Space paketi v2 + agent gezgini: şemalar, taşıma, token bütçesi, `table/slide/symbol/repo` komutları; **8. tur:** `read --parca N`, `books` tam tür adı, `stats` lexical satırı |
 | [`docs/panel.md`](docs/panel.md) | **KOVAN Panel** (`scripts/kovan_panel.py`): hafif yerel arayüz — kuyruk, kaynaklar, çıktılar, her tür yükleme; **H11 güvenlik:** Host/Origin denetimi (403), oturum anahtarı (401; HTML'e gömülü `X-Kovan-Anahtar`), 200 MB boyut sınırı (413), yarım yükleme reddi (400 + sil), dosya adı sertleştirme |
-| [`docs/korpus_paketi.md`](docs/korpus_paketi.md) | **İndirilebilir ajan korpusu** (`scripts/korpus_paketi.py`, panel "Korpuslar"): `SKILL.md` + `<slug>-korpus/` → zip; kapsam (oto→acik/tümü, yerel), doğrulama (kapsam sızıntısı + şifre/yerel iz), bayatlık imzası (`kaynak_imza`), panel uçları, gerçek üretim (D2 sonrası aero-control 26 eser · 45.494 kart · 37,82 MB · 95,6 sn; önce 26 eser · 4.525 kart · 25,98 MB · 49 sn) |
+| [`docs/korpus_paketi.md`](docs/korpus_paketi.md) | **İndirilebilir ajan korpusu** (`scripts/korpus_paketi.py`, panel "Korpuslar"): `SKILL.md` + `<slug>-korpus/` → zip; kapsam (29 Ara 2026: varsayılan **`tum`**; `acik` eski — §D28), doğrulama (kapsam sızıntısı + şifre/yerel iz), bayatlık imzası (`kaynak_imza`), panel uçları, gerçek üretim (D2 sonrası aero-control 26 eser · 45.494 kart · 37,82 MB · 95,6 sn; önce 26 eser · 4.525 kart · 25,98 MB · 49 sn) |
 | [`docs/olcum.md`](docs/olcum.md) | **H6 ölçüm düzeni + Dalga 3/4/5/6/7/8 sonuçları:** ayar seti ↔ sınav seti ayrımı, üç puan, hakem, `sinav_eval.py` / `hakem_puanla.py`, kalibrasyon (altı kez örtüşme → 0,33 korundu), **Dalga 8 (`ret_mi` D8 kapsam-dışı ret kuralı + denetçi istemiyle ikinci hakem geçişi): 44/50 · 0,848 · 24/25 · HATA-LLM 0/75 · uydurma 1 (o015, G-karttan türetilmiş yanıt; hakem 5/5) · o009 `KOVAN-ret` ✓ · cevaplanabilir ret 0** · denetçi istemi 0,845 (16 satır fark, sadakatsiz 0) (Dalga 7: 44/50 · 0,83 · 24/25 · uydurma 1 (o009); Dalga 6: 43/50 · 0,854 · 24/25 · uydurma 1 (o006); Dalga 5: 44/50 · 0,858 · 25/25 · 0; Dalga 4: 44/50 · 0,831 · 25/25; Dalga 3: 45/50 · 0,856 · 25/25), eski 30 gerileme, CI, uzman kontrolü (≥20 — açık iş), H4/H11/H14/H6 kabul çıktıları |
 | [`docs/sinav_seti.md`](docs/sinav_seti.md) | **Sınav seti (`eval/sinav_seti.yaml`):** 50 cevaplanabilir + 25 cevapsiz, 32 eser, kalıcı slug kuralı, nasıl üretildi, sayılar, **Dalga 3–8 koşu sonuçları**; **ayar seti (`eval/ayar_seti.yaml`)** 28 + 22 |
 | [`docs/plan_5_ajan_sonuc.md`](docs/plan_5_ajan_sonuc.md) | **5 ajanlı plan kapanışı:** H1–H18 durum tablosu (kanıt dosya/test/çıktı), planın bitiş ölçütleri (dürüst kısmi/✅), kalan açıklar ve komutlar |
@@ -353,15 +367,16 @@ knowledge_space/
 | [`docs/gorsel_donustur.md`](docs/gorsel_donustur.md) | Görsel dönüştürücü: harness model API'si `files=[{"uri": "data:…"}]` ile ayrıntılı Türkçe tasvir (`kind:"image"`), hata sayfası, `--redo`; **8. tur:** HARFİYEN kural, `aciklama_uret_bytes` (gömülü görseller), `--tek`; **C3:** HEIC/HEIF/AVIF → JPEG/PNG'ye yeniden kodlama, GIF çok kare (`KOVAN_GIF_KARE_MAX=4`) |
 | [`docs/korpus_ogutme_3_2026-12-22.md`](docs/korpus_ogutme_3_2026-12-22.md) | 6. tur veri kapanışı: 18 PDF + naval OCR + tam metin + graf/kart + kalibrasyon + eval (72 → 90 eser) |
 | [`docs/sistem_denetimi_2026-12-21.md`](docs/sistem_denetimi_2026-12-21.md) | Vizyon uyum denetimi + boşluk listesi (P1-P4) + canlı test bulguları |
-| [`docs/tasinabilir_paket.md`](docs/tasinabilir_paket.md) | **Taşınabilir paket (`tasina_paket.py` + `tasinabilir_ara.py` + `BASLAT.bat`):** tek komutla veri+program+model+Python tek klasör (kapsam `acik` 26 eser ≈6 GB / `yerel` 139 eser ≈6,6 GB; `--runtime cpu|cuda`); internetsiz kelime+anlamsal arama; `ayarlar.env`'e LLM anahtarı → atıflı cevap; `--dogrula` sızıntı/tutarlılık denetimi |
+| [`docs/tasinabilir_paket.md`](docs/tasinabilir_paket.md) | **Taşınabilir paket (`tasinabilir_paket.py` + `tasinabilir_ara.py` + `BASLAT.bat`):** tek komutla veri+program+model+Python tek klasör (28 Ara 2026: kapsam `acik` 26 eser ≈6 GB / `yerel` 139 eser ≈6,6 GB; 29 Ara 2026'dan itibaren varsayılan kapsam **`tum`** — D28; `--runtime cpu|cuda`); internetsiz kelime+anlamsal arama; `ayarlar.env`'e LLM anahtarı → atıflı cevap; `--dogrula` sızıntı/tutarlılık denetimi |
 | [`docs/tasinabilirlik_tazelik.md`](docs/tasinabilirlik_tazelik.md) | **İçerik tabanlı tazelik + manifest:** `lexical_indeks.kaynak_imza` sha256 (mtime değil; kopyada taze kalır), `lexical_uyari` (cevap yolu atlamayı gizlemez), yavaş-yol `not:` satırı, `manifest.local_counts` |
 | [`docs/tasinabilirlik_cpu_llm.md`](docs/tasinabilirlik_cpu_llm.md) | **CPU hızlı mod + harici LLM:** `KOVAN_CPU_HIZLI` (cand 12, tek pencere, `CPU_HIZLI_IPLIK=20`; TR 13,4→3,8 sn / EN 19,6→4,9 sn), soğuk yükleme bulgusu; `KOVAN_LLM_API_KEY/API_URL/MODEL` OpenAI-uyumlu mod + hata sözleşmesi |
 | [`docs/kaynak_toplama_entegrasyon_plani.md`](docs/kaynak_toplama_entegrasyon_plani.md) | **Kaynak toplama entegrasyon planı:** yalnız yasal çok kaynaklı keşif → tekilleştirme → lisans/koşul politikası → `gelen/` teslimi → `kovan_grind`; adaptör şartnameleri, kara liste, test ve kabul listesi |
-| [`docs/kaynak_toplama.md`](docs/kaynak_toplama.md) | **Kaynak toplama operasyon rehberi (`scripts/kaynak_topla.py` + `scripts/kaynak_toplama/`):** mimari, CLI komutları ve `--json`, ortam değişkenleri, depolama/çıktı şemaları, L1–L14 lisans politikası, 16 adaptör + Unpaywall, ajan arayüzü, `gelen/` → `kovan_grind`, canlı doğrulama günlüğü |
+| [`docs/kaynak_toplama.md`](docs/kaynak_toplama.md) | **Kaynak toplama operasyon rehberi (`scripts/kaynak_topla.py` + `scripts/kaynak_toplama/`):** mimari, CLI komutları ve `--json`, ortam değişkenleri, depolama/çıktı şemaları, L1–L14 lisans politikası, **21 adaptör** + Unpaywall (5 yeni: OAPEN/DOAB, Wikisource, Figshare, Dryad, OSF — §17), lisans bilgi kararı (D27), toplu ithalat (`toplu\|url\|klasor`), ajan arayüzü, `gelen/` → `kovan_grind`, canlı doğrulama günlüğü |
+| [`docs/lisans_bilgi_karari.md`](docs/lisans_bilgi_karari.md) | **D27 — lisans etiketi bilgi amaçlıdır:** hiçbir aşamada engel değil; eski davranış bayrakları (`--yalniz-acik`, `--kapsam acik`, `KOVAN_H18=1`, `KOVAN_CEVAP_KAPSAM=acik-only`); değişmeyen sınır (kara liste, DRM, paywall, captcha) |
 | [`docs/kaynak_toplama_kaydi.md`](docs/kaynak_toplama_kaydi.md) | **Kaynak toplama kapanış kaydı:** eklenen/değişen dosyalar, test komutları ve ölçülen sonuçlar, canlı doğrulama şablonu (LLM smoke · kaynak smoke · Collecting E2E), bilinen sınırlar, sonraki adımlar |
-| [`docs/toplama_otonom.md`](docs/toplama_otonom.md) | **Collecting — otonom kapsam, otomatik işleme, sağlık (`scripts/toplama.py`):** soru → 15+ anahtar kelime/konu (LLM + deterministik tamamlama), `baslat(..., anahtar_kelimeler)`, `durum()`/`saglik()`, `otomatik_isle` (grind → pack → korpus; hat, hata/retry, `otonom` şeması) |
+| [`docs/toplama_otonom.md`](docs/toplama_otonom.md) | **Collecting — otonom kapsam, otomatik işleme, sağlık (`scripts/toplama.py`):** soru → 15+ anahtar kelime/konu (LLM + deterministik tamamlama), `baslat(..., anahtar_kelimeler)`, `durum()`/`saglik()`, `otomatik_isle` (grind → pack → korpus; hat, hata/retry, `otonom` şeması); **§11 Her Şeyi Çek:** panel köprüsü 17–19 kaynak, kapsam `tum`, otonom `--stages`/eksik aşama |
 | [`docs/llm_harici.md`](docs/llm_harici.md) | **Harici LLM (Anthropic uyumlu uç):** `KOVAN_LLM_PROTOKOL=anthropic` (`/v1/messages`, `x-api-key`, `anthropic-version`), `KOVAN_LLM_MAX_TOKENS` (varsayılan 4096), ortam değişkenleri/yükleme sırası, canlı doğrulama (2026-12-28), güvenlik notları |
-| [`templates/ajan/kaynak_ajani.md`](templates/ajan/kaynak_ajani.md) · [`kaynak_katalog.json`](kaynak_katalog.json) | **Kaynak ajanı talimatı** (yalnız yasal kaynaklar, değişmez kurallar, araç kullanımı) + **yasal kaynak kataloğu** (16 adaptör, zenginleştirici, uç noktalar, kota, lisans notları) |
+| [`templates/ajan/kaynak_ajani.md`](templates/ajan/kaynak_ajani.md) · [`kaynak_katalog.json`](kaynak_katalog.json) | **Kaynak ajanı talimatı** (yalnız yasal kaynaklar, değişmez kurallar, araç kullanımı) + **yasal kaynak kataloğu** (21 adaptör, zenginleştirici, uç noktalar, kota, lisans notları) |
 
 ## Yol Haritası
 
@@ -402,6 +417,7 @@ knowledge_space/
 - [x] **Paket v5 (2026-12-26):** `aero-control-acik-20261226` (6,1 GB · 6.234,3 MB; 23 kontrol) · `aero-control-acik-cuda-20261226` (9,6 GB · 9.811,9 MB; 23 kontrol) · `aero-control-yerel-20261226` (7,0 GB · 7.145,0 MB; 22 kontrol) — D2 verisi (47.009/36.915/45.494 · yerel 162.111/123.583/158.065) + D8 `ret_mi` + `atif_denetle` düzeltmeleri paket kodunda doğrulandı; `_sifre_iz_tara` üçünde 0, 9 MSVC DLL, `__pycache__`/log 0; BASLAT "Eser: 26 · Chunk: 19.752 · CPU hızlı mod" / "GPU (CUDA)"; süreler (makine yüküyle): acik 2182 sn · yerel 1775 sn · cuda 1811 sn; v4 paketleri `_arsiv_20261225_v4\` altında (`docs/tasinabilir_paket.md`)
 - [x] **Paket v6 (2026-12-28):** `aero-control-acik-20261228` (6,1 GB · 6.234,3 MB; 23 kontrol; 415 sn) · `aero-control-acik-cuda-20261228` (9,6 GB · 9.811,9 MB; 23 kontrol; 1319 sn) · `aero-control-yerel-20261228` (7,0 GB · 7.145,0 MB; 22 kontrol; 508 sn) — D9 çeviri önbelleği + D8 `ret_mi` + `atif_denetle` paket kodunda doğrulandı; `_sifre_iz_tara` üçünde 0, 9 MSVC DLL, `__pycache__`/log 0; veri D2 sonrası (47.009/36.915/45.494 · yerel 162.111/123.583/158.065); v5 paketleri `_arsiv_20261226_v5\` altında (`docs/tasinabilir_paket.md`)
 - [x] **D9 — çeviri önbelleği: 2. tur determinizmi (2026-12-28):** `88ffb65` — `ceviri_terimleri(q)` sorgu başına `outputs/cache/ceviri_onbellek.json`'dan (sha256(soru) → terimler; `query.cache` açıkken; hata önbelleklenmez; 500 kayıt; cevap önbelleğinden ayrı dosya) → aynı sorunun LLM çevirisi bir kez örneklenir (ilki ~4–6 sn, sonrakiler ~0,0 sn). Aynı soru üç ardışık çağrıda üç farklı terim listesi veriyordu (ac002: cascade/cascaded, velocity/airspeed/bandwidth…); artık `ikinci_tur` iki ardışık çağrıda **aynı terimler + aynı hits/rr** (`introduction-to-uav-systems 0,9121 / 0,83 / 0,668`; 1. tur rr 0,1928 → 2. tur). Soğuk cevap önbelleği temizliğinde `ceviri_onbellek.json` korunur. `TestCeviriOnbellek` 3 test; `test_cevap_hatti + test_ret_kalite + test_paket_modu` 120 OK (`docs/olcum.md` §16, `docs/gece_raporu.md` §30)
+- [x] **"Her Şeyi Çek" güncellemesi (29 Ara 2026 — D27–D38, 5 ajan):** lisans etiketi bilgi amaçlı (D27; kara liste/DRM/paywall/captcha değişmedi) · varsayılan **21 adaptör** (5 yeni: OAPEN/DOAB, Wikisource, Figshare, Dryad, OSF) + toplu ithalat (`toplu|url|klasor`) · kapsam varsayılanı **`tum`** (3 petek: aero-control 139 · gizli-latent-iletisim 26 · difuzyon-modelleri 169 = **334 eser**) · H18/cevap filtreleri kalktı (graf/kart/cevap 334/334) · kart kapısı `graph_sig` · convert parçalı (`--convert-parca`) + aşama rc≠0 + otonom `--stages` · panel köprüsü 17–19 kaynak · veri göçü `scripts/goc_kapsam_tum.py` (önce `--dry-run`; `_bak` yedeği + lead onayı; sayılar Dalga C'de `analiz_5ajan/UYGULAMA_SONUCU.md`) · dokümanlar: `docs/lisans_bilgi_karari.md`, `docs/kaynak_toplama.md` §17, `docs/toplama_otonom.md` §11
 - [ ] **Kalan açıklar:** görsel tasvir kapalı (8.169 görsel) · uzman kontrolü ≥20 cevap (insan; `uzman_kontrolu_20.md` Dalga 8 ile taze) · git geçmişindeki eski sabit parola + yerel `.env` parola değişimi (kullanıcı kararı) · ~~otomatik ret ölçütü o009 tipi~~ → **D8 kuralıyla kapandı** (`51aec3d`; Dalga 8'de o009 `KOVAN-ret` ✓) · **2. tur oynaklığı — retrieval tarafı D9 çeviri önbelleğiyle sabitlenir** (`88ffb65`: ısınmış `ceviri_onbellek.json` ile ikinci-tur terimleri/rr tekrarlı koşularda aynı); kalan: ilk çeviri hâlâ LLM örneklemesi (soğuk ilk koşu), cevap metni LLM örneklemesi (soğuk cevap önbelleği) ve OOD'da sınırdaki vakalar (Dalga 8: o015 G-karttan türetilmiş yanıt, hakem 5/5 → otomatik "uydurma"; doğru ret 24↔25 oynayabiliyor) · **bağımsız hakem modeli için dış uç** (`KOVAN_HAKEM_URL`/`KOVAN_HAKEM_API_KEY`/`KOVAN_HAKEM_MODEL`; denetçi istemi aynı modelin ayrı oturumu — bağımsız model değil) · ~~`atif_denetle` kelime sınırı~~ → **D8b ile kapandı** (`28131d6`: `(?<!\w)([KG])\s*(\d+)`; D8b gerilemesinde 0 geçersiz atıf / 0 uyarı, xtra14 uyarısı kalktı) · barfoot/diebel/luukkonen (kişisel/belirsiz) yerel OCR'lı, graf/kart dışı · GitHub CI ✅ (son koşular `succeeded`; Linux konteynerinde 1021 OK / 21 skip; Windows tam suite **1059 OK / 1 skip** — final main `322ca13`, 236,2 sn; önceki 1056 OK `2f2df8e`))
 - [x] **Naval OCR tamamlandı:** `marker_dilimli.py` (dilimli OCR) → 420 sayfa, 944 KB md, **362 chunk**; graf 2.333 varlık / 2.365 ilişki (`docs/naval_ocr.md`)
 - [ ] *(ertelendi — karar günlüğü D17-D20)* Kaldıraç 2/4, GraphRAG yarışı, LightRAG külliyat genişletme

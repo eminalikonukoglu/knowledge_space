@@ -14,12 +14,19 @@ H7: temiz graftaki `kaynaklar` (varlık + komşu ilişkiler) kartta birleştiril
   name, type, text, books, deg, kaynaklar [{book,page}], kaynak_kitaplar [slug...] (TÜM kaynak
   kitaplar), kaynak_sayisi (len(kaynaklar)), es_anlamli [eş anlamlı adlar].
   Metindeki "Kaynak:" satırı ilk 3 kitabı verir; >3 kitapta "(+N kitap)" eklenir; tam liste
-  `kaynak_kitaplar` alanındadır. H18: kimlikler.json'daki kisisel/belirsiz eserlerin satırları atlanır.
+  `kaynak_kitaplar` alanındadır. H18 (D33/S-1): varsayılan olarak kimlik filtresi YOKTUR
+  (kisisel/belirsiz eserler de kartlara girer); `KOVAN_H18=1` eski filtreyi geri getirir.
+D34/S-6: başarılı üretim sonunda index/fact_cards/cards.meta.json yazılır:
+  {"graph_sig": {"entities_n", "edges_n", "sha1", "kaynak"} | null, "uretim", "kart_sayisi"}.
+  graph_sig = temiz graf (graph_entities_clean.jsonl + graph_edges_clean.jsonl) satır sayıları +
+  kısa sha1; graf dosyası yoksa null. kovan_grind cards kapısı bu imzayı karşılaştırır.
 Embedding float16 kaydedilir (dosya ~yarı boyut; ask_kovan.py float16 mmap'i destekler).
 
-Kullanım: py build_fact_cards.py [--limit N]   (limit: sadece ilk N kart — hızlı test)
+Kullanım: py build_fact_cards.py [--limit N] [--graph-sig zorla|kontrol]
+  (limit: sadece ilk N kart — hızlı test; zorla: vektörleri yeniden kullanma;
+   kontrol: cards.meta.json graf imzası güncel grafla aynı mı — farklıysa çıkış 1)
 """
-import argparse, json, sys, time, unicodedata
+import argparse, hashlib, json, os, sys, time, unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -33,7 +40,65 @@ LOGS = ROOT / "outputs" / "logs"
 OUT = ROOT / "index" / "fact_cards"
 MODEL = kp.resolve_model_dir(kp.MODEL_EMB_REPO, default=None)
 EMB_DTYPE = np.float16          # cards.npy dtype'i (float32 → float16: ~340 MB → ~170 MB)
-KAYNAK_DISI_KULLANIMLAR = ("kisisel", "belirsiz")
+META_ADI = "cards.meta.json"
+# D33/S-1: varsayılan boş (lisans bilgi amaçlı; kisisel/belirsiz de kartlara girer).
+# KOVAN_H18=1 eski H18 davranışını (kisisel/belirsiz eserleri kart dışı bırakma) geri getirir.
+ESKI_H18_KULLANIMLAR = ("kisisel", "belirsiz")
+KAYNAK_DISI_KULLANIMLAR = frozenset()
+
+
+def h18_eski_mod() -> bool:
+    """KOVAN_H18=1/true/evet/on ise eski H18 filtresi etkin (varsayılan kapalı)."""
+    return (os.environ.get("KOVAN_H18") or "").strip().lower() in ("1", "true", "evet", "yes", "on")
+
+
+def kaynak_disi_kullanimlar():
+    """Etkin kart-dışı `kullanim` kümesi: varsayılan boş, KOVAN_H18=1 ile (kisisel, belirsiz)."""
+    return ESKI_H18_KULLANIMLAR if h18_eski_mod() else KAYNAK_DISI_KULLANIMLAR
+
+
+def graf_imzasi(logs_dir=None):
+    """Temiz graf imzası (D34/S-6): entities/edges clean satır sayısı + kısa sha1.
+
+    Dosyalar: outputs/logs/graph_entities_clean.jsonl + graph_edges_clean.jsonl.
+    Hiçbiri yoksa None. Dönüş: {"entities_n", "edges_n", "sha1", "kaynak": [...]}.
+    kovan_grind.graf_imzasi aynı algoritmayı birebir kullanır (stdlib kopyası).
+    """
+    logs = Path(logs_dir) if logs_dir is not None else LOGS
+    h = hashlib.sha1()
+    kaynak = []
+    sayilar = {"entities_n": 0, "edges_n": 0}
+    for ad, anahtar in (("graph_entities_clean.jsonl", "entities_n"),
+                        ("graph_edges_clean.jsonl", "edges_n")):
+        p = logs / ad
+        if p.is_file():
+            try:
+                veri = p.read_bytes()
+            except OSError:
+                veri = b""
+            kaynak.append(ad)
+            sayilar[anahtar] = len(veri.splitlines())
+            h.update(ad.encode("utf-8"))
+            h.update(b"\0")
+            h.update(veri)
+            h.update(b"\0")
+    if not kaynak:
+        return None
+    return {"entities_n": sayilar["entities_n"], "edges_n": sayilar["edges_n"],
+            "sha1": h.hexdigest()[:12], "kaynak": kaynak}
+
+
+def meta_yaz(out_dir, graph_sig, kart_sayisi=None):
+    """cards.meta.json atomik yazar (üretim zamanı + graf imzası + kart sayısı)."""
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    meta = {"graph_sig": graph_sig, "uretim": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "kart_sayisi": kart_sayisi}
+    yol = out / META_ADI
+    gecici = out / (META_ADI + ".tmp")
+    gecici.write_text(json.dumps(meta, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    os.replace(gecici, yol)
+    return yol
 
 
 def _fold(s):
@@ -48,8 +113,13 @@ def _fold(s):
 
 
 def kimlik_haric_sluglar(space_root):
-    """<space>/kimlikler.json → kisisel/belirsiz eser slug kümesi (H18); dosya yoksa boş küme."""
-    if space_root is None:
+    """<space>/kimlikler.json → kart dışı eser slug kümesi; dosya yoksa boş küme.
+
+    D33/S-1: varsayılan filtre YOK (etkin küme boş) → boş küme. `KOVAN_H18=1` ile eski H18:
+    kullanim 'kisisel' veya 'belirsiz' olan eserler.
+    """
+    kd = kaynak_disi_kullanimlar()
+    if not kd or space_root is None:
         return set()
     p = Path(space_root) / "kimlikler.json"
     if not p.is_file():
@@ -69,7 +139,7 @@ def kimlik_haric_sluglar(space_root):
     for slug, rec in ciftler:
         if not isinstance(rec, dict):
             continue
-        if _fold(str(rec.get("kullanim") or "").strip()) in KAYNAK_DISI_KULLANIMLAR:
+        if _fold(str(rec.get("kullanim") or "").strip()) in kd:
             ad = str(rec.get("slug") or slug).strip()
             if ad:
                 haric.add(ad)
@@ -244,15 +314,30 @@ def eski_vektorler(dizin):
     return {t: i for i, t in enumerate(metinler)}, E
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=0, help="sadece ilk N kart (test)")
     ap.add_argument("--batch-size", type=int, default=64)
     ap.add_argument("--hepsini-gom", action="store_true",
                     help="metni değişmeyen kartların eski vektörünü kullanma (embedding modeli değiştiyse)")
-    args = ap.parse_args()
+    ap.add_argument("--graph-sig", choices=("zorla", "kontrol"), default=None,
+                    help="zorla: eski vektörleri yeniden kullanma (tam üretim); "
+                         "kontrol: cards.meta.json'imzası güncel grafla aynı mı (farklıysa çıkış 1)")
+    args = ap.parse_args(argv)
 
     OUT.mkdir(parents=True, exist_ok=True)
+    if args.graph_sig == "kontrol":
+        guncel = graf_imzasi(LOGS)
+        eski_sig = None
+        try:
+            eski_sig = json.loads((OUT / META_ADI).read_text(encoding="utf-8")).get("graph_sig")
+        except Exception:
+            eski_sig = None
+        ayni = eski_sig == guncel
+        print(f"graf imzasi: {'ayni' if ayni else 'FARKLI'} | meta={eski_sig} | guncel={guncel}", flush=True)
+        return 0 if ayni else 1
+    if args.graph_sig == "zorla":
+        args.hepsini_gom = True
     t0 = time.time()
     cards = build_cards()
     if args.limit:
@@ -299,6 +384,7 @@ def main():
     # metin ve vektör art arda yazılır: gömme sırasında kesilirse eski çift bozulmadan kalır
     kartlari_yaz()
     E16 = save_card_vectors(OUT / "cards.npy", E)
+    meta_yaz(OUT, graf_imzasi(LOGS), kart_sayisi=len(cards))
     npy_mb = (OUT / "cards.npy").stat().st_size / 1048576
     nan = int(np.isnan(E16).sum())
     print(f"embedding: {E16.shape} dtype {E16.dtype} | {npy_mb:.1f} MB | NaN {nan} | "
@@ -309,4 +395,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main() or 0)

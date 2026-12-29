@@ -297,25 +297,32 @@ class KovanLLM:
 
     @staticmethod
     def _openai_yanit_coz(veri):
-        """OpenAI chat/completions yaniti -> (metin, hata)."""
+        """OpenAI chat/completions yaniti -> (metin, hata, stop_reason).
+
+        stop_reason = choices[0].finish_reason (varsa; orn. "length" = kesilmis yanit).
+        """
         try:
-            icerik = veri["choices"][0]["message"]["content"]
+            secim = veri["choices"][0]
+            icerik = secim["message"]["content"]
         except Exception:
-            return "", "gecersiz yanit: choices[0].message.content yok"
+            return "", "gecersiz yanit: choices[0].message.content yok", None
+        stop = secim.get("finish_reason") if isinstance(secim, dict) else None
         ham_metin = _icerik_metni(icerik)
         if ham_metin is None:
-            return "", "gecersiz yanit: icerik bicimi taninmadi"
-        return ham_metin.strip(), None
+            return "", "gecersiz yanit: icerik bicimi taninmadi", stop
+        return ham_metin.strip(), None, stop
 
     @staticmethod
     def _anthropic_yanit_coz(veri):
-        """Anthropic Messages yaniti -> (metin, hata).
+        """Anthropic Messages yaniti -> (metin, hata, stop_reason).
 
         content listesindeki type=="text" bloklari "\\n" ile birlestirilir; thinking
         bloklari yoksayilir. Text blogu yoksa ve thinking varsa hata doner
         (max_tokens kucuk olabilir). OpenAI bicimi gelirse yedek olarak kabul edilir.
+        stop_reason = veri["stop_reason"] (varsa; orn. "max_tokens" = kesilmis yanit).
         """
         icerik = veri.get("content") if isinstance(veri, dict) else None
+        stop = veri.get("stop_reason") if isinstance(veri, dict) else None
         if isinstance(icerik, list):
             parcalar, thinking_var = [], False
             for blok in icerik:
@@ -328,20 +335,23 @@ class KovanLLM:
                 elif tip in ("thinking", "redacted_thinking"):
                     thinking_var = True
             if parcalar:
-                return "\n".join(parcalar).strip(), None
+                return "\n".join(parcalar).strip(), None, stop
             if thinking_var:
-                return "", "gecersiz yanit: metin blogu yok (max_tokens kucuk olabilir)"
+                return "", "gecersiz yanit: metin blogu yok (max_tokens kucuk olabilir)", stop
         # OpenAI bicimi yedek: choices[0].message.content
         try:
-            oi = veri["choices"][0]["message"]["content"]
+            secim = veri["choices"][0]
+            oi = secim["message"]["content"]
+            if stop is None and isinstance(secim, dict):
+                stop = secim.get("finish_reason")
         except Exception:
             if isinstance(icerik, list):
-                return "", "gecersiz yanit: metin blogu yok"
-            return "", "gecersiz yanit: icerik bicimi taninmadi"
+                return "", "gecersiz yanit: metin blogu yok", stop
+            return "", "gecersiz yanit: icerik bicimi taninmadi", stop
         metin = _icerik_metni(oi)
         if metin is None:
-            return "", "gecersiz yanit: icerik bicimi taninmadi"
-        return metin.strip(), None
+            return "", "gecersiz yanit: icerik bicimi taninmadi", stop
+        return metin.strip(), None, stop
 
     def _ask_harici(self, text, files=None):
         """Harici uc istegi (protokole gore OpenAI chat/completions ya da Anthropic messages).
@@ -351,6 +361,7 @@ class KovanLLM:
         t0 = time.time()
         url, govde, basliklar = self._harici_istek(text, files)
         hata, metin = None, ""
+        stop_reason = None
         try:
             req = urllib.request.Request(
                 url,
@@ -383,10 +394,15 @@ class KovanLLM:
                 hata = f"gecersiz yanit: json ({type(e).__name__}: {e})"
             else:
                 if self.protokol == "anthropic":
-                    metin, hata = self._anthropic_yanit_coz(veri)
+                    metin, hata, stop_reason = self._anthropic_yanit_coz(veri)
                 else:
-                    metin, hata = self._openai_yanit_coz(veri)
-        return {"text": metin, "seconds": round(time.time() - t0, 2), "error": hata}
+                    metin, hata, stop_reason = self._openai_yanit_coz(veri)
+        sonuc = {"text": metin, "seconds": round(time.time() - t0, 2), "error": hata}
+        if stop_reason is not None:
+            # D37/G3.6: yanit kesilme nedeni (OpenAI finish_reason / Anthropic stop_reason).
+            # "length" / "max_tokens" -> yanit kirpilmis olabilir (batch_extract yeniden dener).
+            sonuc["stop_reason"] = stop_reason
+        return sonuc
 
     # ---------------------------------------------------------------- istekler
     def _raw(self, path, body=None, timeout=60):

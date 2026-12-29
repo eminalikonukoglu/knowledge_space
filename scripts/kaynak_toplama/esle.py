@@ -12,12 +12,23 @@ from __future__ import annotations
 
 import math
 import re
+from datetime import datetime
 
 import kaynak_veri as kv
 from . import politika
 from .kayit import Kayit, Sorgu, kayit_id, arxiv_temel, lisans_yap, tr_kucult
 
-_LISTE_ALANLAR = ("isbn", "ia", "hathitrust", "oclc", "lccn", "htid", "issn")
+# Kitap/veri kimlikleri: birleştirmede liste olarak birleştirilir; _sert_anahtarlar'da sert anahtar sayılır.
+_KITAP_KIMLIKLERI = ("gutenberg", "googlebooks", "openlibrary", "ia", "hathitrust", "oclc", "lccn", "htid")
+_LISTE_ALANLAR = ("isbn", "issn") + _KITAP_KIMLIKLERI
+
+
+def _deger_listesi(v) -> list:
+    if v in (None, ""):
+        return []
+    if isinstance(v, (list, tuple, set)):
+        return [x for x in v if x not in (None, "")]
+    return [v]
 
 
 def norm_baslik(b: str) -> str:
@@ -41,6 +52,10 @@ def _sert_anahtarlar(k: Kayit) -> list[str]:
         out.append("pmcid:" + str(d["pmcid"]))
     for x in (d.get("isbn") or [])[:5]:
         out.append("isbn:" + str(x))
+    # Kitap/veri kimlikleri: aynı Gutenberg/Google Books/IA/Open Library/HathiTrust/OCLC/LCCN/HTID → aynı eser.
+    for alan in _KITAP_KIMLIKLERI:
+        for x in _deger_listesi(d.get(alan))[:5]:
+            out.append(f"{alan}:{x}")
     return out
 
 
@@ -56,7 +71,9 @@ def _kimlik_anahtarlari(k: Kayit) -> set[str]:
 
 def _tanimlayici_var(k: Kayit) -> bool:
     d = k.dis_kimlikler or {}
-    return bool(k.doi or d.get("arxiv") or d.get("pmid") or d.get("pmcid") or d.get("isbn"))
+    if k.doi or d.get("arxiv") or d.get("pmid") or d.get("pmcid") or d.get("isbn"):
+        return True
+    return any(_deger_listesi(d.get(alan)) for alan in _KITAP_KIMLIKLERI)
 
 
 def _baslik_benzer(a: Kayit, b: Kayit) -> float:
@@ -75,8 +92,8 @@ def _dis_kimlik_birlestir(a: dict, b: dict) -> dict:
         if v in (None, "", []):
             continue
         if k in _LISTE_ALANLAR:
-            mevcut = list(out.get(k) or [])
-            for x in (v if isinstance(v, list) else [v]):
+            mevcut = _deger_listesi(out.get(k))
+            for x in _deger_listesi(v):
                 if x not in mevcut:
                     mevcut.append(x)
             out[k] = mevcut
@@ -343,7 +360,7 @@ def filtrele(kayitlar: list[Kayit], sorgu: Sorgu) -> list[Kayit]:
 
 def puanla(kayitlar: list[Kayit], adaptor_sonuclari: list[dict] | None, sorgu: Sorgu | None = None) -> list[Kayit]:
     """Plan §5.2 deterministik sıralama; kayıtları puan alanına göre azalan sıralar."""
-    simdi_yil = 2026
+    simdi_yil = datetime.now().year
     alaka_haritasi: dict[str, float] = {}
     for sonuc in adaptor_sonuclari or []:
         ks = sonuc.get("kayitlar") or []

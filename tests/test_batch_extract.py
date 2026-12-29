@@ -296,6 +296,66 @@ class FailureTests(BatchExtractTestBase):
         self.assertEqual(len(self.state()), 4)
         self.assertTrue(all(ln.split(",")[3] == "ok" for ln in self.metrics_lines()))
 
+    def test_bozuk_json_bos_yanit_ve_kesik_stop_reason_tek_retry(self):
+        """G3.6: JSONDecodeError / bos yanit / stop_reason=length yanitlari tek kez yeniden denenir."""
+        be = self.load()
+        sayac = {"beta": 0, "delta": 0}
+
+        def handler(n, prompt):
+            if "MARKER_BETA" in prompt:
+                sayac["beta"] += 1
+                if sayac["beta"] == 1:
+                    return {"text": "bu bir json degil {{{"}     # 1. deneme: JSONDecodeError
+                if sayac["beta"] == 2:
+                    return {"text": "", "error": None}          # 2. deneme: bos yanit
+                return ok_response(prompt)                      # 3. deneme yok (tek retry)
+            if "MARKER_DELTA" in prompt:
+                sayac["delta"] += 1
+                if sayac["delta"] == 1:
+                    return {"text": ok_response(prompt)["text"], "stop_reason": "length"}  # kesik
+                return ok_response(prompt)
+            return ok_response(prompt)
+
+        llm = FakeLLM(handler)
+        rc, out = self.run_main(be, llm, "--batch-size", "2")
+        # BETA: bozuk json -> retry bos yanit -> basarisiz (tek retry); DELTA: kesik -> retry ok
+        self.assertEqual(rc, 2, out)
+        self.assertIn("ok: 1 | basarisiz: 1", out)
+        self.assertIn("hata:None=1", out)
+        self.assertEqual(sayac["beta"], 2)              # 2 deneme (ilk + tek retry)
+        self.assertEqual(sayac["delta"], 2)             # stop_reason=length -> retry, 2. ok
+        self.assertEqual(set(self.state()), {chunk_hash("gama"), chunk_hash("delta")})
+        # kesik yanit ama JSON gecerliyse bile stop_reason=max_tokens once hata sayilir, retry kurtarir
+        be2 = self.load()
+        space2 = make_space(self.tmp / "space_retry2", books=BOOKS)
+
+        def handler2(n, prompt):
+            if "MARKER_BETA" in prompt and n == 0:
+                return {"text": ok_response(prompt)["text"], "stop_reason": "max_tokens"}
+            return ok_response(prompt)
+
+        llm2 = FakeLLM(handler2)
+        rc2, out2 = self.run_main(be2, llm2, "--batch-size", "2", space=space2)
+        self.assertEqual(rc2, 0, out2)
+        self.assertEqual(len(llm2.calls), 3)
+        self.assertEqual(len(self.state(space2)), 4)
+
+    def test_kesik_stop_reason_ikinci_denemede_de_kesikse_hata(self):
+        be = self.load()
+
+        def handler(n, prompt):
+            if "MARKER_BETA" in prompt:
+                return {"text": ok_response(prompt)["text"], "stop_reason": "length"}
+            return ok_response(prompt)
+
+        llm = FakeLLM(handler)
+        rc, out = self.run_main(be, llm, "--batch-size", "2")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("stop:length=1", out)
+        self.assertEqual(set(self.state()), {chunk_hash("gama"), chunk_hash("delta")})
+        rows = {r[0]: r for r in (ln.split(",") for ln in self.metrics_lines())}
+        self.assertEqual(rows["0"][3:], ["err", "stop:length"])
+
     def test_json_parse_and_schema_errors_fail(self):
         be = self.load()
 
@@ -693,7 +753,10 @@ class GrafKindFiltresiTests(BatchExtractTestBase):
 
 
 class KimlikFiltresiTests(BatchExtractTestBase):
-    """H18: kimlikler.json kullanim kisisel/belirsiz eserler graf cikarimina girmez; dosya yoksa eski davranis."""
+    """D33/S-1: H18 kimlik filtresi varsayılan KAPALI — kisisel/belirsiz eserler grafa girer.
+
+    Eski davranış `KOVAN_H18=1` ile korunur (kisisel/belirsiz eserler graf dışı).
+    """
 
     SLUGLAR = ("acik-a", "kisisel-b", "acik-c", "belirsiz-d")
 
@@ -713,45 +776,69 @@ class KimlikFiltresiTests(BatchExtractTestBase):
         (self.space / "kimlikler.json").write_text(
             json.dumps({"eserler": eserler}, ensure_ascii=False), encoding="utf-8")
 
-    def test_load_chunks_yalniz_acik_eserler_ve_kind_filtresi(self):
+    def test_varsayilan_kimlik_filtresi_yok_kind_filtresi_calisir(self):
         be = self.load()
+        self.assertEqual(be.kaynak_disi_kullanimlar(), frozenset())
         be.PETEK_ROOT = self.space
         chunks = be.load_chunks()
-        self.assertEqual({c["file"] for c in chunks}, {"acik-a", "acik-c"})
-        self.assertEqual(be.chunk_hashleri(chunks), {chunk_hash("acik-a"), chunk_hash("acik-c")})
-        self.assertNotIn(chunk_hash("kisisel-b"), be.chunk_hashleri(chunks))
-        self.assertNotIn(chunk_hash("belirsiz-d"), be.chunk_hashleri(chunks))
-        # --kitap: kisitli eser bos liste; acik eser gelir
-        self.assertEqual(be.load_chunks("kisisel-b"), [])
-        self.assertEqual(be.load_chunks("belirsiz-d"), [])
-        self.assertEqual({c["file"] for c in be.load_chunks("acik-a")}, {"acik-a"})
-        # KOVAN_GRAF_KINDS ile birlikte: book → acik-a; book,py → acik-a + acik-c
+        # D33: kisisel-b ve belirsiz-d de grafa girer (kind: book + py -> hepsi)
+        self.assertEqual({c["file"] for c in chunks}, set(self.SLUGLAR))
+        self.assertEqual(be.chunk_hashleri(chunks), {chunk_hash(b) for b in self.SLUGLAR})
+        # --kitap: her eser gelir (kimlik kisiti yok)
+        self.assertEqual({c["file"] for c in be.load_chunks("kisisel-b")}, {"kisisel-b"})
+        self.assertEqual({c["file"] for c in be.load_chunks("belirsiz-d")}, {"belirsiz-d"})
+        # KOVAN_GRAF_KINDS ile birlikte: book → py haric 3 eser; book,py → 4 eser
         with mock.patch.dict(os.environ, {"KOVAN_GRAF_KINDS": "book"}):
-            self.assertEqual({c["file"] for c in be.load_chunks()}, {"acik-a"})
+            self.assertEqual({c["file"] for c in be.load_chunks()}, {"acik-a", "kisisel-b", "belirsiz-d"})
         with mock.patch.dict(os.environ, {"KOVAN_GRAF_KINDS": "book,py"}):
-            self.assertEqual({c["file"] for c in be.load_chunks()}, {"acik-a", "acik-c"})
-        # _load_chunks_raw (--temizle) kimlik/tur filtresiz: kisitli eser de gelir
+            self.assertEqual({c["file"] for c in be.load_chunks()}, set(self.SLUGLAR))
+        # _load_chunks_raw (--temizle) kimlik/tur filtresiz
         self.assertEqual({c["file"] for c in be._load_chunks_raw("kisisel-b")}, {"kisisel-b"})
 
-    def test_main_kisisel_belirsiz_atlanir_loglanir(self):
+    def test_main_kisisel_belirsiz_artik_grafa_girer(self):
         be = self.load()
         llm = FakeLLM(lambda n, p: ok_response(p))
         rc, out = self.run_main(be, llm, "--batch-size", "5")
         self.assertEqual(rc, 0, out)
-        self.assertIn("kimlik: 2 eser paylasim disi (kisisel/belirsiz) -> graf cikarimi atlandi", out)
-        self.assertIn("chunk=2 todo=2 batch=1", out)
-        self.assertEqual(set(self.state()), {chunk_hash("acik-a"), chunk_hash("acik-c")})
+        self.assertNotIn("kimlik:", out)          # atlanan eser logu yok
+        self.assertIn("chunk=4 todo=4 batch=1", out)
+        self.assertEqual(set(self.state()), {chunk_hash(b) for b in self.SLUGLAR})
         ents = self.jsonl("graph_entities.jsonl")
         edges = self.jsonl("graph_edges.jsonl")
-        self.assertEqual({e["file"] for e in ents}, {"acik-a", "acik-c"})
-        self.assertEqual({e["file"] for e in edges}, {"acik-a", "acik-c"})
+        self.assertEqual({e["file"] for e in ents}, set(self.SLUGLAR))
+        self.assertEqual({e["file"] for e in edges}, set(self.SLUGLAR))
         tum_prompt = "\n".join(llm.calls)
-        self.assertNotIn("MARKER_KISISEL-B", tum_prompt)
-        self.assertNotIn("MARKER_BELIRSIZ-D", tum_prompt)
+        self.assertIn("MARKER_KISISEL-B", tum_prompt)
+        self.assertIn("MARKER_BELIRSIZ-D", tum_prompt)
         self.assertIn("MARKER_ACIK-A", tum_prompt)
         self.assertIn("MARKER_ACIK-C", tum_prompt)
 
-    def test_kimlikler_yoksa_eski_davranis_tum_eserler(self):
+    def test_kovan_h18_1_eski_davranis_kisisel_belirsiz_atlanir(self):
+        """KOVAN_H18=1: eski H18 — kisisel/belirsiz eserler graf cikarimina girmez, loglanir."""
+        with mock.patch.dict(os.environ, {"KOVAN_H18": "1"}):
+            be = self.load()
+            self.assertEqual(set(be.kaynak_disi_kullanimlar()), {"kisisel", "belirsiz"})
+            be.PETEK_ROOT = self.space
+            self.assertEqual({c["file"] for c in be.load_chunks()}, {"acik-a", "acik-c"})
+            self.assertEqual(be.load_chunks("kisisel-b"), [])
+            self.assertEqual(be.load_chunks("belirsiz-d"), [])
+            llm = FakeLLM(lambda n, p: ok_response(p))
+            rc, out = self.run_main(be, llm, "--batch-size", "5")
+            self.assertEqual(rc, 0, out)
+            self.assertIn("kimlik: 2 eser paylasim disi (kisisel/belirsiz) -> graf cikarimi atlandi", out)
+            self.assertIn("chunk=2 todo=2 batch=1", out)
+            self.assertEqual(set(self.state()), {chunk_hash("acik-a"), chunk_hash("acik-c")})
+            ents = self.jsonl("graph_entities.jsonl")
+            edges = self.jsonl("graph_edges.jsonl")
+            self.assertEqual({e["file"] for e in ents}, {"acik-a", "acik-c"})
+            self.assertEqual({e["file"] for e in edges}, {"acik-a", "acik-c"})
+            tum_prompt = "\n".join(llm.calls)
+            self.assertNotIn("MARKER_KISISEL-B", tum_prompt)
+            self.assertNotIn("MARKER_BELIRSIZ-D", tum_prompt)
+            self.assertIn("MARKER_ACIK-A", tum_prompt)
+            self.assertIn("MARKER_ACIK-C", tum_prompt)
+
+    def test_kimlikler_yoksa_tum_eserler(self):
         (self.space / "kimlikler.json").unlink()
         be = self.load()
         be.PETEK_ROOT = self.space
@@ -763,35 +850,54 @@ class KimlikFiltresiTests(BatchExtractTestBase):
         self.assertIn("chunk=4 todo=4 batch=1", out)
         self.assertEqual(set(self.state()), {chunk_hash(b) for b in self.SLUGLAR})
 
-    def test_state_bayatlari_budanir_kisitli_kitap_cikarilmaz(self):
+    def test_state_bayatlari_budanir_h18_1_eski_modda_kisitli_kitap_cikarilmaz(self):
         be = self.load()
         logs = self.space / "outputs" / "logs"
         logs.mkdir(parents=True, exist_ok=True)
         (logs / "extract_state.json").write_text(
             json.dumps({chunk_hash(b): "ok" for b in self.SLUGLAR}), encoding="utf-8")
+        # varsayilan: state'teki 4 eser de gecerli -> budanan yok, LLM cagrisi yok
         llm = FakeLLM(lambda n, p: ok_response(p))
         rc, out = self.run_main(be, llm, "--batch-size", "5")
         self.assertEqual(rc, 0, out)
-        self.assertIn("budanan=2", out)
-        self.assertIn("chunk=2 todo=0 batch=0", out)
+        self.assertIn("budanan=0", out)
+        self.assertIn("chunk=4 todo=0 batch=0", out)
         self.assertEqual(len(llm.calls), 0)
-        self.assertEqual(set(self.state()), {chunk_hash("acik-a"), chunk_hash("acik-c")})
-        # --book kisitli eser: is yok, LLM cagrisi yok
-        llm2 = FakeLLM(lambda n, p: ok_response(p))
-        rc, out = self.run_main(be, llm2, "--batch-size", "5", "--book", "kisisel-b")
-        self.assertEqual(rc, 0, out)
-        self.assertEqual(len(llm2.calls), 0)
+        self.assertEqual(set(self.state()), {chunk_hash(b) for b in self.SLUGLAR})
+        # KOVAN_H18=1 eski mod: kisisel/belirsiz state'ten budanir, --book kisitli eser bos
+        with mock.patch.dict(os.environ, {"KOVAN_H18": "1"}):
+            llm2 = FakeLLM(lambda n, p: ok_response(p))
+            rc, out = self.run_main(be, llm2, "--batch-size", "5")
+            self.assertEqual(rc, 0, out)
+            self.assertIn("budanan=2", out)
+            self.assertIn("chunk=2 todo=0 batch=0", out)
+            self.assertEqual(len(llm2.calls), 0)
+            self.assertEqual(set(self.state()), {chunk_hash("acik-a"), chunk_hash("acik-c")})
+            llm3 = FakeLLM(lambda n, p: ok_response(p))
+            rc, out = self.run_main(be, llm3, "--batch-size", "5", "--book", "kisisel-b")
+            self.assertEqual(rc, 0, out)
+            self.assertEqual(len(llm3.calls), 0)
 
-    def test_bozuk_kimlikler_uyari_eski_davranis(self):
+    def test_bozuk_kimlikler_uyari_yalniz_h18_1_eski_modda(self):
         (self.space / "kimlikler.json").write_text("{bozuk json", encoding="utf-8")
         be = self.load()
         be.PETEK_ROOT = self.space
+        # varsayilan: kimlikler.json hic okunmaz -> uyari yok, tum eserler islenir
         self.assertEqual({c["file"] for c in be.load_chunks()}, set(self.SLUGLAR))
         llm = FakeLLM(lambda n, p: ok_response(p))
         rc, out = self.run_main(be, llm, "--batch-size", "5")
         self.assertEqual(rc, 0, out)
-        self.assertIn("kimlikler.json okunamadi", out)
+        self.assertNotIn("kimlikler.json okunamadi", out)
         self.assertIn("chunk=4 todo=4", out)
+        # KOVAN_H18=1: eski davranis — uyari basilir, kisit uygulanmaz
+        with mock.patch.dict(os.environ, {"KOVAN_H18": "1"}):
+            be2 = self.load()
+            be2.PETEK_ROOT = self.space
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                chunks2 = be2.load_chunks()
+            self.assertEqual({c["file"] for c in chunks2}, set(self.SLUGLAR))
+            self.assertIn("kimlikler.json okunamadi", buf.getvalue())
 
 
 if __name__ == "__main__":

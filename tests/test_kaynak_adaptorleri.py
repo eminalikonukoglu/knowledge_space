@@ -534,19 +534,51 @@ class P1AdaptorTest(unittest.TestCase):
 
 class RegistryTest(unittest.TestCase):
     def test_varsayilan_ve_hepsi(self):
+        # D29: varsayılan = TÜM adaptörler (21); "hepsi" de tümü (özel adaptörler dahil)
+        tumu = list(adp.ADAPTORLER)
+        self.assertEqual(len(tumu), 21)
+        self.assertEqual(adp.VARSAYILAN_KAYNAKLAR, tumu)
         varsayilan = [a.ad for a in adp.adaptor_sec(None)]
-        self.assertEqual(varsayilan, adp.P0_KAYNAKLAR)
-        self.assertEqual(len(varsayilan), 9)
+        self.assertEqual(varsayilan, tumu)
+        self.assertEqual(len(varsayilan), 21)
+        self.assertTrue(set(adp.P0_KAYNAKLAR) <= set(tumu))
+        self.assertTrue(set(adp.P1_KAYNAKLAR) <= set(tumu))
+        self.assertTrue(set(adp.P2_KAYNAKLAR) <= set(tumu))
         hepsi = [a.ad for a in adp.adaptor_sec(["hepsi"])]
+        self.assertEqual(hepsi, tumu)
         self.assertIn("openalex", hepsi)
         self.assertIn("pubmed", hepsi)
-        self.assertNotIn("biorxiv", hepsi)  # özel: tarih aralığı gerekir
-        self.assertNotIn("hathitrust", hepsi)
+        self.assertIn("biorxiv", hepsi)      # özel adaptörler de "hepsi"de
+        self.assertIn("hathitrust", hepsi)
+        self.assertIn("oapen_doab", hepsi)
+        for yeni in ("oapen_doab", "wikisource", "figshare", "dryad", "osf"):
+            self.assertIn(yeni, hepsi)
+        self.assertEqual(adp.adaptor_sec(["all"]), adp.adaptor_sec(None))
         self.assertIn("biorxiv", [a.ad for a in adp.adaptor_sec(["biorxiv"])])
         self.assertEqual([a.ad for a in adp.adaptor_sec(["s2", "epmc", "ia", "gb"])],
                          ["semanticscholar", "europepmc", "archive", "googlebooks"])
+        # yeni takma adlar
+        self.assertEqual([a.ad for a in adp.adaptor_sec(["ws", "wikisource", "oapen", "doab"])],
+                         ["wikisource", "oapen_doab"])
+        self.assertEqual([a.ad for a in adp.adaptor_sec(["figshare", "dryad", "osf", "oapen_doab"])],
+                         ["figshare", "dryad", "osf", "oapen_doab"])
         with self.assertRaises(ValueError):
             adp.adaptor_sec(["olmayan-kaynak"])
+        # adaptor_listesi: varsayilan=True tümü (21)
+        liste = adp.adaptor_listesi()
+        self.assertEqual(len(liste), 21)
+        self.assertTrue(all(x["varsayilan"] for x in liste))
+
+    def test_ozel_adaptorler_parametresiz_aga_cikmaz(self):
+        ist, tasima = _istemci([])
+        ozel = [adp.ADAPTORLER["biorxiv"], adp.ADAPTORLER["hathitrust"]]
+        sonuc = adp.hepsini_ara(Sorgu(q="x", limit=5), ozel, ist, isci=1)
+        for r in sonuc:
+            self.assertFalse(r["tamam"], r["anahtar"])
+            self.assertTrue(r["hata"])
+            self.assertTrue(r["ipucu"], r["anahtar"])
+            self.assertEqual(r["kayitlar"], [])
+        self.assertEqual(tasima.cagrilar, [])
 
     def test_hata_izolasyonu(self):
         class Patlayan(adp.Adaptor):
@@ -578,15 +610,21 @@ class RegistryTest(unittest.TestCase):
             self.assertFalse(yasak, f"{a.ad}: {a.kaynak_url}")
 
     def test_katalog_planli_kaynaklar_tutarli(self):
-        # Katalogdaki her gerçek adaptör ADAPTORLER'de olmalı; planda olup kodda olmayanlar 'planned' işaretli
+        # Katalogdaki her adaptör ADAPTORLER'de olmalı; 5 yeni adaptör de kodda ve katalogda 'planned' değil.
         kok = Path(__file__).resolve().parents[1]
         d = json.loads((kok / "kaynak_katalog.json").read_text(encoding="utf-8"))
         idler = {k["id"]: k for k in d["kaynaklar"]}
         for ad in adp.ADAPTORLER:
             self.assertIn(ad, idler)
             self.assertNotEqual(idler[ad].get("durum"), "planned", ad)
+        for yeni in ("oapen_doab", "wikisource", "figshare", "dryad", "osf"):
+            self.assertIn(yeni, adp.ADAPTORLER)
+            self.assertIn(yeni, idler)
+            self.assertNotEqual(idler[yeni].get("durum"), "planned", yeni)
+            self.assertTrue(idler[yeni].get("son_dogrulama"), yeni)
         planli = {k for k, v in idler.items() if v.get("durum") == "planned"}
-        self.assertEqual(planli, {"oapen_doab", "wikisource", "figshare", "dryad", "osf"})
+        self.assertEqual(planli, set())
+        self.assertEqual(set(adp.ADAPTORLER), set(idler))
 
 
 if __name__ == "__main__":

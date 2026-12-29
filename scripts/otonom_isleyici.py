@@ -171,6 +171,59 @@ def grinder_calisiyor(space: Path) -> bool:
     return False
 
 
+def eksik_asamalar(space: Path) -> list[str]:
+    """grind_status.json'daki son turda `ok` olmayan (eksik ya da başarısız) aşamalar — kanonik sırada.
+
+    Dosya yoksa ya da hiç aşama kaydı yoksa [] (henüz koşu yok / bilinmiyor). `yarim_kalmis_mi`'nin
+    kullandığı listeyle aynı kural: ASAMA_SIRASI'ndaki her aşama için stages[a].ok doğru olmalı.
+    Örnek: {"intake": {"ok": true}, "verify": {"ok": true}} → ["convert", "vector", "graph", "norm", "cards", "pack"];
+    "graph": {"ok": false} → ["graph"]; 8'i de ok → [].
+    """
+    space = Path(space)
+    st = _json_oku(space / "outputs" / "logs" / "grind_status.json", {})
+    if not isinstance(st, dict):
+        return []
+    asamalar = st.get("stages") if isinstance(st.get("stages"), dict) else {}
+    if not asamalar:
+        return []
+    return [a for a in ASAMA_SIRASI if not (isinstance(asamalar.get(a), dict) and asamalar[a].get("ok"))]
+
+
+def _grind_stages_oku(space: Path) -> dict:
+    st = _json_oku(Path(space) / "outputs" / "logs" / "grind_status.json", {})
+    if not isinstance(st, dict) or not isinstance(st.get("stages"), dict):
+        return {}
+    return dict(st["stages"])
+
+
+def _grind_stages_birlestir(space: Path, onceki: dict) -> None:
+    """`--stages` ile kısmi koşan grind'ın durum dosyasına önceki `ok` aşamaları geri koyar.
+
+    kovan_grind.write_status `stages` alanına yalnız o turda koşan aşamaları yazar; kısmi kurtarma
+    turundan (ör. yalnız convert..pack) sonra önceki ok aşamalar (intake, verify) dosyadan düşer ve
+    yarim_kalmis_mi sonsuza dek True kalırdı. Yeni turda koşan aşamaların sonucu esastır; yalnız
+    dosyada artık görünmeyen eski aşamalar korunur.
+    """
+    if not onceki:
+        return
+    yol = Path(space) / "outputs" / "logs" / "grind_status.json"
+    st = _json_oku(yol, None)
+    if not isinstance(st, dict) or not isinstance(st.get("stages"), dict):
+        return
+    yeni = dict(st["stages"])
+    degisti = False
+    for ad, kayit in onceki.items():
+        if ad not in yeni and isinstance(kayit, dict):
+            yeni[ad] = kayit
+            degisti = True
+    if degisti:
+        st["stages"] = yeni
+        try:
+            _json_yaz_atomik(yol, st)
+        except OSError:
+            pass
+
+
 def yarim_kalmis_mi(space: Path) -> bool:
     """Son öğütücü turu yarıda kalmış mı? (süreç ölü, zorunlu aşamalardan biri eksik/başarısız, son 24 saat)
 
@@ -186,7 +239,7 @@ def yarim_kalmis_mi(space: Path) -> bool:
         return False
     if grinder_calisiyor(space):
         return False
-    eksik = [a for a in ASAMA_SIRASI if not (isinstance(asamalar.get(a), dict) and asamalar[a].get("ok"))]
+    eksik = eksik_asamalar(space)
     if not eksik:
         return False
     try:
@@ -475,7 +528,15 @@ class OtonomIsleyici:
                 komut = [self.python, str(self.scripts_dir / "kovan_grind.py"), "--space", str(self.space),
                          "--inbox", str(inbox), "--once",
                          "--stage-timeout", str(int(_zaman_asimi("grind")))]
+                # S-7: yarım kalmış turda yalnız eksik aşamalar koşar (eksik yoksa komut değişmez).
+                # status: grind_status.json bu koşudan sonra da yazılsın (yoksa yarım tur algısı sürer).
+                eksik = eksik_asamalar(self.space)
+                onceki_asamalar = _grind_stages_oku(self.space) if eksik else {}
+                if eksik:
+                    komut += ["--stages", ",".join(eksik + ["status"])]
                 rc, out, err = self._calistir(komut, _zaman_asimi("grind"))
+                if eksik:
+                    _grind_stages_birlestir(self.space, onceki_asamalar)
                 grind_rc = int(rc)
                 adimlar["grind"] = {"durum": "bitti" if rc == 0 else "hata", "rc": int(rc), "tur": tur,
                                     "not": self._kisa(err or out)}

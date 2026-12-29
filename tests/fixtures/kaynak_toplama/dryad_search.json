@@ -1,0 +1,32 @@
+{
+  "total": 2,
+  "_embedded": {
+    "stash:datasets": [
+      {
+        "id": 500001,
+        "identifier": "doi:10.5061/dryad.abc123",
+        "title": "Microplastics ingestion data",
+        "authors": [
+          {"firstName": "Ayşe", "lastName": "Yılmaz"},
+          {"firstName": "John", "lastName": "Smith"}
+        ],
+        "abstract": "Synthetic dataset of microplastics ingestion by coastal fish.",
+        "keywords": ["microplastics", "ingestion"],
+        "publishedDate": "2022-06-15",
+        "license": "CC0 1.0 Universal",
+        "_links": {"self": {"href": "https://datadryad.org/api/v2/datasets/500001"}}
+      },
+      {
+        "id": 500002,
+        "identifier": "doi:10.5061/dryad.def456",
+        "title": "Plastic transport model",
+        "authors": [{"firstName": "Leyla", "lastName": "Demir"}],
+        "abstract": "Ocean transport simulation of plastic particles.",
+        "keywords": ["transport", "ocean"],
+        "publishedDate": "2020-01-20",
+        "license": "CC BY 4.0",
+        "_links": {}
+      }
+    ]
+  }
+}

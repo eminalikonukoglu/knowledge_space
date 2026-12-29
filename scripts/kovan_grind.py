@@ -25,6 +25,13 @@ Kullanim:
                         [--skip-cards] [--workers 12] [--status]
                         [--stages intake,verify,convert,vector,graph,norm,cards,pack,status]
                         [--stage-timeout 10800] [--scripts-dir <klasor>]
+                        [--convert-parca 40] [--allow-partial]
+
+S-7 (D37): bir veya daha fazla asama ok=False ise cikis kodu 1'dir (eski rc=0 davranisi
+`--allow-partial` ile korunur). convert: bekleyen PDF'ler `--convert-parca N` (varsayilan 40)
+buyuklugunde parcalarla islenir; her parca ayri cagri + state kaydi, zaman asiminda dongu durur
+ve sonraki cagri kalanlarla devam eder.
+S-6 (D34): cards kapisi md imzasi + kitap listesi + temiz graf imzasina (graph_sig) bakar.
 
 Sadece stdlib + subprocess (torch/numpy import edilmez; agir isler ayri scriptlerde).
 """
@@ -234,6 +241,36 @@ def count_lines(path: Path) -> int:
         return n
     except OSError:
         return 0
+
+
+def graf_imzasi(logs_dir: Path):
+    """Temiz graf imzasi (D34/S-6): entities/edges clean satir sayisi + kisa sha1.
+
+    build_fact_cards.graf_imzasi ile birebir ayni algoritma (stdlib kopya; torch/numpy yok).
+    Dosyalar yoksa None; varsa {"entities_n", "edges_n", "sha1", "kaynak": [...]}.
+    """
+    logs = Path(logs_dir)
+    h = hashlib.sha1()
+    kaynak = []
+    sayilar = {"entities_n": 0, "edges_n": 0}
+    for ad, anahtar in (("graph_entities_clean.jsonl", "entities_n"),
+                        ("graph_edges_clean.jsonl", "edges_n")):
+        p = logs / ad
+        if p.is_file():
+            try:
+                veri = p.read_bytes()
+            except OSError:
+                veri = b""
+            kaynak.append(ad)
+            sayilar[anahtar] = len(veri.splitlines())
+            h.update(ad.encode("utf-8"))
+            h.update(b"\0")
+            h.update(veri)
+            h.update(b"\0")
+    if not kaynak:
+        return None
+    return {"entities_n": sayilar["entities_n"], "edges_n": sayilar["edges_n"],
+            "sha1": h.hexdigest()[:12], "kaynak": kaynak}
 
 
 # --------------------------------------------------------------------------- #
@@ -1120,6 +1157,30 @@ def cleaned_books(space: Path) -> list:
     return sorted(out)
 
 
+def bekleyen_pdf_sayisi(space: Path) -> int:
+    """sources/raw/*.pdf icinden cleaned md'si yok/bayat (bekleyen) PDF sayisi.
+
+    marker_runner.done ile ayni kural: md mevcut, >0 bayt ve mtime >= pdf mtime.
+    """
+    raw = space / "sources" / "raw"
+    if not raw.is_dir():
+        return 0
+    n = 0
+    try:
+        for pdf in raw.glob("*.pdf"):
+            slug = pdf.stem
+            md = space / "cleaned" / slug / f"{slug}.md"
+            try:
+                if md.is_file() and md.stat().st_size > 0 and md.stat().st_mtime >= pdf.stat().st_mtime:
+                    continue
+            except OSError:
+                pass
+            n += 1
+    except OSError:
+        return 0
+    return n
+
+
 def state_path(space: Path) -> Path:
     return space / "outputs" / "logs" / "grind_state.json"
 
@@ -1554,6 +1615,51 @@ def stage_norm(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
             "error": bool(r_kanit.get("error"))}
 
 
+def _pdf_alt_adimi(ctx: Ctx, tag: str, state: dict) -> dict:
+    """marker_runner alt adimi: `--convert-parca N` (S-7/D37).
+
+    N > 0 ve bekleyen PDF varsa marker_runner `--parca N` ile cagrilir; her parca ayri
+    run_script cagrisidir (ctx.timeout parca basina gecerli). Parca sonunda
+    state["convert_parca"] guncellenir + kaydedilir. Hata/zaman asiminda ya da ilerleme
+    olmadiginda dongu durur; tamamlanan belgeler (cleaned md) sonraki cagrida atlanir ve
+    kalanlarla devam edilir. Bekleyen PDF yoksa / N<=0 ise eski davranis: tek cagri, argumansiz.
+    """
+    marker = ctx.scripts_dir / "marker_runner.py"
+    parca = int(getattr(ctx.args, "convert_parca", 0) or 0)
+    onceki = bekleyen_pdf_sayisi(ctx.space)
+    if parca <= 0 or onceki <= 0:
+        return run_script(marker, [], ctx.env, ctx.timeout, ctx.log, tag)
+    pdf_args = ["--parca", str(parca)]
+    parcalar = []
+    tur = 0
+    while True:
+        tur += 1
+        r = run_script(marker, pdf_args, ctx.env, ctx.timeout, ctx.log, tag)
+        parcalar.append(r)
+        kalan = bekleyen_pdf_sayisi(ctx.space)
+        try:
+            state["convert_parca"] = {"tur": tur, "onceki": onceki, "kalan": kalan,
+                                      "ok": bool(r.get("ok")), "at": iso_now()}
+            save_state(ctx.space, state)
+        except Exception:
+            pass
+        ctx.log.write(f"convert: pdf parcasi {tur} bitti | bekleyen {onceki} -> {kalan} | "
+                      f"{'OK' if r.get('ok') else 'HATA'}", tag)
+        if not r.get("ok"):
+            break
+        if kalan <= 0 or kalan >= onceki:
+            break
+        onceki = kalan
+        if tur >= 10000:  # guvenlik siniri (sonsuz dongu olmaz)
+            break
+    if all(p.get("ok") for p in parcalar):
+        return {"ok": True, "rc": 0, "note": "tamam", "error": False}
+    for p in parcalar:
+        if not p.get("ok"):
+            return p
+    return parcalar[-1]
+
+
 def stage_convert(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
     """PDF (marker_runner) + metin/ofis/docx (metin_donustur) + .py (kod_donustur) + repo (repo_donustur) + medya (medya_donustur).
 
@@ -1561,10 +1667,11 @@ def stage_convert(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
     repo_donustur.py / medya_donustur.py scripti yoksa atlanir (hata sayilmaz). Sonuc tek
     'convert' kaydinda birlesir: hepsi basariliysa note='tamam', degilse hatali alt adimlar
     'pdf: ... | metin: ... | kod: ... | repo: ... | medya: ...' biciminde raporlanir.
+    PDF alt adimi `--convert-parca N` ile parcali kosar (bkz. _pdf_alt_adimi).
     """
     tag = f"[tur {cycle_no}]"
     parcalar = []
-    r_pdf = run_script(ctx.scripts_dir / "marker_runner.py", [], ctx.env, ctx.timeout, ctx.log, tag)
+    r_pdf = _pdf_alt_adimi(ctx, tag, state)
     parcalar.append(("pdf", r_pdf))
     r_txt = run_script(ctx.scripts_dir / "metin_donustur.py", [str(ctx.space)], ctx.env,
                        ctx.timeout, ctx.log, tag)
@@ -1607,11 +1714,13 @@ def cleaned_md_hashes(space: Path) -> dict:
 
 
 def stage_cards(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
-    """Kartlar TAM yeniden uretilir (~11 dk): (a) yeni eser, (b) cleaned md sha1 degisti, (c) cards.npy yok.
+    """Kartlar TAM yeniden uretilir (~11 dk): (a) yeni eser, (b) cleaned md sha1 degisti, (c) cards.npy yok,
+    (d) temiz graf imzasi (graph_sig, D34/S-6) degisti.
 
     Basari: build_fact_cards.py ardindan kart_sayfa.py <space> (varsa); state["cards"] =
-    {books, hashes, built_at}. Eski state'te `hashes` yoksa geriye uyum: yeni eser yoksa
-    "gerek yok"; ilk kez temel alirken hashes de yazilir.
+    {books, hashes, graph_sig, built_at}. Eski state'te `hashes` yoksa geriye uyum: yeni eser yoksa
+    "gerek yok"; ilk kez temel alirken hashes de yazilir. Graf imzasi (entities/edges clean satir
+    sayilari + kisa sha1) state'tekinden farkliysa kartlar yeniden uretilir.
     """
     if ctx.args.skip_cards:
         return _skip("--skip-cards")
@@ -1625,8 +1734,10 @@ def stage_cards(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
     old_hashes = cards_state.get("hashes") if isinstance(cards_state, dict) else None
     if not isinstance(old_hashes, dict):
         old_hashes = None
+    old_graph = cards_state.get("graph_sig") if isinstance(cards_state, dict) else None
     current = cleaned_books(space)
     cur_hashes = cleaned_md_hashes(space)
+    cur_graph = graf_imzasi(space / "outputs" / "logs")
 
     reason = ""
     if not npy.is_file() or npy.stat().st_size == 0:
@@ -1635,7 +1746,7 @@ def stage_cards(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
         reason = "cards.jsonl yok"
     elif baseline is None:
         # Mevcut kartlar korunur; ancak cleaned md'ler cards.npy'den daha yeniyse kartlar bayat
-        # olabilir (araya kitap eklendiyse) -> yeniden uret.
+        # olabilir (araya kitap eklendiyse) -> yeniden uret. Graf imzasi temel alinmamissa da yenile.
         newest_md = 0.0
         try:
             for md in (space / "cleaned").glob("*/*.md"):
@@ -1647,9 +1758,12 @@ def stage_cards(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
             pass
         if newest_md > npy.stat().st_mtime + 1.0:
             reason = "kartlar bayat (cleaned md cards.npy'den yeni)"
+        elif cur_graph is not None and old_graph != cur_graph:
+            reason = "graf imzasi temel alinmadi (mevcut kartlar graf imzasiz)"
         else:
-            # mevcut kartlar korunur; bu kitap listesi + md ozetleri temel alinir
-            state["cards"] = {"books": current, "hashes": cur_hashes, "built_at": iso_now()}
+            # mevcut kartlar korunur; bu kitap listesi + md ozetleri + graf imzasi temel alinir
+            state["cards"] = {"books": current, "hashes": cur_hashes, "graph_sig": cur_graph,
+                              "built_at": iso_now()}
             save_state(space, state)
             return {"ok": True, "rc": None, "note": f"gerek yok (temel alindi: {len(current)} kitap)", "error": False}
     else:
@@ -1660,9 +1774,13 @@ def stage_cards(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
             changed = sorted(s for s in current if old_hashes.get(s) != cur_hashes.get(s))
             if changed:
                 reason = "md degisti: " + ", ".join(changed[:3]) + (" ..." if len(changed) > 3 else "")
+        if not reason and old_graph != cur_graph:
+            eski_sha = old_graph.get("sha1") if isinstance(old_graph, dict) else None
+            yeni_sha = cur_graph.get("sha1") if isinstance(cur_graph, dict) else None
+            reason = f"graf degisti ({eski_sha} -> {yeni_sha})"
 
     if not reason:
-        return {"ok": True, "rc": None, "note": "gerek yok (yeni kitap/md degisikligi yok)", "error": False}
+        return {"ok": True, "rc": None, "note": "gerek yok (yeni kitap/md/graf degisikligi yok)", "error": False}
 
     tag = f"[tur {cycle_no}]"
     ctx.log.write(f"cards: calisiyor ({reason})", tag)
@@ -1676,7 +1794,8 @@ def stage_cards(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
             return {"ok": False, "rc": r_kart.get("rc"),
                     "note": f"kart: {res.get('note', 'tamam')} | kart_sayfa: {r_kart.get('note', '')}",
                     "error": bool(r_kart.get("error"))}
-    state["cards"] = {"books": cleaned_books(space), "hashes": cleaned_md_hashes(space), "built_at": iso_now()}
+    state["cards"] = {"books": cleaned_books(space), "hashes": cleaned_md_hashes(space),
+                      "graph_sig": graf_imzasi(space / "outputs" / "logs"), "built_at": iso_now()}
     save_state(space, state)
     res["note"] = f"yeniden uretildi ({reason})"
     return res
@@ -1704,7 +1823,7 @@ STAGES = {
 # --------------------------------------------------------------------------- #
 # Tur / dongu
 # --------------------------------------------------------------------------- #
-def run_cycle(ctx: Ctx, cycle_no: int) -> None:
+def run_cycle(ctx: Ctx, cycle_no: int) -> dict:
     tag = f"[tur {cycle_no}]"
     log = ctx.log
     state = load_state(ctx.space)
@@ -1768,6 +1887,7 @@ def run_cycle(ctx: Ctx, cycle_no: int) -> None:
 
     save_state(ctx.space, state)
     log.write(f"tur {cycle_no} bitti", tag)
+    return results
 
 
 def run_loop(ctx: Ctx) -> int:
@@ -1781,21 +1901,29 @@ def run_loop(ctx: Ctx) -> int:
     else:
         total = ctx.args.max_cycles if (ctx.args.max_cycles and ctx.args.max_cycles > 0) else None
     i = 0
+    any_fail = False
     while True:
         if total is not None and i >= total:
             break
         cycle_no = start_cycle + i + 1
         try:
-            run_cycle(ctx, cycle_no)
+            sonuc = run_cycle(ctx, cycle_no)
+            if isinstance(sonuc, dict) and any(
+                    isinstance(e, dict) and not e.get("ok") for e in sonuc.values()):
+                any_fail = True
         except KeyboardInterrupt:
             raise
         except Exception as e:  # beklenmeyen hata: turu logla, watch devam eder
+            any_fail = True
             ctx.log.write(f"[tur {cycle_no}] BEKLENMEYEN HATA: {type(e).__name__}: {e}")
         i += 1
         if total is not None and i >= total:
             break
         if ctx.mode == "watch":
             time.sleep(max(0.0, float(ctx.args.poll)))
+    # S-7: bir veya daha fazla asama ok=False ise rc=1 (eski rc=0 davranisi --allow-partial).
+    if any_fail and not getattr(ctx.args, "allow_partial", False):
+        return 1
     return 0
 
 
@@ -1895,6 +2023,11 @@ def parse_args(argv=None) -> argparse.Namespace:
                     help="asama basina zaman asimi sn (varsayilan 10800 = 3 saat)")
     ap.add_argument("--scripts-dir", default=None,
                     help="asama scriptlerinin klasoru (varsayilan: bu dosyanin klasoru)")
+    ap.add_argument("--convert-parca", type=int, default=40,
+                    help="convert: bekleyen PDF'leri en fazla N'lik parcalarla isle "
+                         "(varsayilan 40; 0 = tek cagri/eski davranis)")
+    ap.add_argument("--allow-partial", action="store_true",
+                    help="eski davranis: bir asama ok=False olsa bile cikis kodu 0 dondur")
     return ap.parse_args(argv)
 
 
@@ -1932,6 +2065,9 @@ def main(argv=None) -> int:
         return 2
     if args.workers is None or args.workers < 1:
         safe_print("HATA: --workers en az 1 olmali")
+        return 2
+    if getattr(args, "convert_parca", 40) is None or args.convert_parca < 0:
+        safe_print("HATA: --convert-parca en az 0 olmali")
         return 2
 
     scripts_dir = Path(args.scripts_dir).expanduser().resolve() if args.scripts_dir else Path(__file__).resolve().parent

@@ -1,0 +1,35 @@
+[
+  {
+    "id": 1000001,
+    "title": "Microplastics in coastal sediments dataset",
+    "doi": "10.6084/m9.figshare.1000001.v1",
+    "url_public_html": "https://figshare.com/articles/dataset/Microplastics_in_coastal_sediments_dataset/1000001",
+    "published_date": "2023-04-12T10:00:00Z",
+    "defined_type_name": "Dataset",
+    "is_public": true,
+    "is_embargoed": false,
+    "tags": ["microplastics", "sediment"]
+  },
+  {
+    "id": 1000002,
+    "title": "Microplastics review preprint",
+    "doi": "10.6084/m9.figshare.1000002",
+    "url_public_html": "https://figshare.com/articles/preprint/Microplastics_review_preprint/1000002",
+    "published_date": "2021-11-02T08:30:00Z",
+    "defined_type_name": "Preprint",
+    "is_public": true,
+    "is_embargoed": false,
+    "tags": ["microplastics"]
+  },
+  {
+    "id": 1000003,
+    "title": "Embargoed microplastics poster",
+    "doi": "10.6084/m9.figshare.1000003",
+    "url_public_html": "https://figshare.com/articles/poster/Embargoed_microplastics_poster/1000003",
+    "published_date": "2024-02-01T00:00:00Z",
+    "defined_type_name": "Poster",
+    "is_public": true,
+    "is_embargoed": true,
+    "tags": []
+  }
+]

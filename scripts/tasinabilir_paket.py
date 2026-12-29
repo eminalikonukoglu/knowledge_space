@@ -10,9 +10,11 @@ CPython + pinli paketler, BASLAT.bat / ayarlar.env / BENIOKU.txt ve arama arayü
 Kullanım:
   python scripts/tasinabilir_paket.py --kaynak <petek> --hedef <klasor> [secenekler]
 
-Kapsam:
-  acik  (varsayılan) yalnız kimlikler.json'da kullanim == "acik" eserler (paylaşım için güvenli)
-  yerel tüm eserler (kullanıcının kendi bilgisayarı için; kişisel/belirsiz dahil)
+Kapsam (D27/D28/S-3):
+  tum   (VARSAYILAN) tüm eserler (cleaned/<eser>/<eser>.md olanlar); kullanım/lisans etiketi bilgi amaçlıdır,
+        paket kapsamını sınırlamaz
+  acik  ESKİ davranış: yalnız kimlikler.json'da kullanim == "acik" eserler (paylaşım filtresi)
+  yerel kimlikler.json'daki tüm eserler (eski ad; kişisel/belirsiz/mevcut dahil)
 
 Notlar:
   - Kaynak petek salt okunur; hedef doluysa --uzerine-yaz yoksa hata verilir.
@@ -497,8 +499,10 @@ def kaynak_dogrula(kaynak) -> dict:
     kaynak = Path(kaynak).expanduser().resolve()
     if not kaynak.is_dir():
         raise PaketHatasi(f"kaynak petek bulunamadı: {kaynak}")
+    # kimlikler.json burada zorunlu değil: D28 varsayılan kapsam "tum" etiket dosyası olmadan da çalışır;
+    # eski "acik"/"yerel" kapsamları için zorunluluğu kapsam_eserleri() uygular.
     gerekli = (
-        "kimlikler.json", "config.yaml",
+        "config.yaml",
         "index/vector/_all.meta.jsonl", "index/vector/_all.npy",
         "index/fact_cards/cards.jsonl", "index/fact_cards/cards.npy",
     )
@@ -547,23 +551,58 @@ def kaynak_dogrula(kaynak) -> dict:
     }
 
 
-def kapsam_eserleri(kaynak, kapsam: str = "acik"):
-    """(kapsam_set, kimlikler_json) — 'acik' yalnız kullanim=='acik'; 'yerel' tüm eserler."""
-    if kapsam not in ("acik", "yerel"):
-        raise PaketHatasi(f"geçersiz kapsam: {kapsam!r} (acik|yerel)")
+KAPSAM_GECERLI = ("tum", "acik", "yerel")
+KAPSAM_VARSAYILAN = "tum"
+
+
+def kapsam_eserleri(kaynak, kapsam: str = KAPSAM_VARSAYILAN):
+    """(kapsam_set, kimlikler_json).
+
+    - tum (VARSAYILAN, D28): tüm eserler — cleaned/<eser>/<eser>.md olan eserler; kullanım/lisans
+      etiketi engel değildir. kimlikler.json varsa olduğu gibi (etiket bilgisi) döner; yok/bozuksa
+      kapsam eserleri için sade bir kimlikler sözlüğü üretilir.
+    - acik (ESKİ): yalnız kimlikler.json'da kullanim == "acik" eserler (kimlikler.json zorunlu).
+    - yerel (ESKİ): kimlikler.json'daki tüm eserler (kimlikler.json zorunlu).
+    """
+    if kapsam not in KAPSAM_GECERLI:
+        raise PaketHatasi(f"geçersiz kapsam: {kapsam!r} ({'|'.join(KAPSAM_GECERLI)})")
     kaynak = Path(kaynak)
     kp_p = kaynak / "kimlikler.json"
+    veri = None
+    if kp_p.is_file():
+        try:
+            ham = json.loads(kp_p.read_text(encoding="utf-8"))
+            if isinstance(ham, dict) and isinstance(ham.get("eserler"), dict) and ham["eserler"]:
+                veri = ham
+            elif kapsam != "tum":
+                raise PaketHatasi("kimlikler.json içinde 'eserler' sözlüğü yok veya boş")
+        except PaketHatasi:
+            raise
+        except Exception as e:
+            if kapsam != "tum":
+                raise PaketHatasi(f"kimlikler.json okunamadı: {type(e).__name__}: {e}")
+    if kapsam == "tum":
+        cl = kaynak / "cleaned"
+        if not cl.is_dir():
+            raise PaketHatasi(f"cleaned klasörü yok: {cl}")
+        secili = {d.name for d in cl.iterdir() if d.is_dir() and (d / f"{d.name}.md").is_file()}
+        if not secili:
+            raise PaketHatasi("kapsam 'tum': cleaned içinde eser yok")
+        if veri is None:
+            veri = {"surum": 1,
+                    "eserler": {s: {"slug": s, "kullanim": "bilinmiyor"} for s in sorted(secili)}}
+        return secili, veri
     if not kp_p.is_file():
         raise PaketHatasi(
             f"kimlikler.json bulunamadı: {kp_p} — kapsam filtrelemesi için kimlikler.json gerekli "
             f"(önce kimlik üretin veya --kaynak yolunu kontrol edin)")
-    try:
-        veri = json.loads(kp_p.read_text(encoding="utf-8"))
-    except Exception as e:
-        raise PaketHatasi(f"kimlikler.json okunamadı: {type(e).__name__}: {e}")
-    eserler = veri.get("eserler") if isinstance(veri, dict) else None
-    if not isinstance(eserler, dict) or not eserler:
+    if veri is None:
+        try:
+            json.loads(kp_p.read_text(encoding="utf-8"))
+        except Exception as e:
+            raise PaketHatasi(f"kimlikler.json okunamadı: {type(e).__name__}: {e}")
         raise PaketHatasi("kimlikler.json içinde 'eserler' sözlüğü yok veya boş")
+    eserler = veri["eserler"]
     if kapsam == "acik":
         secili = {
             str(s) for s, v in eserler.items()
@@ -574,6 +613,24 @@ def kapsam_eserleri(kaynak, kapsam: str = "acik"):
     else:
         secili = {str(s) for s in eserler.keys()}
     return secili, veri
+
+
+def paylasim_ozeti(kapsam: str, kapsam_set: set, kimlikler: dict, tum_eserler: set) -> dict:
+    """Manifest `paylasim` bloğu (D28/S-3): kapsamdaki eser sayısı, dışarıda kalanlar + neden."""
+    n = len(kapsam_set)
+    if kapsam == KAPSAM_VARSAYILAN:
+        return {"kapsam": "tum", "kapsamdaki_eser": n, "paylasilabilir_eser": n,
+                "disarida": 0, "disarida_neden": {}, "not": _kapsam_notu("tum", n)}
+    disarida = set(tum_eserler) - set(kapsam_set)
+    neden = {}
+    eserler = (kimlikler or {}).get("eserler") if isinstance(kimlikler, dict) else {}
+    for s in disarida:
+        v = (eserler or {}).get(s) if isinstance(eserler, dict) else None
+        k = str((v or {}).get("kullanim") or "").strip().lower() if isinstance(v, dict) else ""
+        neden[k or "bilinmeyen"] = neden.get(k or "bilinmeyen", 0) + 1
+    return {"kapsam": kapsam, "kapsamdaki_eser": n, "paylasilabilir_eser": n,
+            "disarida": len(disarida), "disarida_neden": neden,
+            "not": _kapsam_notu(kapsam, n)}
 
 
 def _petek_slug(kaynak: Path) -> str:
@@ -1214,12 +1271,15 @@ def _sablon_metni(ad: str, degisim: dict | None = None) -> str:
 
 def _kapsam_notu(kapsam: str, eser_sayisi: int) -> str:
     if kapsam == "acik":
-        return (f"Bu paket 'acik' kapsamındadır: yalnız açık lisanslı {eser_sayisi} eser vardır. "
-                f"Paylaşım için güvenlidir; kapsam dışı eserler (kişisel/belirsiz/mevcut) pakete hiçbir "
-                f"yerde girmez.")
+        return (f"Bu paket 'acik' kapsamındadır (eski davranış): yalnız açık lisanslı {eser_sayisi} eser vardır. "
+                f"Kapsam dışı eserler (kişisel/belirsiz/mevcut) pakete hiçbir yerde girmez.")
+    if kapsam == "tum":
+        return (f"Bu paket 'tum' kapsamındadır (varsayılan): tüm {eser_sayisi} eser vardır; kullanım/lisans "
+                f"etiketi (acik/kisisel/belirsiz/mevcut) bilgi amaçlıdır, paket kapsamını sınırlamaz. "
+                f"Eski yalnız-açık davranış için --kapsam acik; yalnız kendi bilgisayarınızda kullanın, "
+                f"ham petek klasörünü paylaşmayın.")
     return (f"Bu paket 'yerel' kapsamındadır: tüm {eser_sayisi} eser (kişisel/belirsiz dahil) vardır; "
-            f"yalnız kendi bilgisayarınızda kullanın, paylaşmayın. Kişisel/belirsiz eserler cevap "
-            f"üretiminde kullanılmaz; yalnız yerel aramada görünür.")
+            f"yalnız kendi bilgisayarınızda kullanın, paylaşmayın.")
 
 
 def _boyut_metni(sizes_mb: dict) -> str:
@@ -1383,7 +1443,7 @@ def paketi_dogrula(hedef, kaynak=None) -> dict:
     kontrol("manifest_alanlari", not eksik, f"eksik alan: {eksik}")
     kontrol("manifest_generator", manifest.get("generator") == GENERATOR, str(manifest.get("generator")))
     kapsam = manifest.get("kapsam")
-    kontrol("kapsam", kapsam in ("acik", "yerel"), str(kapsam))
+    kontrol("kapsam", kapsam in KAPSAM_GECERLI, str(kapsam))
 
     eserler = {}
     try:
@@ -1654,12 +1714,12 @@ def paketi_dogrula(hedef, kaynak=None) -> dict:
 # =========================================================================== #
 # Ana akış
 # =========================================================================== #
-def paket_uret(kaynak, hedef, kapsam: str = "acik", runtime: str = "cpu", model_kaynak=None,
+def paket_uret(kaynak, hedef, kapsam: str = KAPSAM_VARSAYILAN, runtime: str = "cpu", model_kaynak=None,
                python_kaynak=None, python_kurulum: str = "kopyala", model_kopyala: str = "kopyala",
                kuru: bool = False, uzerine_yaz: bool = False, dogrula: bool = False) -> dict:
     """Taşınabilir paketi üretir; rapor sözlüğü döner (hatalarda PaketHatasi fırlatır)."""
-    if kapsam not in ("acik", "yerel"):
-        raise PaketHatasi(f"geçersiz kapsam: {kapsam!r} (acik|yerel)")
+    if kapsam not in KAPSAM_GECERLI:
+        raise PaketHatasi(f"geçersiz kapsam: {kapsam!r} ({'|'.join(KAPSAM_GECERLI)})")
     if runtime not in ("cpu", "cuda"):
         raise PaketHatasi(f"geçersiz runtime: {runtime!r} (cpu|cuda)")
     if python_kurulum not in ("kopyala", "yok"):
@@ -1705,6 +1765,7 @@ def paket_uret(kaynak, hedef, kapsam: str = "acik", runtime: str = "cpu", model_
         plan.update({
             "kaynak": str(kaynak), "hedef": str(hedef), "slug": slug, "baslik": baslik,
             "kapsam": kapsam, "runtime": runtime, "hedef_dolu": dolu,
+            "paylasim": paylasim_ozeti(kapsam, kapsam_set, kimlikler, tum_eserler),
             "uyari": ("hedef dolu; gerçek üretim için --uzerine-yaz gerekli" if dolu and not uzerine_yaz else None),
         })
         return plan
@@ -1844,6 +1905,7 @@ def paket_uret(kaynak, hedef, kapsam: str = "acik", runtime: str = "cpu", model_
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "generator": GENERATOR,
         "kapsam": kapsam,
+        "paylasim": paylasim_ozeti(kapsam, kapsam_set, kimlikler, tum_eserler),
         "counts": counts,
         "sizes_mb": {"veri": 0.0, "modeller": 0.0, "python": 0.0, "toplam": 0.0},
         "kaynak_petek": _petek_slug(kaynak),
@@ -1971,8 +2033,9 @@ def main(argv=None) -> int:
         description="KOVAN peteğini tek komutla taşınabilir pakete (veri + modeller + Python + BASLAT.bat) dönüştürür.")
     ap.add_argument("--kaynak", required=True, help="kaynak KOVAN petek klasörü (ör. .../spaces/aero-control)")
     ap.add_argument("--hedef", required=True, help="hedef paket klasörü (ör. .../tasınabilir/aero-control)")
-    ap.add_argument("--kapsam", choices=["acik", "yerel"], default="acik",
-                    help="acik (varsayılan): yalnız kullanim=acik eserler; yerel: tüm eserler")
+    ap.add_argument("--kapsam", choices=list(KAPSAM_GECERLI), default=KAPSAM_VARSAYILAN,
+                    help="tum (varsayılan): tüm eserler (kullanım/lisans etiketi bilgi amaçlı); "
+                         "acik: eski davranış, yalnız kullanim=acik eserler; yerel: kimlikler.json'daki tüm eserler")
     ap.add_argument("--runtime", choices=["cpu", "cuda"], default="cpu",
                     help="torch derlemesi: cpu (varsayılan) veya cuda (cu126)")
     ap.add_argument("--model-kaynak", default=None,

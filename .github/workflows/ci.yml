@@ -12,6 +12,8 @@
 # Python 3.11.x >= 3.11.5 gerekir (soupsieve==4.1.5); setup-python "3.11" güncel yamayı kurar.
 # Yerel doğrulama (Windows): uv dry-run 202 paket (Windows) / 217 paket (Linux cu126, nvidia-* dahil);
 # CPU varyantı Linux'ta 202 paket (torch==2.7.1+cpu) — bkz. docs/olcum.md.
+# "Her Şeyi Çek" güncellemesi (29 Ara 2026; D27–D38): tam suite ~1420+ test (önce 1035) — lisans etiketi bilgi
+# amaçlı, varsayılan 21 kaynak adaptörü, kapsam varsayılanı tum; test adımları (discover -s tests) değişmedi.
 
 name: CI
 

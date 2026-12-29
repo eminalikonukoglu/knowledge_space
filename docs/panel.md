@@ -56,13 +56,18 @@ Adımlar: Kapsam → Arama → Eleme → **kullanıcı onayı** → İndirme →
 
 - **Hedef korpus:** her araştırma varsayılan olarak **kendi korpusunu** açar (`<petekler>/<konu-slug>/`; ilk eser doğrulanınca).
   Kartta "Ekle: …" seçilirse eserler var olan korpusa gider. "Zaten var" elemesi yalnız hedef korpusa bakar.
-- **Kaynaklar (anahtarsız, açık erişim):** NASA NTRS, arXiv, HAL, Zenodo, Internet Archive (yalnız açık lisansı yazılı metinler).
-  Yalnız bu servislerin sunucularından, https ile indirilir; dosya başına üst sınır 200 MB.
-- **Eleme:** kitaplıkta olan başlıklar düşer; kalanları LLM puanlar (LLM yoksa sorgu kelimeleri). Açık lisanslı ve doğrudan
+- **Kaynaklar (29 Ara 2026 — D31/S-4):** panel köprüsü (`toplama_kopru.py`) CLI adaptörlerinin tamamını kullanır
+  (**17–19 kaynak**: NASA NTRS, arXiv, HAL, Zenodo, Internet Archive, DOAJ, HuggingFace, Crossref, Europe PMC, DataCite,
+  Gutendex, Open Library, PubMed, CORE / Semantic Scholar / Google Books (anahtarlıysa) + 5 yeni adaptör — OAPEN/DOAB,
+  Wikisource, Figshare, Dryad, OSF; `OPENALEX_API_KEY` varsa OpenAlex = +1). Özel `biorxiv`/`hathitrust` panelde yoktur.
+  Yalnız bu servislerin sunucularından, https ile indirilir; dosya başına üst sınır 200 MB. Ayrıntı: `docs/toplama_otonom.md` §11.
+  *(Önce: 11 anahtarsız + OpenAlex = 12 kaynak.)*
+- **Eleme:** kitaplıkta olan başlıklar düşer; kalanları LLM puanlar (LLM yoksa sorgu kelimeleri). Doğrudan
   konuyla ilgili olanlar seçili gelir; "İndir" düğmesine basılmadan hiçbir dosya inmez.
 - **Doğrulama:** başlık/yazar PDF'in ilk sayfalarında aranır (`docs/kimlik.md`). Uymayan elenir, okunamayan "Kontrol gerekli" olur
   ve ancak "Yine de ekle" ile kitaplığa girer.
-- **Lisans:** `kimlikler.json`'a `acik` / `kisisel` / `belirsiz` yazılır; son ikisi yalnız yerel aramada kullanılır, cevaplara girmez.
+- **Lisans (D27 — bilgi amaçlı):** `kimlikler.json`'a `acik` / `kisisel` / `belirsiz` **etiket** olarak yazılır; hiçbir aşamada
+  engel değildir, cevap hattı tüm eserleri kapsar (`KOVAN_CEVAP_KAPSAM=acik-only` eski davranış; `docs/lisans_bilgi_karari.md`).
   `kimlikler.json` olmayan petekte dosya oluşturulmaz.
 - **İşleme otomatiktir:** panel her korpus için bir işleyici açar (`otonom_isleyici.py`); korpuslar sırayla işlenir.
 - Durum `outputs/collecting/arastirma.json`, biten araştırmalar `outputs/collecting/gecmis/`.
@@ -82,7 +87,7 @@ Panel yeniden başlarsa `--space` ile verilen korpusa döner. Karışmış bir k
 | **Kuyruk** | bekleyen dosya/klasör sayısı ve listesi, işlenme oranı (%), son turun aşamaları (✓/✗/…), şu anki aşama, son hatalar | `<space>/inbox/`, `outputs/logs/grind.lock`, `grind_status.json`, `cleaned/` |
 | **Kaynaklar** | CPU %; **RAM (fiziksel)**: kullanım % + kullanılan/toplam GB + bar; **Sanal bellek (pagefile/commit)**: kullanım % + kullanılan/toplam GB + bar (Windows: `GlobalMemoryStatusEx` — anında; `psutil.swap_memory` bu PC'de askıda kaldığı için kullanılmaz, diğer platformlarda psutil); GPU: kullanım % · VRAM kullanılan/toplam GB (VRAM %) + bar; disk: boş/toplam GB · % dolu; KOVAN Python süreçleri (script, PID, RAM MB, toplam CPU sn, **anlık CPU %** — 1 çekirdek = %100, önceki yanıta göre fark); **kaynak geçmişi** tablosu (son 60 dk: örnek sayısı, CPU/RAM/sanal/GPU ort–max, süreç başına RAM ort/max, CPU % ort/max, CPU süresi, RAM·dk) | `psutil` (varsa) + `nvidia-smi` (varsa) + `kaynak_gecmisi.jsonl` |
 | **Çıktılar** | Eser, **Chunk**, Varlık, **İlişki (bağlantı)**, Kart, Sembol, Tablo, Slayt, Repo, Kod dosya/satır; tür dağılımı; sayfaya eşleşen kenar %; kart→sayfa %; dosya boyutları (chips) | `manifest.json` (v2; yoksa dosyalardan kaba sayım), `edge_pages.tsv`, `cards.pages.tsv`, dosya boyutları |
-| **Korpuslar** | sunulan petekler (mevcut petek + aynı üst klasördeki KOVAN petekleri): kapsam (acik / filtre-yok), eser, chunk, kart, zip MB, durum (hazır / güncel değil — Yenile / henüz üretilmedi); **İndir** (`<slug>-korpus.zip`: kökte `SKILL.md` + `<slug>-korpus/` klasörü — metinler, lexical indeks, kartlar, graf, `arac/space_explore.py`) ve **Yenile/Üret** düğmeleri | `korpus_paketi.py` (`<space>/outputs/korpus/`; `docs/korpus_paketi.md`) |
+| **Korpuslar** | sunulan petekler (mevcut petek + aynı üst klasördeki KOVAN petekleri): kapsam (tum — varsayılan, 29 Ara 2026 / acik — eski / filtre-yok), eser, chunk, kart, zip MB, durum (hazır / güncel değil — Yenile / henüz üretilmedi); **İndir** (`<slug>-korpus.zip`: kökte `SKILL.md` + `<slug>-korpus/` klasörü — metinler, lexical indeks, kartlar, graf, `arac/space_explore.py`) ve **Yenile/Üret** düğmeleri | `korpus_paketi.py` (`<space>/outputs/korpus/`; `docs/korpus_paketi.md`) |
 | **Katmanlar** | metin, vector, graph, cards, symbols, tables, slides, repo_map, package — var/yok, sayı, yol | `manifest.json → layers` |
 | **Eserler** | tüm eserler (ad, yazar, yıl, sayfa, paylaşılabilir mi) + anlık arama | `cleaned/` + `kimlikler.json` |
 

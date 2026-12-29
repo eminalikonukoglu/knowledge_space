@@ -22,7 +22,11 @@ Paket düzeni:
   kuyruk.py     kaynak_kuyrugu.jsonl, eski CSV export
   entegrasyon.py gelen/ teslim, kimlikler.json senkron önerisi
   akis.py       ara/topla/indir/devam/onayla akışı
+  toplu.py      toplu ithalat (DOI/arXiv/URL listesi, BibTeX/RIS/CSV, tek URL, yerel klasör)
   mcp_araclari.py ajan araçları (JSON)
+
+D27 (29 Ara 2026): lisans/koşul etiketi bilgi amaçlıdır; indirme/işleme engeli değildir. Tek engel
+kara liste (politika_disi) ve güvenlik denetimidir. Varsayılan kaynaklar = tüm yasal adaptörler (21).
 """
 from __future__ import annotations
 

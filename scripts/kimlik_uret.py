@@ -17,10 +17,14 @@ tek bir kimlik kaydı çıkarır:
   `outputs/logs/pdf_durum.csv` → cleaned md ilk sayfası sırasıyla bulunur.
 - `durum` = `kimlik.kimlik_karari(baslik, yazar, ilk sayfalar)` sonucu
   ("dogrulandi" | "reddedildi" | "insan-baksin").
-- `kullanim`: eski korpus eserlerinde "mevcut"; `--kosul-tablosu` CSV/JSON'u ile her slug için
+- `kullanim`: **bilgi amaçlı lisans/kullanım etiketi** (D27, 29 Ara 2026 — "Her Şeyi Çek"):
+  hiçbir aşamada (indirme/işleme/graf/kart/paket/cevap) engel değildir; kapsam kararı `kapsam`
+  parametresinden gelir (`tum` varsayılan; `acik` isteğe bağlı — `docs/lisans_bilgi_karari.md`).
+  Eski korpus eserlerinde "mevcut"; `--kosul-tablosu` CSV/JSON'u ile her slug için
   "acik" | "kisisel" | "belirsiz" | "mevcut" verilebilir (plan Koşul sütunu:
   NASA/FAA/CC BY → acik, Kişisel → kisisel, Belirsiz → belirsiz; `kimlik.kullanim_normalize`).
   Künyesi tanınmayan yeni bir slug ve koşul satırı yoksa güvenli varsayılan "belirsiz"dir.
+  `--kosul-tablosu` yalnız etiketi günceller (indirme/işleme/paket davranışını değiştirmez).
 - `kanit_sayfa`: ilk `--sayfa` (varsayılan 5) sayfada başlık/yazarın geçtiği sayfa no.
 
 Kullanım:
@@ -47,7 +51,8 @@ KIMLIKLER_SURUM = 1
 # Özgün 90 eserden, kitap_listesi.csv / manifest.yaml / pdf_durum.csv kaydı olmayan
 # (ham PDF'si de bulunmayan veya adı slug ile aynı olan) eserlerin künyesi; kendi ilk
 # sayfalarından okundu (fiber: s.3 künye, kategori: s.2, rugh: s.2, JPACC: s.1,
-# optimal-estimation-frank-lewis: s.2). `kullanim` bu eserlerde de "mevcut" sayılır.
+# optimal-estimation-frank-lewis: s.2). `kullanim` bu eserlerde de "mevcut" sayılır
+# (etiket bilgi amaçlıdır — D27; indirme/işleme/paket/cevap engeli değildir).
 ESKI_EK_BILGI = {
     "fiber-reinforced-composites-mallick": {
         "baslik": "Fiber-Reinforced Composites: Materials, Manufacturing, and Design",
@@ -415,12 +420,13 @@ def main(argv=None):
     ap = argparse.ArgumentParser(
         prog="kimlik_uret.py",
         description="KOVAN kimlikler.json üretir (başlık/yazar doğrulaması + gerçek adlar + SHA-256).")
-    ap.add_argument("petek", help="petek kökü (ör. D:\\kovan\\spaces\\aero-control)")
+    ap.add_argument("petek", help="petek kökü (ör. spaces/aero-control)")
     ap.add_argument("--cikti", default=None, help="çıktı yolu (varsayılan <petek>/kimlikler.json)")
     ap.add_argument("--karar-tablosu", default=None,
                     help="karar tablosu CSV (eski_slug,yeni_slug,baslik,yazar,yil,surum,karar,gerekce)")
     ap.add_argument("--kosul-tablosu", default=None,
-                    help="kullanım koşulu tablosu CSV/JSON (slug,kullanim[,kaynak_adresi,baslik,yazar,yil,surum])")
+                    help="lisans/kullanım etiketi (bilgi amaçlı; engel değil) tablosu CSV/JSON "
+                         "(slug,kullanim[,kaynak_adresi,baslik,yazar,yil,surum])")
     ap.add_argument("--sayfa", type=int, default=5, help="ilk N sayfa (varsayılan 5)")
     ap.add_argument("--kuru", action="store_true", help="dosya yazma; yalnız özet bas")
     a = ap.parse_args(argv)

@@ -16,10 +16,12 @@ Ayarlar (<petek>/config.yaml; dosya yoksa/gecersizse varsayilan + uyari — ayar
   query.cache                : cevap onbellegi (varsayilan kapali; acikken
                                outputs/cache/cevap_onbellek.json)
 
-kimlikler.json (<petek>/kimlikler.json; yoksa filtre yok):
+kimlikler.json (<petek>/kimlikler.json; D27/D28):
   {"eserler": {"<slug>": {..., "kullanim": "mevcut"|"acik"|"kisisel"|"belirsiz"}}}
-  "kisisel" ve "belirsiz" kosullu eserler cevap uretiminde KULLANILMAZ
-  (adaylardan, prompt'tan ve kaynak listesinden cikarilir).
+  Varsayilan kapsam "tum": kullanim/lisans etiketi bilgi amaclidir; hicbir eser cevap hattindan
+  cikarilmaz (adaylar, prompt ve kaynak listesi tum eserleri kapsar). Eski davranis istege bagli:
+  KOVAN_CEVAP_KAPSAM=acik-only -> "kisisel" ve "belirsiz" eserler adaylardan, prompt'tan ve
+  kaynak listesinden cikarilir.
 
 Hatalar: KovanLLM error alani dondururse veya bos/yalniz bosluk metin verirse
 LLMHatasi firlatilir (sessiz bos cevap yok).
@@ -97,8 +99,19 @@ AYAR_VARSAYILAN = {
 KISA_KAR = 900
 KISA_NOT = "\n… (kısaltıldı; tam cevap için --kisa kullanmayın)"
 
-# --- kimlikler.json: cevap uretiminde kullanilmayacak eser kosullari ------------
-KULLANIM_DISI = ("kisisel", "belirsiz")
+# --- kimlikler.json: cevap hatti kapsami (D27/D28/D33; S-1) -----------------------
+# Varsayilan kapsam "tum": kullanim/lisans etiketi bilgi amaclidir; cevap hattinda filtre YOK.
+# KOVAN_CEVAP_KAPSAM=acik-only -> eski davranis (kisisel/belirsiz eserler cevap disi).
+KULLANIM_DISI = frozenset()                       # varsayilan: cevap disi kullanim yok (bos)
+KULLANIM_DISI_ACIK = ("kisisel", "belirsiz")      # KOVAN_CEVAP_KAPSAM=acik-only eski davranis
+KAPSAM_ENV = "KOVAN_CEVAP_KAPSAM"
+KAPSAM_ACIK_ONLY = "acik-only"
+
+
+def cevap_kapsami():
+    """Cevap hatti kapsami: 'tum' (varsayilan) | 'acik-only' (KOVAN_CEVAP_KAPSAM=acik-only eski)."""
+    ham = str(os.environ.get(KAPSAM_ENV) or "").strip().lower().replace("_", "-")
+    return KAPSAM_ACIK_ONLY if ham in ("acik-only", "acikonly", "acik") else "tum"
 
 
 class LLMHatasi(Exception):
@@ -237,10 +250,18 @@ def kimlikler_oku(root=None):
 
 
 def kullanilamaz_eserler(root=None):
-    """Cevap uretiminde kullanilamayacak eser slug'lari (kullanim: kisisel | belirsiz).
+    """Cevap uretiminde kullanilamayacak eser slug'lari.
 
-    kimlikler.json yoksa bos kume (geriye uyumlu; filtre yok).
+    Varsayilan kapsam "tum" (D27/D28/D33): kullanım/lisans etiketi bilgi amacli oldugundan filtre
+    YOKTUR -> bos kume (kimlikler.json'daki kisisel/belirsiz eserler de cevap hattindadir).
+    KOVAN_CEVAP_KAPSAM=acik-only -> eski davranis: kullanim: kisisel | belirsiz eserler cevap disi.
+    kimlikler.json yoksa bos kume (geriye uyumlu).
     """
+    dis = set(KULLANIM_DISI or ())
+    if cevap_kapsami() == KAPSAM_ACIK_ONLY:
+        dis |= set(KULLANIM_DISI_ACIK)
+    if not dis:
+        return set()
     es = kimlikler_oku(root)
     if not es:
         return set()
@@ -248,7 +269,7 @@ def kullanilamaz_eserler(root=None):
     for slug, kayit in es.items():
         if not isinstance(kayit, dict):
             continue
-        if _kullanim_norm(kayit.get("kullanim")) in KULLANIM_DISI:
+        if _kullanim_norm(kayit.get("kullanim")) in dis:
             out.add(str(slug).strip())
     return out
 
@@ -659,7 +680,8 @@ def _card_sims(E, qv, chunk=_CARD_SIM_CHUNK):
 def retrieve_cards(q, top_k=3, cand=12, esik=0.05):
     """Soruya en yakin graf varlik kartlari: embed -> on-secim -> rerank -> esik.
 
-    Kimlikler.json'da kisisel/belirsiz isaretli kitaplara dayanan kartlar elenir.
+    Varsayilan kapsam tum: kart elenmez. KOVAN_CEVAP_KAPSAM=acik-only iken kimlikler.json'da
+    kisisel/belirsiz isaretli kitaplara dayanan kartlar elenir.
     """
     E, meta = _cards_data()
     if E is None:
@@ -866,7 +888,8 @@ def _onbellek_yaz(anahtar, metin, seconds, root=None):
 def answer(q, hits, cards=None, meta=None, ek_kartlar=None):
     """KOVAN-native cevap: (metin, llm_saniye).
 
-    - Kisisel/belirsiz eserler (kimlikler.json) hits/kartlardan cikarilir.
+    - Varsayilan kapsam tum: filtre yok; KOVAN_CEVAP_KAPSAM=acik-only iken kisisel/belirsiz eserler
+      (kimlikler.json) hits/kartlardan cikarilir.
     - LLM hata alani dondurur veya bos/yalniz bosluk metin verirse LLMHatasi firlatilir (H2).
     - meta (istege bagli dict): kullanilan blok sayilari/indeksleri buraya yazilir
       (hit_sayisi, kart_sayisi, hit_idx, kart_idx, tahmini_token, onbellek).

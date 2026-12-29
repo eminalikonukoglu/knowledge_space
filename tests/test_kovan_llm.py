@@ -358,6 +358,36 @@ def anthropic_env(url, key="test-anahtar", **extra):
     return openai_env(url, key=key, **kw)
 
 
+class StopReasonTests(unittest.TestCase):
+    """G3.6: kovan_llm stop_reason — OpenAI finish_reason / Anthropic stop_reason tasinir."""
+
+    def test_openai_finish_reason_tasinir(self):
+        metin, hata, stop = kl.KovanLLM._openai_yanit_coz(
+            {"choices": [{"message": {"content": "{\"chunks\": ["}, "finish_reason": "length"}]})
+        self.assertEqual(metin, "{\"chunks\": [")
+        self.assertIsNone(hata)
+        self.assertEqual(stop, "length")
+        # finish_reason yoksa None (yanit sozlugune eklenmez)
+        metin2, hata2, stop2 = kl.KovanLLM._openai_yanit_coz(
+            {"choices": [{"message": {"content": "tamam"}}]})
+        self.assertEqual(metin2, "tamam")
+        self.assertIsNone(hata2)
+        self.assertIsNone(stop2)
+
+    def test_anthropic_stop_reason_tasinir(self):
+        metin, hata, stop = kl.KovanLLM._anthropic_yanit_coz(
+            {"content": [{"type": "text", "text": "parca"}], "stop_reason": "max_tokens"})
+        self.assertEqual(metin, "parca")
+        self.assertIsNone(hata)
+        self.assertEqual(stop, "max_tokens")
+        # thinking varken metin yoksa hata + stop_reason yine doner
+        metin2, hata2, stop2 = kl.KovanLLM._anthropic_yanit_coz(
+            {"content": [{"type": "thinking", "thinking": "x"}], "stop_reason": "max_tokens"})
+        self.assertEqual(metin2, "")
+        self.assertIn("metin blogu yok", hata2)
+        self.assertEqual(stop2, "max_tokens")
+
+
 class HariciOpenAITests(unittest.TestCase):
     """Harici OpenAI-uyumlu mod (KOVAN_LLM_API_KEY dolu): KovanLLM.ask sozlesmesi."""
 
@@ -571,9 +601,11 @@ class HariciAnthropicTests(unittest.TestCase):
             self.assertTrue(llm.harici)
             self.assertEqual(llm.protokol, "anthropic")
             r = llm.ask("selam")
-        self.assertEqual(set(r.keys()), {"text", "seconds", "error"})
+        # G3.6: Anthropic stop_reason yanita eklenir (burada "end_turn")
+        self.assertEqual(set(r.keys()), {"text", "seconds", "error", "stop_reason"})
         self.assertEqual(r["text"], "Merhaba KOVAN")
         self.assertIsNone(r["error"])
+        self.assertEqual(r["stop_reason"], "end_turn")
         self.assertIsInstance(r["seconds"], (int, float))
         self.assertEqual(len(state["istekler"]), 1)
         istek = state["istekler"][0]

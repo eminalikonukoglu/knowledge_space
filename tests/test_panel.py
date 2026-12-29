@@ -489,6 +489,236 @@ class HttpTestleri(unittest.TestCase):
         self.assertEqual(cagri, [("k", None, "yeni"), ("k", None, "yeni"), ("k", ["x"], "aero")])
 
 
+class KaynakToplamaHttpTestleri(unittest.TestCase):
+    """S-4 /api/kaynak_toplama: GET kaynaklar|durum, POST ara|topla, güvenlik (Origin 403, bilinmeyen işlem 400)."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.sp = _sentetik_space(Path(self._tmp.name))
+        self.kd = Path(self._tmp.name) / "kaynak_toplama"      # KOVAN_KAYNAK_DIR: canlı D:\\kovan'a dokunma
+        kp._CACHE.clear()
+        self._ortam = mock.patch.dict(os.environ, {kp.OTONOM_ENV: "0", "KOVAN_KAYNAK_DIR": str(self.kd)})
+        self._ortam.start()
+        self.srv = kp.sunucu_kur(self.sp, "127.0.0.1", 0)
+        self.anahtar = self.srv.anahtar
+        self.port = self.srv.server_address[1]
+        self.thread = threading.Thread(target=self.srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        self.thread.start()
+        time.sleep(0.1)
+
+    def tearDown(self):
+        try:
+            th = getattr(self.srv, "kaynak_toplama_thread", None)
+            if th is not None:
+                th.join(timeout=15)
+            self.srv.shutdown()
+            self.srv.server_close()
+        finally:
+            self.thread.join(timeout=2)
+            self._ortam.stop()
+            self._tmp.cleanup()
+
+    def _istek(self, yol, veri=None, basliklar=None, yontem=None):
+        h = {kp.ANAHTAR_BASLIK: self.anahtar}
+        if basliklar:
+            h.update(basliklar)
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{yol}", data=veri, headers=h, method=yontem)
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+
+    def _json_post(self, yol, veri, basliklar=None):
+        h = {"Content-Type": "application/json"}
+        if basliklar:
+            h.update(basliklar)
+        return self._istek(yol, json.dumps(veri).encode("utf-8"), h, yontem="POST")
+
+    def _durum(self):
+        kod, govde = self._istek("/api/kaynak_toplama?islem=durum")
+        self.assertEqual(kod, 200, govde[:300])
+        return json.loads(govde.decode("utf-8"))
+
+    def test_kaynaklar_200(self):
+        kod, govde = self._istek("/api/kaynak_toplama?islem=kaynaklar")
+        self.assertEqual(kod, 200, govde[:300])
+        y = json.loads(govde.decode("utf-8"))
+        self.assertTrue(y["ok"])
+        self.assertEqual(y["islem"], "kaynaklar")
+        adlar = [k.get("anahtar") for k in y["kaynaklar"]]
+        self.assertGreaterEqual(len(adlar), 16)          # CLI motoru 21 adaptör (panel 18+; anahtarlılar eklenir)
+        self.assertIn("crossref", adlar)
+        self.assertIn("oapen_doab", adlar)
+        self.assertEqual(y["sayi"], len(adlar))
+        self.assertIn("ayarlar", y)
+
+    def test_yabanci_origin_403(self):
+        kod, _ = self._istek("/api/kaynak_toplama?islem=kaynaklar", basliklar={"Origin": "http://evil.example"})
+        self.assertEqual(kod, 403)
+        kod, _ = self._json_post("/api/kaynak_toplama", {"islem": "ara", "sorgu": "x"},
+                                 basliklar={"Origin": "http://evil.example"})
+        self.assertEqual(kod, 403)
+        kod, _ = self._json_post("/api/kaynak_toplama", {"islem": "topla", "sorgu": "x"},
+                                 basliklar={"Origin": "http://evil.example"})
+        self.assertEqual(kod, 403)
+        # aynı origin → 200
+        ayni = f"http://127.0.0.1:{self.port}"
+        kod, _ = self._istek("/api/kaynak_toplama?islem=kaynaklar", basliklar={"Origin": ayni})
+        self.assertEqual(kod, 200)
+
+    def test_bilinmeyen_islem_400(self):
+        for yol in ("/api/kaynak_toplama?islem=xyz", "/api/kaynak_toplama"):
+            kod, govde = self._istek(yol)
+            self.assertEqual(kod, 400, yol)
+            self.assertFalse(json.loads(govde)["ok"])
+        for veri in ({"islem": "xyz"}, {"islem": "ara"}, {"islem": "ara", "sorgu": "   "},
+                     {"islem": "ara", "sorgu": "x", "limit": "abc"},
+                     {"islem": "ara", "sorgu": "x", "kaynaklar": 5},
+                     {"islem": "topla", "sorgu": "x", "indirme_limiti": "cok"}):
+            kod, govde = self._json_post("/api/kaynak_toplama", veri)
+            self.assertEqual(kod, 400, veri)
+            self.assertFalse(json.loads(govde)["ok"], veri)
+        # yanlış Content-Type → 415
+        kod, _ = self._istek("/api/kaynak_toplama", b'{"islem":"ara","sorgu":"x"}', yontem="POST")
+        self.assertEqual(kod, 415)
+
+    def test_durum_bos(self):
+        y = self._durum()
+        self.assertEqual((y["ok"], y["calisiyor"], y["sonuc"], y["is"], y["isler"]), (True, False, None, None, []))
+        self.assertEqual(y["kaynak_dir"], str(self.kd))
+
+    def test_ara_senkron_ozet(self):
+        import kaynak_toplama.akis as akis
+        from kaynak_toplama.kayit import Kayit
+        cagri = {}
+
+        def sahte_ara(sorgu, **kw):
+            cagri.update(kw, sorgu=sorgu)
+            k = Kayit(baslik="Deneme Makalesi", yil=2024, kaynaklar=["crossref"])
+            return {"tamam": True, "sorgu": sorgu,
+                    "kaynaklar": [{"anahtar": "crossref", "ad": "Crossref", "tamam": True, "toplam": 1,
+                                   "kayitlar": [k], "hata": None}],
+                    "kayitlar": [k], "ham_kayit": 1, "tekil_kayit": 1, "zenginlestirilen": 0, "uyarilar": [],
+                    "sure_ms": 12}
+
+        with mock.patch.object(akis, "ara", side_effect=sahte_ara):
+            kod, govde = self._json_post("/api/kaynak_toplama",
+                                         {"islem": "ara", "sorgu": "deneme", "kaynaklar": ["crossref"], "limit": 5})
+        self.assertEqual(kod, 200, govde[:300])
+        y = json.loads(govde.decode("utf-8"))
+        self.assertTrue(y["ok"])
+        self.assertEqual((cagri["sorgu"], cagri["kaynaklar"], cagri["limit"]), ("deneme", ["crossref"], 5))
+        self.assertEqual(y["kayitlar"][0]["baslik"], "Deneme Makalesi")      # Kayit → to_dict
+        self.assertEqual((y["kayit_sayisi"], y["gosterilen"]), (1, 1))
+        self.assertEqual(y["sayaclar"]["ham"], 1)
+        self.assertEqual(y["sayaclar"]["basarili_kaynak"], 1)
+        self.assertEqual(y["kaynaklar"][0]["kayit_sayisi"], 1)
+        self.assertNotIn("kayitlar", y["kaynaklar"][0])
+        # bilinmeyen kaynak → akis.ara ValueError → 400
+        with mock.patch.object(akis, "ara", side_effect=ValueError("Bilinmeyen kaynak: xyz")):
+            kod, _ = self._json_post("/api/kaynak_toplama", {"islem": "ara", "sorgu": "x"})
+        self.assertEqual(kod, 400)
+
+    def test_topla_arka_plan_sonuc_durumda(self):
+        import kaynak_toplama.akis as akis
+        serbest = threading.Event()
+        cagri = {}
+
+        def sahte_topla(sorgu, **kw):
+            cagri.update(kw, sorgu=sorgu)
+            serbest.wait(5)
+            return {"tamam": True, "job_id": "is-1", "is_dir": str(self.kd / "isler" / "is-1"), "sorgu": sorgu,
+                    "sayaclar": {"ham": 0}, "uyarilar": [], "kayitlar": [], "kaynaklar": [],
+                    "indirme_sonuclari": []}
+
+        with mock.patch.object(akis, "topla", side_effect=sahte_topla):
+            kod, govde = self._json_post("/api/kaynak_toplama", {"islem": "topla", "sorgu": "deneme", "indir": False})
+            self.assertEqual(kod, 200, govde[:300])
+            y = json.loads(govde.decode("utf-8"))
+            self.assertEqual((y["tamam"], y["basladi"]), (True, True))
+            # iş sürerken ikinci topla → 409
+            kod2, _ = self._json_post("/api/kaynak_toplama", {"islem": "topla", "sorgu": "deneme2"})
+            self.assertEqual(kod2, 409)
+            serbest.set()
+            self.srv.kaynak_toplama_thread.join(timeout=10)
+        self.assertEqual((cagri["sorgu"], cagri["indir"], cagri["petek"], cagri["kisisel_dahil"]),
+                         ("deneme", False, None, True))
+        self.assertNotIn("cikti", cagri)
+        d = self._durum()
+        self.assertFalse(d["calisiyor"])
+        self.assertIsNone(d["hata"])
+        self.assertEqual(d["sonuc"]["job_id"], "is-1")
+        self.assertEqual(d["job_id"], "is-1")
+
+    def test_topla_hatasi_durumda_hata_alani(self):
+        import kaynak_toplama.akis as akis
+        with mock.patch.object(akis, "topla", side_effect=RuntimeError("disk dolu")):
+            kod, govde = self._json_post("/api/kaynak_toplama", {"islem": "topla", "sorgu": "x"})
+            self.assertEqual(kod, 200, govde[:300])
+            self.srv.kaynak_toplama_thread.join(timeout=10)
+        d = self._durum()
+        self.assertFalse(d["calisiyor"])
+        self.assertIsNone(d["sonuc"])
+        self.assertIn("RuntimeError: disk dolu", d["hata"])
+
+    def test_toplu_ithalat_dinamik(self):
+        import kaynak_toplama.toplu as toplu_mod
+        from kaynak_toplama.kayit import Kayit
+        cagri = {}
+
+        def sahte(icerik, **kw):
+            cagri.update(kw, icerik=icerik)
+            k = Kayit(baslik="Toplu Kayit")
+            return {"tamam": True, "job_id": "toplu-1", "is_dir": str(self.kd / "isler" / "toplu-1"), "girdi": 1,
+                    "cozulen": 1, "atlanan": 0, "hatalar": [], "kayitlar": [k], "indirme_sonuclari": [],
+                    "sayaclar": None, "uyarilar": []}
+
+        with mock.patch.object(toplu_mod, "toplu_isle", side_effect=sahte):
+            kod, govde = self._json_post("/api/kaynak_toplama", {"islem": "toplu", "tur": "doi",
+                                                                  "icerik": "10.1000/x", "indir": False})
+        self.assertEqual(kod, 200, govde[:300])
+        y = json.loads(govde.decode("utf-8"))
+        self.assertTrue(y["ok"])
+        self.assertEqual(y["islem"], "toplu")
+        self.assertEqual(y["kayitlar"][0]["baslik"], "Toplu Kayit")
+        self.assertEqual((cagri["tur"], cagri["icerik"], cagri["indir"]), ("doi", "10.1000/x", False))
+        # icerik yok → 400; modül işlevi yoksa → 501 (panel düşmez)
+        kod, _ = self._json_post("/api/kaynak_toplama", {"islem": "toplu", "icerik": ""})
+        self.assertEqual(kod, 400)
+        with mock.patch.object(toplu_mod, "toplu_isle", None):
+            kod, _ = self._json_post("/api/kaynak_toplama", {"islem": "toplu", "icerik": "x"})
+        self.assertEqual(kod, 501)
+
+    def test_petekler_ve_baslat_petek_parametresi(self):
+        kod, govde = self._istek("/api/petekler")
+        self.assertEqual(kod, 200, govde[:300])
+        y = json.loads(govde.decode("utf-8"))
+        self.assertIn("aero-test", [p["slug"] for p in y["petekler"]])
+
+        class SahteToplama:
+            def __init__(self):
+                self.cagri = None
+
+            def baslat(self, konu, konular, anahtar_kelimeler=None, hedef=None):
+                self.cagri = (konu, hedef)
+                return {"sirada": False}
+
+            def durum(self):
+                return {}
+
+        st = SahteToplama()
+        self.srv.toplama = st
+        konular = [{"ad": "a", "sorgu": "b"}]
+        kod, govde = self._json_post("/api/toplama", {"islem": "baslat", "konu": "K", "konular": konular,
+                                                      "petek": "aero-test"})
+        self.assertEqual(kod, 200, govde[:300])
+        self.assertEqual(st.cagri, ("K", "aero-test"))
+        kod, _ = self._json_post("/api/toplama", {"islem": "baslat", "konu": "K", "konular": konular,
+                                                  "petek": "yok-boyle-petek"})
+        self.assertEqual(kod, 409)
+
+
 class PanelGuvenlikTestleri(unittest.TestCase):
     """H11: Host/Origin denetimi, oturum anahtarı, boyut sınırı, yarım yükleme."""
 

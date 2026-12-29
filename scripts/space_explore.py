@@ -1387,10 +1387,41 @@ def cmd_read(space, book_arg, page_arg, budget, parca=None):
 # --------------------------------------------------------------------------- #
 # Komut: stats
 # --------------------------------------------------------------------------- #
+def _hizli_satir_sayisi(path, esik_bayt=1_048_576):
+    """stats için hızlı satır sayımı: büyük dosyada (>=1 MB) bayt bloklarında '\\n' sayar (C hızı);
+    küçük dosyada count_lines ile birebir aynı (boş satırlar sayılmaz). Boş satır içeren büyük
+    JSONL'lerde sayım boş satır kadar fazla olabilir (stats yalnız bilgi amaçlıdır)."""
+    try:
+        if path.stat().st_size < esik_bayt:
+            return count_lines(path)
+    except OSError:
+        return 0
+    n = 0
+    son = b""
+    with open(path, "rb") as f:
+        while True:
+            blok = f.read(4 * 1024 * 1024)
+            if not blok:
+                break
+            n += blok.count(b"\n")
+            son = blok[-1:]
+    if son and son != b"\n":
+        n += 1
+    return n
+
+
 def cmd_stats(space, budget):
     logs = space / "outputs" / "logs"
     idx = space / "index"
     vec = idx / "vector"
+    boyut_onbellek = {}
+
+    def _boyut(p):
+        k = str(p)
+        if k not in boyut_onbellek:
+            boyut_onbellek[k] = dir_size(p)
+        return boyut_onbellek[k]
+
     files = [
         ("index/vector/_all.meta.jsonl", vec / "_all.meta.jsonl", "lines"),
         ("index/vector/_all.npy", vec / "_all.npy", "size"),
@@ -1417,19 +1448,19 @@ def cmd_stats(space, budget):
             continue
         size = path.stat().st_size
         if kind == "lines":
-            lines.append(f"{label:<42} {fmt_n(count_lines(path)):>9} {size / 1048576:>7.1f} MB")
+            lines.append(f"{label:<42} {fmt_n(_hizli_satir_sayisi(path)):>9} {size / 1048576:>7.1f} MB")
         elif kind == "lines_minus_header":
-            lines.append(f"{label:<42} {fmt_n(max(0, count_lines(path) - 1)):>9} {size / 1048576:>7.1f} MB")
+            lines.append(f"{label:<42} {fmt_n(max(0, _hizli_satir_sayisi(path) - 1)):>9} {size / 1048576:>7.1f} MB")
         else:
             lines.append(f"{label:<42} {'-':>9} {size / 1048576:>7.1f} MB")
     cleaned = space / "cleaned"
     n_md = sum(1 for d in cleaned.iterdir() if d.is_dir() and (d / f"{d.name}.md").exists()) if cleaned.exists() else 0
     raw = space / "sources" / "raw"
     n_pdf = len(list(raw.glob("*.pdf"))) if raw.exists() else 0
-    lines.append(f"{'cleaned/<kitap>/<kitap>.md':<42} {n_md:>9} {dir_size(cleaned) / 1048576:>7.1f} MB")
-    lines.append(f"{'sources/raw/*.pdf':<42} {n_pdf:>9} {dir_size(raw) / 1048576:>7.1f} MB")
+    lines.append(f"{'cleaned/<kitap>/<kitap>.md':<42} {n_md:>9} {_boyut(cleaned) / 1048576:>7.1f} MB")
+    lines.append(f"{'sources/raw/*.pdf':<42} {n_pdf:>9} {_boyut(raw) / 1048576:>7.1f} MB")
     for d in ("sources", "cleaned", "index", "outputs"):
-        lines.append(f"  toplam {d:<32} {'':>9} {dir_size(space / d) / 1048576:>7.1f} MB")
+        lines.append(f"  toplam {d:<32} {'':>9} {_boyut(space / d) / 1048576:>7.1f} MB")
     finish("\n".join(lines), budget)
     return 0
 

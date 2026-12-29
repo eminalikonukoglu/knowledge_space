@@ -219,11 +219,19 @@ class HttpIstemci:
         self._saat = saat
         self._kapilar = HostKapisi(2)
         self._kilit = threading.Lock()
+        self._yerel = threading.local()  # istek gövdesi (POST/PUT) — özel transport 4 argümanla çağrılmaya devam eder
         self.istek_sayaci = 0
 
+    @property
+    def aktif_govde(self) -> bytes | None:
+        """Bu iş parçacığında gönderilmekte olan istek gövdesi (özel transport/test için)."""
+        return getattr(self._yerel, "govde", None)
+
     # ---- düşük seviye
-    def _varsayilan_transport(self, url: str, method: str, headers: dict, timeout: float, max_bytes: int):
-        istek = urllib.request.Request(url, method=method, headers=headers)
+    def _varsayilan_transport(self, url: str, method: str, headers: dict, timeout: float, max_bytes: int,
+                              govde: bytes | None = None):
+        istek = urllib.request.Request(url, data=govde if method.upper() not in ("GET", "HEAD") else None,
+                                       method=method, headers=headers)
         try:
             with urllib.request.urlopen(istek, timeout=timeout, context=ssl_baglami()) as r:
                 govde = r.read(max_bytes + 1)
@@ -258,7 +266,8 @@ class HttpIstemci:
                 else:
                     durum, bas, govde, son_url = sonuc
             else:
-                durum, bas, govde, son_url = self._varsayilan_transport(url, method, headers, timeout, max_bytes)
+                durum, bas, govde, son_url = self._varsayilan_transport(url, method, headers, timeout, max_bytes,
+                                                                       getattr(self._yerel, "govde", None))
         with self._kilit:
             self.istek_sayaci += 1
         bas = {str(k).lower(): str(v) for k, v in (bas or {}).items()}
@@ -267,7 +276,9 @@ class HttpIstemci:
     # ---- genel API
     def istek(self, url: str, *, method: str = "GET", headers: dict | None = None, timeout: float | None = None,
               max_bytes: int | None = None, deneme: int | None = None, kaynak: str | None = None,
-              kota_usd: float = 0.0, cache_ttl: float = 0.0, cache: bool = True) -> HttpYanit:
+              kota_usd: float = 0.0, cache_ttl: float = 0.0, cache: bool = True,
+              govde: bytes | str | dict | list | None = None) -> HttpYanit:
+        """HTTP isteği. govde: POST/PUT gövdesi (dict/list → JSON, str → UTF-8, bytes → olduğu gibi)."""
         url = str(url)
         if not url.lower().startswith(("http://", "https://")):
             raise HttpHatasi("geçersiz URL şeması (yalnız http/https)", None, url)
@@ -280,6 +291,19 @@ class HttpIstemci:
         for k, v in (headers or {}).items():
             if v is not None:
                 istek_basliklari[str(k)] = str(v)
+        govde_bayt: bytes | None = None
+        if govde is not None:
+            if isinstance(govde, (dict, list)):
+                govde_bayt = json.dumps(govde, ensure_ascii=False).encode("utf-8")
+                if not any(k.lower() == "content-type" for k in istek_basliklari):
+                    istek_basliklari["Content-Type"] = "application/json"
+            elif isinstance(govde, str):
+                govde_bayt = govde.encode("utf-8")
+            else:
+                govde_bayt = bytes(govde)
+            self._yerel.govde = govde_bayt
+        else:
+            self._yerel.govde = None
 
         onbellek_anahtari = None
         if method.upper() == "GET" and cache_ttl > 0 and cache and ay.onbellek and self.onbellek is not None:

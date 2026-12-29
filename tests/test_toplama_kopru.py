@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -16,6 +17,17 @@ FIX = Path(__file__).resolve().parent / "fixtures" / "kaynak_toplama"
 
 def _icerik(ad):
     return (FIX / ad).read_text(encoding="utf-8")
+
+
+@contextmanager
+def _ortam_temiz(**ek):
+    """Anahtar ortam değişkenlerini boşaltır + runtime/.env okumasını kapatır (testler makineden bağımsız)."""
+    ortam = {d: "" for gerek in kopru._ANAHTAR_GEREKEN.values() for d in gerek}
+    ortam["OPENALEX_API_KEY"] = ""
+    ortam.update(ek)
+    with mock.patch.dict(os.environ, ortam, clear=False), \
+            mock.patch.object(kopru, "_env_deger", lambda ad: (os.environ.get(ad) or "").strip()):
+        yield
 
 
 class LisansHostTest(unittest.TestCase):
@@ -187,16 +199,33 @@ class HuggingFaceTest(unittest.TestCase):
 
 
 class KaynakListesiTest(unittest.TestCase):
+    @staticmethod
+    def _registry():
+        try:
+            from kaynak_toplama.adaptorler import ADAPTORLER
+            return dict(ADAPTORLER)
+        except Exception:
+            return None
+
     def test_kaynaklar_anahtarsiz(self):
-        with mock.patch.dict(os.environ, {"OPENALEX_API_KEY": ""}, clear=False):
+        with _ortam_temiz():
             k = kopru.kaynaklar()
-        self.assertEqual([x[0] for x in k],
-                         ["DOAJ", "HuggingFace", "Crossref", "Europe PMC", "DataCite", "Gutendex"])
+        adlar = [x[0] for x in k]
+        # Sıra: DOAJ, HuggingFace, dinamik adaptör listesi (registry sırası); anahtarsız OpenAlex yok
+        self.assertEqual(adlar[:2], ["DOAJ", "HuggingFace"])
+        self.assertNotIn("OpenAlex", adlar)
+        for site in ("CORE", "Semantic Scholar", "Google Books"):
+            self.assertNotIn(site, adlar)
         self.assertEqual(len(k[0]), 5)
         self.assertIs(k[0][2], kopru.ara_doaj)
         self.assertIsInstance(k[0][3], tuple)
         self.assertIs(k[1][2], kopru.ara_huggingface)
         self.assertEqual(len(k[1]), 5)
+        reg = self._registry()
+        if reg is not None:
+            beklenen = [str(getattr(a, "ad_tr", "") or ad) for ad, a in reg.items()
+                        if ad not in kopru._KOPRU_DISI and not kopru._ANAHTAR_GEREKEN.get(ad)]
+            self.assertEqual(adlar[2:], beklenen)
         for demet in k:
             self.assertEqual(len(demet), 5)
             self.assertTrue(callable(demet[2]), demet[0])
@@ -204,13 +233,47 @@ class KaynakListesiTest(unittest.TestCase):
             self.assertIsInstance(demet[4], float)
 
     def test_kaynaklar_anahtarli(self):
-        with mock.patch.dict(os.environ, {"OPENALEX_API_KEY": "k"}, clear=False):
+        with _ortam_temiz(OPENALEX_API_KEY="k"):
             k = kopru.kaynaklar()
-        self.assertEqual([x[0] for x in k],
-                         ["DOAJ", "HuggingFace", "Crossref", "Europe PMC", "DataCite", "Gutendex", "OpenAlex"])
-        oa = [x for x in k if x[0] == "OpenAlex"][0]
+        adlar = [x[0] for x in k]
+        self.assertEqual(adlar[:2], ["DOAJ", "HuggingFace"])
+        self.assertEqual(adlar[-1], "OpenAlex")
+        oa = k[-1]
         self.assertIn("content.openalex.org", oa[3])
         self.assertIs(oa[2], kopru.ara_openalex)
+        # anahtar gerektiren adaptörler yalnız ilgili anahtar verilince eklenir
+        with _ortam_temiz(CORE_API_KEY="c", S2_API_KEY="s", GOOGLE_BOOKS_API_KEY="g"):
+            adlar2 = [x[0] for x in kopru.kaynaklar()]
+        for site in ("CORE", "Semantic Scholar", "Google Books"):
+            self.assertIn(site, adlar2)
+        # SEMANTIC_SCHOLAR_API_KEY ile de Semantic Scholar eklenir
+        with _ortam_temiz(SEMANTIC_SCHOLAR_API_KEY="s"):
+            self.assertIn("Semantic Scholar", [x[0] for x in kopru.kaynaklar()])
+
+    def test_panel_kaynaklari_cli_adaptorlerini_kapsar(self):
+        """S-4 sözleşmesi: panel kaynak adları ⊇ CLI ADAPTORLER − {openalex, biorxiv, hathitrust}."""
+        reg = self._registry()
+        if reg is None:
+            self.skipTest("kaynak_toplama.adaptorler erişilemiyor")
+        with _ortam_temiz(CORE_API_KEY="c", S2_API_KEY="s", GOOGLE_BOOKS_API_KEY="g"):
+            adlar = [x[0] for x in kopru.kaynaklar()]
+        panel = set(adlar)
+        self.assertEqual(len(adlar), len(panel), "kaynak adları tekrarlanmamalı")
+        ozel = {"openalex", "biorxiv", "hathitrust"}
+        beklenen = {str(getattr(reg[ad], "ad_tr", "") or ad) for ad in reg if ad not in ozel}
+        self.assertTrue(beklenen <= panel, f"panelde eksik: {sorted(beklenen - panel)}")
+        # özel adaptörler dinamik listede yer almaz (panelde OpenAlex yalnız anahtarlı özel köprüyle gelir)
+        self.assertNotIn("bioRxiv / medRxiv", panel)
+        self.assertNotIn("HathiTrust", panel)
+
+
+class GetirIstemciTest(unittest.TestCase):
+    def test_json_metin_ve_ayarlar(self):
+        ist = kopru._GetirIstemci(lambda u: '{"a": 1}' if u.endswith("/j") else "<x/>")
+        self.assertEqual(ist.json("https://example.org/j", timeout=5, deneme=2), {"a": 1})
+        self.assertEqual(ist.metin("https://example.org/m", headers={"Accept": "x"}), "<x/>")
+        ist._uyku(0)
+        self.assertIsInstance(ist.ayarlar.eposta_etkin(), str)
 
 
 class AdaptorKoprusuTest(unittest.TestCase):
@@ -247,7 +310,8 @@ class AdaptorKoprusuTest(unittest.TestCase):
         self.assertEqual((a["lisans"], a["kullanim"]), ("Kamu malı", "acik"))
 
     def test_gutendex_kamu_mali_metin_epub(self):
-        adaylar = self._adaylar("Gutendex", "gutendex_books.json")
+        # Köprü kaynak adı adaptörün ad_tr'sidir (GutendexAdaptor.ad_tr = "Gutendex / Gutenberg").
+        adaylar = self._adaylar("Gutendex / Gutenberg", "gutendex_books.json")
         self.assertEqual(len(adaylar), 2)
         self.assertEqual(adaylar[0]["url"], "https://www.gutenberg.org/ebooks/11.epub.images")
         self.assertEqual(adaylar[0]["kullanim"], "acik")

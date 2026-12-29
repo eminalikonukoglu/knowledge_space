@@ -48,21 +48,8 @@ class ArxivAdaptor(Adaptor):
             return "arXiv geçici olarak yanıt vermedi (429/503); çağrılar arası birkaç saniye bekleyip tekrar dene."
         return super().ipucu(hata)
 
-    def _tek(self, ifade, kalan, sorgu: Sorgu, istemci):
-        if sorgu.turler and "preprint" not in {str(t).strip().lower() for t in sorgu.turler}:
-            return [], 0
-        n = max(1, min(int(kalan), 200))
-        params = {"search_query": f'all:"{ifade}"', "start": "0", "max_results": str(n)}
-        url = "https://export.arxiv.org/api/query?" + urllib.parse.urlencode(params)
-        xml = istemci.metin(url, cache_ttl=6 * 3600, timeout=min(max(sorgu.timeout_s, 20), 40), deneme=2)
-        kok = ET.fromstring(xml.encode("utf-8"))
-        toplam_el = None
-        for c in kok.iter():
-            if _yerel(c.tag) == "totalResults":
-                toplam_el = c
-                break
-        ham_toplam = _metin(toplam_el) if toplam_el is not None else ""
-        toplam = int(ham_toplam) if ham_toplam.isdigit() else None
+    def entrylerden_kayitlar(self, kok) -> list[Kayit]:
+        """Atom XML kökünden arXiv entry'lerini Kayit listesine çevirir (arama ve id_list ortak)."""
         kayitlar: list[Kayit] = []
         for entry in kok.iter():
             if _yerel(entry.tag) != "entry":
@@ -123,6 +110,24 @@ class ArxivAdaptor(Adaptor):
             k.kanit_ekle("arxiv", arxiv_id, "arxiv", alt_url)
             k.kanit_ekle("lisans", lisans_url or "arXiv non-exclusive license", "arxiv", alt_url)
             kayitlar.append(k)
+        return kayitlar
+
+    def _tek(self, ifade, kalan, sorgu: Sorgu, istemci):
+        if sorgu.turler and "preprint" not in {str(t).strip().lower() for t in sorgu.turler}:
+            return [], 0
+        n = max(1, min(int(kalan), 200))
+        params = {"search_query": f'all:"{ifade}"', "start": "0", "max_results": str(n)}
+        url = "https://export.arxiv.org/api/query?" + urllib.parse.urlencode(params)
+        xml = istemci.metin(url, cache_ttl=6 * 3600, timeout=min(max(sorgu.timeout_s, 20), 40), deneme=2)
+        kok = ET.fromstring(xml.encode("utf-8"))
+        toplam_el = None
+        for c in kok.iter():
+            if _yerel(c.tag) == "totalResults":
+                toplam_el = c
+                break
+        ham_toplam = _metin(toplam_el) if toplam_el is not None else ""
+        toplam = int(ham_toplam) if ham_toplam.isdigit() else None
+        kayitlar = self.entrylerden_kayitlar(kok)
         # yerel yıl filtresi
         out = []
         for k in kayitlar:

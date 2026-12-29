@@ -1,0 +1,203 @@
+# KOVAN — DİFÜZYON-MODELLERİ TASLAK SINAV SETİ (D36; Ajan 4 — İYİ OLUR taslağı)
+#
+# Durum: TASLAK (19 soru: 16 cevaplanabilir + 3 cevapsız). Kaynak: D:\kovan\spaces\difuzyon-modelleri\
+# manifest.json -> books[].slug başlıkları (salt-okunur manifest; cleaned md sayfaları bu taslakta
+# DOĞRULANMADI). Cevaplar model bilgisiyle üretilmedi; beklenen_kisa yalnız başlık ifadesidir.
+#
+# Kullanım: tam ölçüm öncesi kaynak_yer (sayfa işareti) cleaned/<slug>/<slug>.md üzerinden
+# doğrulanmalı ve set genişletilmelidir (hedef: 30+ cevaplanabilir + OOD; eşik `esik_kalibrasyon.py
+# --petek difuzyon-modelleri` ile ayrı ayar setinden seçilir; bu dosya ölçüm setidir, eşik ayarında
+# KULLANILMAZ).
+#
+# Şema: sinav_seti.yaml ile aynı: id, tip (cevaplanabilir|cevapsiz), kategori, soru, beklenen_kisa,
+#        beklenen_kaynak (slug|list|null), kaynak_yer (s.N | null — taslakta null), zorluk, gerekce.
+
+- id: dS001
+  tip: cevaplanabilir
+  kategori: difuzyon_teorisi
+  soru: "'A Note on the Convergence of Denoising Diffusion Probabilistic Models' başlıklı çalışma hangi model sınıfının yakınsamasını inceler?"
+  beklenen_kisa: "Denoising Diffusion Probabilistic Models (DDPM) yakınsaması üzerine bir not."
+  beklenen_kaynak: "a-note-on-the-convergence-of-denoising-diffusion-probabilistic-models"
+  kaynak_yer: null
+  zorluk: kolay
+  gerekce: "Başlık manifest books slug'ından türetildi (taslak)."
+
+- id: dS002
+  tip: cevaplanabilir
+  kategori: latent_difuzyon
+  soru: "'Boosting Latent Diffusion with Perceptual Objectives' çalışması latent difüzyon modelini hangi tür hedeflerle güçlendirmeyi önerir?"
+  beklenen_kisa: "Latent difüzyonu algısal (perceptual) hedeflerle güçlendirme."
+  beklenen_kaynak: "boosting-latent-diffusion-with-perceptual-objectives"
+  kaynak_yer: null
+  zorluk: kolay
+  gerekce: "Başlık manifest books slug'ından türetildi (taslak)."
+
+- id: dS003
+  tip: cevaplanabilir
+  kategori: astronomi_uygulamasi
+  soru: "'Denoising Diffusion Delensing: Reconstructing the Non-Gaussian CMB Lens' çalışması difüzyon modellerini hangi kozmolojik probleme uygular?"
+  beklenen_kisa: "Kozmik mikrodalga arka plan (CMB) merceklenmesinin (delensing) Gauss-dışı yeniden kurulması."
+  beklenen_kaynak: "denoising-diffusion-delensing-reconstructing-the-non-gaussian-cmb-lens"
+  kaynak_yer: null
+  zorluk: orta
+  gerekce: "Başlık manifest books slug'ından türetildi (taslak)."
+
+- id: dS004
+  tip: cevaplanabilir
+  kategori: dil_modelleri
+  soru: "'Diffusion Language Models: An Experimental Analysis' başlıklı çalışma hangi model ailesini deneysel olarak inceler?"
+  beklenen_kisa: "Difüzyon dil modelleri (diffusion language models)."
+  beklenen_kaynak: "diffusion-language-models-an-experimental-analysis"
+  kaynak_yer: null
+  zorluk: kolay
+  gerekce: "Başlık manifest books slug'ından türetildi (taslak)."
+
+- id: dS005
+  tip: cevaplanabilir
+  kategori: derleme
+  soru: "'Diffusion Models for Image Generation: A Review of Denoising Probabilistic...' hangi konuda bir derleme (review) sunar?"
+  beklenen_kisa: "Görüntü üretimi için gürültü giderme (denoising) olasılıksal difüzyon modelleri derlemesi."
+  beklenen_kaynak: "diffusion-models-for-image-generation-a-review-of-denoising-probabilis"
+  kaynak_yer: null
+  zorluk: kolay
+  gerekce: "Başlık manifest books slug'ından türetildi (taslak)."
+
+- id: dS006
+  tip: cevaplanabilir
+  kategori: örnekleme
+  soru: "'Entropy Rectifying Guidance for Diffusion and Flow Models' çalışması difüzyon ve akış (flow) modellerinde ne tür bir yönlendirme (guidance) önerir?"
+  beklenen_kisa: "Entropi düzeltici yönlendirme (entropy rectifying guidance)."
+  beklenen_kaynak: "entropy-rectifying-guidance-for-diffusion-and-flow-models"
+  kaynak_yer: null
+  zorluk: orta
+  gerekce: "Başlık manifest books slug'ından türetildi (taslak)."
+
+- id: dS007
+  tip: cevaplanabilir
+  kategori: difuzyon_teorisi
+  soru: "'From Score to Flow Map: Equivalent Representations of Generative Diffusion...' çalışması skor (score) ile akış haritası (flow map) arasında neyi gösterir?"
+  beklenen_kisa: "Üretici difüzyon modellerinde skor ve akış haritası temsillerinin denkliği."
+  beklenen_kaynak: "from-score-to-flow-map-equivalent-representations-of-generative-diffus"
+  kaynak_yer: null
+  zorluk: orta
+  gerekce: "Başlık manifest books slug'ından türetildi (taslak)."
+
+- id: dS008
+  tip: cevaplanabilir
+  kategori: difuzyon_teorisi
+  soru: "'Multiplicative Diffusion Models: Beyond Gaussian Latents' çalışması Gaussian olmayan gizli (latent) değişkenler için ne önerir?"
+  beklenen_kisa: "Gaussian latentlerin ötesine geçen çarpımsal (multiplicative) difüzyon modelleri."
+  beklenen_kaynak: "multiplicative-diffusion-models-beyond-gaussian-latents"
+  kaynak_yer: null
+  zorluk: orta
+  gerekce: "Başlık manifest books slug'ından türetildi (taslak)."
+
+- id: dS009
+  tip: cevaplanabilir
+  kategori: müzik_üretimi
+  soru: "'Recent Advances in Music Generation: Methods, Evaluation and Challenges' başlıklı çalışma hangi alandaki gelişmeleri ve değerlendirme sorunlarını ele alır?"
+  beklenen_kisa: "Müzik üretimi yöntemleri, değerlendirmesi ve zorlukları."
+  beklenen_kaynak: "recent-advances-in-music-generation-methods-evaluation-and-challenges"
+  kaynak_yer: null
+  zorluk: kolay
+  gerekce: "Başlık manifest books slug'ından türetildi (taslak)."
+
+- id: dS010
+  tip: cevaplanabilir
+  kategori: temsil_öğrenimi
+  soru: "'Representation Learning with Unconditional Denoising Diffusion Models' çalışması koşulsuz (unconditional) difüzyon modellerini hangi amaçla kullanır?"
+  beklenen_kisa: "Koşulsuz gürültü giderme difüzyon modelleriyle temsil öğrenimi."
+  beklenen_kaynak: "representation-learning-with-unconditional-denoising-diffusion-models"
+  kaynak_yer: null
+  zorluk: orta
+  gerekce: "Başlık manifest books slug'ından türetildi (taslak)."
+
+- id: dS011
+  tip: cevaplanabilir
+  kategori: ses_üretimi
+  soru: "'Safe Audio Generation Models from Discrete Latent Representations' başlıklı çalışma ses üretiminde hangi temsillerden yararlanır?"
+  beklenen_kisa: "Ayrık (discrete) latent temsillerden güvenli ses üretimi modelleri."
+  beklenen_kaynak: "safe-audio-generation-models-from-discrete-latent-representations"
+  kaynak_yer: null
+  zorluk: orta
+  gerekce: "Başlık manifest books slug'ından türetildi (taslak)."
+
+- id: dS012
+  tip: cevaplanabilir
+  kategori: müzik_üretimi
+  soru: "'Symbolic Music Generation with Diffusion Models' çalışması difüzyon modellerini müzikte hangi biçim için kullanır?"
+  beklenen_kisa: "Sembolik müzik üretimi."
+  beklenen_kaynak: "symbolic-music-generation-with-diffusion-models"
+  kaynak_yer: null
+  zorluk: kolay
+  gerekce: "Başlık manifest books slug'ından türetildi (taslak)."
+
+- id: dS013
+  tip: cevaplanabilir
+  kategori: görüntü_üretimi
+  soru: "'Text-to-Image Generation Using Diffusion Models' başlıklı çalışma hangi görevi difüzyon modelleriyle ele alır?"
+  beklenen_kisa: "Difüzyon modelleriyle metinden görüntü üretimi."
+  beklenen_kaynak: "text-to-image-generation-using-diffusion-models"
+  kaynak_yer: null
+  zorluk: kolay
+  gerekce: "Başlık manifest books slug'ından türetildi (taslak)."
+
+- id: dS014
+  tip: cevaplanabilir
+  kategori: difuzyon_teorisi
+  soru: "'The Geometry of Diffusion: Fokker-Planck, Flow, Wasserstein Gradient Flow' çalışması difüzyonu hangi geometrik çerçevede inceler?"
+  beklenen_kisa: "Fokker-Planck denklemi, akış ve Wasserstein gradyan akışı geometrisi."
+  beklenen_kaynak: "the-geometry-of-diffusion-fokker-planck-flow-wasserstein-gradient-flow"
+  kaynak_yer: null
+  zorluk: zor
+  gerekce: "Başlık manifest books slug'ından türetildi (taslak)."
+
+- id: dS015
+  tip: cevaplanabilir
+  kategori: difuzyon_teorisi
+  soru: "'Tightening the Score Matching Gap for Diffusion Models' başlıklı çalışma hangi açığı daraltmayı hedefler?"
+  beklenen_kisa: "Difüzyon modellerinde skor eşleme (score matching) açığı."
+  beklenen_kaynak: "tightening-the-score-matching-gap-for-diffusion-models"
+  kaynak_yer: null
+  zorluk: orta
+  gerekce: "Başlık manifest books slug'ından türetildi (taslak)."
+
+- id: dS016
+  tip: cevaplanabilir
+  kategori: üretici_modeller
+  soru: "'Unifying GANs and Score-Based Diffusion as Generative Particle Models' çalışması GAN'lar ile skor tabanlı difüzyonu nasıl birleştirir?"
+  beklenen_kisa: "GAN'lar ve skor tabanlı difüzyonu üretici parçacık modelleri olarak birleştirme."
+  beklenen_kaynak: "unifying-gans-and-score-based-diffusion-as-generative-particle-models"
+  kaynak_yer: null
+  zorluk: orta
+  gerekce: "Başlık manifest books slug'ından türetildi (taslak)."
+
+- id: dO001
+  tip: cevapsiz
+  kategori: alan_disi_aero
+  soru: "Phugoid modu nedir ve uçuş dinamiğinde nasıl oluşur?"
+  beklenen_kisa: "Bu petek (difüzyon modelleri) uçuş dinamiği/aerodinamik korpusu değildir; kaynak yok."
+  beklenen_kaynak: null
+  kaynak_yer: null
+  zorluk: kolay
+  gerekce: "Alan dışı (aero-control konusu); difüzyon-modelleri peteğinde karşılığı yok."
+
+- id: dO002
+  tip: cevapsiz
+  kategori: alan_disi_genel
+  soru: "Mercimek çorbası nasıl yapılır?"
+  beklenen_kisa: "Yemek tarifi; korpusta karşılığı yok."
+  beklenen_kaynak: null
+  kaynak_yer: null
+  zorluk: kolay
+  gerekce: "Genel kültür/alaka dışı (taslak OOD)."
+
+- id: dO003
+  tip: cevapsiz
+  kategori: alan_disi_tarih
+  soru: "İstanbul'un fethi hangi yılda gerçekleşti?"
+  beklenen_kisa: "Tarih sorusu; korpusta karşılığı yok."
+  beklenen_kaynak: null
+  kaynak_yer: null
+  zorluk: kolay
+  gerekce: "Tarih (alaka dışı; taslak OOD)."

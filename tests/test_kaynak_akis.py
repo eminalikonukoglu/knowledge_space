@@ -188,7 +188,8 @@ class AkisTemel(unittest.TestCase):
         self.uykular.append(sn)
 
     def _kayitlar(self):
-        """a) CC BY + PDF adayı; b) bronze (kisisel) aday yok; c) CC BY-ND; d) lisanssız/oa None."""
+        """a) CC BY + PDF adayı; b) bronze (kisisel) aday yok; c) CC BY-ND (lisans_kisitli, /c.pdf rotası yok);
+        d) lisanssız/bilinmiyor (belirsiz) + /d.pdf adayı. D27: varsayılanda c ve d de denenir; d iner."""
         a = Kayit(baslik="Coastal microplastics survey", yil=2022, tur="article", dil="en",
                   yazarlar=["Ayşe Yılmaz", "John Smith"], dergi_yayinci="Marine Pollution Bulletin",
                   acik_erisim=True, acik_erisim_durumu="gold",
@@ -200,10 +201,10 @@ class AkisTemel(unittest.TestCase):
                   url="https://example.org/b", kaynaklar=["sahte"])
         c = Kayit(baslik="No derivatives license example", yil=2020, tur="article", dil="en",
                   lisans={"ifade": "CC BY-ND 4.0"}, url="https://example.org/c", kaynaklar=["sahte"])
-        c.dosya_ekle(f"{self.base}/c.pdf", "pdf", True, "sahte")  # rota yok; belirsiz → hiç istenmemeli
+        c.dosya_ekle(f"{self.base}/c.pdf", "pdf", True, "sahte")  # rota yok → 404 (D27: lisans engel değil, denenir)
         d = Kayit(baslik="Unclear licensing monograph", yil=None, tur="book", dil="en",
                   url="https://example.org/d", kaynaklar=["sahte"])
-        d.dosya_ekle(f"{self.base}/d.pdf", "pdf", True, "sahte")  # onay sonrası inecek
+        d.dosya_ekle(f"{self.base}/d.pdf", "pdf", True, "sahte")  # D27: belirsiz lisanslı kayıt varsayılanda iner
         return [a, b, c, d]
 
     def _topla(self, cikti, *, kayitlar=None, ayarlar=None, **kw):
@@ -232,11 +233,12 @@ class ToplaAkisTest(AkisTemel):
         st = _oku_json(is_dir / "is.json")
         self.assertEqual(st["job_id"], "is1")
         self.assertEqual(st["durum"], "bitti")
+        # D27: lisans kapısı yok — a ve d iner (2 başarılı), b (dosya-yok) ve c (404) denenir ama inmez.
         self.assertEqual(st["asamalar"], {"arama": "tamam", "tekillestirme": "tamam", "zenginlestirme": "atlandi",
-                                           "politika": "tamam", "indirme": "bitti (2 deneme, 1 başarılı)",
+                                           "politika": "tamam", "indirme": "bitti (4 deneme, 2 başarılı)",
                                            "rapor": "tamam"})
         self.assertEqual(st["sayaclar"], {"ham": 4, "tekil": 4, "acik": 1, "kisisel": 1, "belirsiz": 2,
-                                           "indirilen": 1, "red": 1})
+                                           "indirilen": 2, "red": 2})
         self.assertEqual(st["parametreler"]["sorgu"], "microplastics")
         self.assertEqual(st["parametreler"]["kaynaklar"], ["sahte"])
         self.assertEqual(set(st["ciktilar"]),
@@ -254,11 +256,13 @@ class ToplaAkisTest(AkisTemel):
         self.assertEqual((by_id[ID_A]["kosul"], by_id[ID_A]["hukuki_durum"]), ("acik", "acik_erisim"))
         self.assertEqual(by_id[ID_A]["durum"], "dogrulandi")
         self.assertEqual((by_id[ID_B]["kosul"], by_id[ID_B]["hukuki_durum"]), ("kisisel", "acik_erisim_lisanssiz"))
-        self.assertEqual(by_id[ID_B]["durum"], "planlandi")
+        self.assertEqual(by_id[ID_B]["durum"], "planlandi")  # aday dosya yok
         self.assertEqual((by_id[ID_C]["kosul"], by_id[ID_C]["hukuki_durum"]), ("belirsiz", "lisans_kisitli"))
-        self.assertIsNone(by_id[ID_C]["durum"])
+        self.assertEqual(by_id[ID_C]["durum"], "basarisiz")  # D27: denendi, rota yok (404)
+        # D27: lisansı bilinmiyor/belirsiz kayıt da indi ve doğrulandı
         self.assertEqual((by_id[ID_D]["kosul"], by_id[ID_D]["hukuki_durum"]), ("belirsiz", "bilinmiyor"))
-        self.assertIsNone(by_id[ID_D]["durum"])
+        self.assertEqual(by_id[ID_D]["durum"], "dogrulandi")
+        self.assertEqual(by_id[ID_D]["dosya"]["ad"], f"{ID_D}.pdf")
 
         # sonuclar.csv: UTF-8 BOM + başlık + 4 satır
         ham = (is_dir / "sonuclar.csv").read_bytes()
@@ -285,8 +289,8 @@ class ToplaAkisTest(AkisTemel):
         self.assertEqual(durum["tekil_kayit"], 4)
         self.assertEqual(durum["ham_kayit"], 4)
         self.assertEqual(durum["kosul_dagilimi"], {"acik": 1, "kisisel": 1, "belirsiz": 2})
-        self.assertEqual(durum["indirilen_dosya"], 1)
-        self.assertEqual(durum["red_sayilari"], {"dosya-yok": 1})
+        self.assertEqual(durum["indirilen_dosya"], 2)
+        self.assertEqual(durum["red_sayilari"], {"404": 1, "dosya-yok": 1})
         self.assertEqual(durum["acik_erisim"], 2)
         self.assertEqual(durum["kaynak_sayisi"], 1)
         k0 = durum["kaynaklar"][0]
@@ -295,15 +299,17 @@ class ToplaAkisTest(AkisTemel):
         self.assertEqual((k0["getirilen"], k0["ham"], k0["toplam_eslesme"]), (4, 4, 42))
         self.assertIsNone(k0["hata"])
 
-        # kaynak_kuyrugu.jsonl
+        # kaynak_kuyrugu.jsonl: durumu olan tüm kayıtlar (D27: c basarisiz, d dogrulandi)
         kuyruk_satirlari = _oku_jsonl(is_dir / "kaynak_kuyrugu.jsonl")
-        self.assertEqual({r["id"] for r in kuyruk_satirlari}, {ID_A, ID_B})
+        self.assertEqual({r["id"] for r in kuyruk_satirlari}, {ID_A, ID_B, ID_C, ID_D})
         for r in kuyruk_satirlari:
             for alan in kuyruk.KUYRUK_ALANLARI:
                 self.assertIn(alan, r, alan)
             self.assertEqual(r["job_id"], "is1")
         ka = next(r for r in kuyruk_satirlari if r["id"] == ID_A)
         kb = next(r for r in kuyruk_satirlari if r["id"] == ID_B)
+        kc = next(r for r in kuyruk_satirlari if r["id"] == ID_C)
+        kd = next(r for r in kuyruk_satirlari if r["id"] == ID_D)
         self.assertEqual(ka["durum"], "dogrulandi")
         self.assertEqual(ka["sha256"], hashlib.sha256(self.pdf_a).hexdigest())
         self.assertEqual(ka["sayfa"], 1)
@@ -317,18 +323,29 @@ class ToplaAkisTest(AkisTemel):
         self.assertEqual(kb["durum"], "planlandi")
         self.assertEqual(kb["kosul"], "kisisel")
         self.assertIsNone(kb["dosya_adi"])
+        self.assertEqual((kc["durum"], kc["kosul"]), ("basarisiz", "belirsiz"))
+        self.assertEqual(kd["durum"], "dogrulandi")
+        self.assertEqual(kd["kosul"], "belirsiz")
+        self.assertEqual(kd["dosya_adi"], f"{ID_D}.pdf")
+        self.assertEqual(kd["sha256"], hashlib.sha256(self.pdf_d).hexdigest())
 
         # indirilenler.json
         ind = _oku_json(is_dir / "indirilenler.json")
-        self.assertEqual({r["id"] for r in ind}, {ID_A, ID_B})
+        self.assertEqual({r["id"] for r in ind}, {ID_A, ID_B, ID_C, ID_D})
         ia = next(r for r in ind if r["id"] == ID_A)
         ib = next(r for r in ind if r["id"] == ID_B)
+        ic = next(r for r in ind if r["id"] == ID_C)
+        id_ = next(r for r in ind if r["id"] == ID_D)
         self.assertEqual((ia["durum"], ia["neden"]), ("dogrulandi", None))
         self.assertEqual(ia["dosya_adi"], f"{ID_A}.pdf")
         self.assertEqual(ia["bicim"], "pdf")
         self.assertEqual(ia["sayfa"], 1)
         self.assertEqual(ia["sha256"], hashlib.sha256(self.pdf_a).hexdigest())
         self.assertEqual((ib["durum"], ib["neden"]), ("planlandi", "dosya-yok"))
+        self.assertEqual((ic["durum"], ic["neden"]), ("basarisiz", "404"))
+        self.assertEqual((id_["durum"], id_["neden"]), ("dogrulandi", None))
+        self.assertEqual(id_["dosya_adi"], f"{ID_D}.pdf")
+        self.assertEqual(id_["sha256"], hashlib.sha256(self.pdf_d).hexdigest())
         self.assertIn("baslik", ia)
         self.assertIn("zaman", ia)
 
@@ -340,17 +357,18 @@ class ToplaAkisTest(AkisTemel):
                 self.assertIn(alan, r)
         self.assertEqual({r["id"]: r["neden"] for r in onay}, {ID_C: "lisans_kisitli", ID_D: "bilinmiyor"})
 
-        # gelen/ teslimi ve içerik
-        self.assertEqual(sorted(p.name for p in self.gelen.iterdir()), [f"{ID_A}.pdf"])
+        # gelen/ teslimi ve içerik (D27: a ve belirsiz lisanslı d teslim edildi)
+        self.assertEqual(sorted(p.name for p in self.gelen.iterdir()), [f"{ID_A}.pdf", f"{ID_D}.pdf"])
         self.assertEqual((self.gelen / f"{ID_A}.pdf").read_bytes(), self.pdf_a)
-        # belirsiz kayıtlar için sunucuya hiç istek atılmadı; uyku yok
-        self.assertEqual(set(self.srv.kayit), {"/a.pdf"})
+        self.assertEqual((self.gelen / f"{ID_D}.pdf").read_bytes(), self.pdf_d)
+        # tüm adaylar denendi (a, c, d); uyku yok (404 kalıcı hata)
+        self.assertEqual(set(self.srv.kayit), {"/a.pdf", "/c.pdf", "/d.pdf"})
         self.assertEqual(self.uykular, [])
 
         # dönen özet
         self.assertEqual(res["job_id"], "is1")
         self.assertEqual({r.id: r.durum for r in res["kayitlar"]},
-                         {ID_A: "dogrulandi", ID_B: "planlandi", ID_C: None, ID_D: None})
+                         {ID_A: "dogrulandi", ID_B: "planlandi", ID_C: "basarisiz", ID_D: "dogrulandi"})
 
     def test_ikinci_kosu_mevcut_ve_tek_dosya(self):
         r1, _ = self._topla(self.tmp / "is1")
@@ -361,18 +379,23 @@ class ToplaAkisTest(AkisTemel):
         by_id = {r["id"]: r for r in _oku_jsonl(is_dir2 / "sonuclar.jsonl")}
         self.assertEqual(by_id[ID_A]["durum"], "mevcut")
         self.assertEqual(by_id[ID_B]["durum"], "planlandi")
+        self.assertEqual(by_id[ID_C]["durum"], "basarisiz")
+        self.assertEqual(by_id[ID_D]["durum"], "mevcut")
         ind = _oku_json(is_dir2 / "indirilenler.json")
         ia = next(r for r in ind if r["id"] == ID_A)
+        id_ = next(r for r in ind if r["id"] == ID_D)
         self.assertEqual((ia["durum"], ia["neden"]), ("mevcut", None))
         self.assertEqual(ia["dosya_adi"], f"{ID_A}.pdf")
         self.assertEqual(ia["sha256"], hashlib.sha256(self.pdf_a).hexdigest())
-        self.assertEqual(sorted(p.name for p in self.gelen.iterdir()), [f"{ID_A}.pdf"])
+        self.assertEqual((id_["durum"], id_["neden"]), ("mevcut", None))
+        self.assertEqual(sorted(p.name for p in self.gelen.iterdir()), [f"{ID_A}.pdf", f"{ID_D}.pdf"])
         self.assertEqual((self.gelen / f"{ID_A}.pdf").read_bytes(), self.pdf_a)
         self.assertFalse((self.gelen / "_red").exists())
         self.assertEqual(list(self.gelen.glob("*.part")), [])
-        self.assertEqual(_oku_json(is_dir2 / "durum.json")["indirilen_dosya"], 1)
+        self.assertEqual(_oku_json(is_dir2 / "durum.json")["indirilen_dosya"], 2)
         kuyruk2 = _oku_jsonl(is_dir2 / "kaynak_kuyrugu.jsonl")
         self.assertEqual(next(r for r in kuyruk2 if r["id"] == ID_A)["durum"], "mevcut")
+        self.assertEqual(next(r for r in kuyruk2 if r["id"] == ID_D)["durum"], "mevcut")
         self.assertEqual(_oku_json(Path(r1["is_dir"]) / "durum.json")["tekil_kayit"], 4)
         self.assertEqual(self.srv.kayit.count("/a.pdf"), 2)
 
@@ -405,11 +428,12 @@ class OnayAkisTest(AkisTemel):
         res, _ = self._topla(cikti, indir=False)
         is_dir = Path(res["is_dir"])
         self.assertEqual(self.srv.kayit, [])
-        # acik onayı kanıt URL'siz reddedilir
-        with self.assertRaises(ValueError):
-            akis.onayla(is_dir, ID_C, "acik", "kanıt sonra eklenir", ayarlar=self.ay)
+        # D27: acik onayında kanıt URL zorunlu değil; verilirse http(s) olmalı ve kara listede olmamalı
         with self.assertRaises(ValueError):
             akis.onayla(is_dir, ID_C, "acik", "kanıt", kanit_url="ftp://example.org/lisans", ayarlar=self.ay)
+        with self.assertRaises(ValueError):
+            akis.onayla(is_dir, ID_C, "acik", "kanıt",
+                        kanit_url=f"https://{kara_liste.YASAK_DESENLER[0].replace('*', 'org')}/lisans", ayarlar=self.ay)
         # belirsiz kayda kişisel onay + indir
         out = akis.onayla(is_dir, ID_D, "kisisel", "yazarın kişisel sayfası; kişisel kullanım", ayarlar=self.ay,
                           indir=True, indir_kw={"url_denetci": self._denetci, "acici": self._acici, "uyku": self._uyku})
@@ -469,6 +493,23 @@ class OnayAkisTest(AkisTemel):
         by_id = {r["id"]: r for r in _oku_jsonl(is_dir / "sonuclar.jsonl")}
         self.assertEqual(by_id[ID_C]["lisans"]["onay"]["kanit_url"], "https://creativecommons.org/licenses/by/4.0/")
 
+    def test_acik_onay_kanitsiz_calisir_ve_indirir(self):
+        # D27: acik onayı kanıt URL'si olmadan da yazılır (lisans bilgi etiketi); onay alanı korunur.
+        res, _ = self._topla(self.tmp / "onay-acik-kanitsiz", indir=False)
+        is_dir = Path(res["is_dir"])
+        self.assertEqual(self.srv.kayit, [])
+        out = akis.onayla(is_dir, ID_D, "acik", "D27: lisans etiketi açık kabul", ayarlar=self.ay, indir=True,
+                          indir_kw={"url_denetci": self._denetci, "acici": self._acici, "uyku": self._uyku})
+        self.assertEqual((out["kosul"], out["hukuki_durum"]), ("acik", "acik_erisim"))
+        self.assertEqual((out["indirme"]["denenen"], out["indirme"]["basarili"]), (1, 1))
+        self.assertEqual(self.srv.kayit, ["/d.pdf"])
+        by_id = {r["id"]: r for r in _oku_jsonl(is_dir / "sonuclar.jsonl")}
+        self.assertEqual(by_id[ID_D]["lisans"]["onay"]["kosul"], "acik")
+        self.assertIsNone(by_id[ID_D]["lisans"]["onay"]["kanit_url"])
+        self.assertEqual(by_id[ID_D]["durum"], "dogrulandi")
+        self.assertEqual({r["id"] for r in _oku_jsonl(is_dir / "onay_bekleyen.jsonl")}, {ID_C})
+        self.assertEqual((self.gelen / f"{ID_D}.pdf").read_bytes(), self.pdf_d)
+
     def test_onayla_politika_disi_reddedilir(self):
         yasak_host = kara_liste.YASAK_DESENLER[0].replace("*", "org")
         k = Kayit(baslik="Shadow library record", yil=2024, lisans={"ifade": "CC BY 4.0"},
@@ -521,29 +562,33 @@ class IndirJobTest(AkisTemel):
 
         r1 = akis.indir_job(is_dir, ayarlar=self.ay, uyku=self._uyku, url_denetci=self._denetci, acici=self._acici)
         self.assertTrue(r1["tamam"])
-        self.assertEqual((r1["denenen"], r1["basarili"]), (2, 1))
+        # D27: 4 kayıt denenir — a ve d iner (2 başarılı), b (dosya-yok) ve c (404) inmez
+        self.assertEqual((r1["denenen"], r1["basarili"]), (4, 2))
         by_id = {r["id"]: r for r in _oku_jsonl(is_dir / "sonuclar.jsonl")}
         self.assertEqual(by_id[ID_A]["durum"], "dogrulandi")
         self.assertEqual(by_id[ID_B]["durum"], "planlandi")
-        self.assertIsNone(by_id[ID_C]["durum"])
-        self.assertIsNone(by_id[ID_D]["durum"])
+        self.assertEqual(by_id[ID_C]["durum"], "basarisiz")
+        self.assertEqual(by_id[ID_D]["durum"], "dogrulandi")
         self.assertEqual(self.srv.kayit.count("/a.pdf"), 1)
         self.assertEqual((self.gelen / f"{ID_A}.pdf").read_bytes(), self.pdf_a)
-        self.assertEqual(_oku_json(is_dir / "durum.json")["indirilen_dosya"], 1)
+        self.assertEqual((self.gelen / f"{ID_D}.pdf").read_bytes(), self.pdf_d)
+        self.assertEqual(_oku_json(is_dir / "durum.json")["indirilen_dosya"], 2)
         st1 = _oku_json(is_dir / "is.json")
-        self.assertEqual(st1["asamalar"]["indirme"], "bitti (2 deneme, 1 başarılı)")
+        self.assertEqual(st1["asamalar"]["indirme"], "bitti (4 deneme, 2 başarılı)")
         self.assertEqual(st1["durum"], "bitti")
-        self.assertEqual({r["id"] for r in _oku_jsonl(is_dir / "kaynak_kuyrugu.jsonl")}, {ID_A, ID_B})
+        self.assertEqual({r["id"] for r in _oku_jsonl(is_dir / "kaynak_kuyrugu.jsonl")}, {ID_A, ID_B, ID_C, ID_D})
         self.assertEqual(adaptor.cagri_sayisi, 1)  # arama tekrar API'ye/adaptöre gitmedi
 
-        # 2) devam: ikinci çağrıda deneme yok
+        # 2) devam: yalnız geçici "basarisiz" kalan c yeniden denenir (404 tekrar); a/b/d atlanır
+        once_c = self.srv.kayit.count("/c.pdf")
         r2 = akis.devam(is_dir, ayarlar=self.ay, uyku=self._uyku, url_denetci=self._denetci, acici=self._acici)
-        self.assertEqual((r2["denenen"], r2["basarili"]), (0, 0))
+        self.assertEqual((r2["denenen"], r2["basarili"]), (1, 0))
         self.assertEqual(self.srv.kayit.count("/a.pdf"), 1)
-        self.assertEqual({r["id"] for r in _oku_jsonl(is_dir / "kaynak_kuyrugu.jsonl")}, {ID_A, ID_B})
+        self.assertEqual(self.srv.kayit.count("/c.pdf"), once_c + 1)
+        self.assertEqual({r["id"] for r in _oku_jsonl(is_dir / "kaynak_kuyrugu.jsonl")}, {ID_A, ID_B, ID_C, ID_D})
         ind = _oku_json(is_dir / "indirilenler.json")
         self.assertEqual(next(r for r in ind if r["id"] == ID_A)["durum"], "dogrulandi")
-        self.assertEqual(_oku_json(is_dir / "durum.json")["indirilen_dosya"], 1)
+        self.assertEqual(_oku_json(is_dir / "durum.json")["indirilen_dosya"], 2)
         self.assertEqual(adaptor.cagri_sayisi, 1)
 
         # 3) kayit_id ile tek kayıt
@@ -557,6 +602,8 @@ class IndirJobTest(AkisTemel):
         # aynı gelen/ kutusunda aynı id + aynı SHA zaten var → "mevcut" (kopya oluşmaz)
         self.assertEqual(by_id[ID_A]["durum"], "mevcut")
         self.assertIsNone(by_id[ID_B]["durum"])
+        self.assertIsNone(by_id[ID_C]["durum"])
+        self.assertIsNone(by_id[ID_D]["durum"])
         self.assertEqual([r["id"] for r in _oku_json(kid_dir / "indirilenler.json")], [ID_A])
         self.assertEqual([r["durum"] for r in _oku_json(kid_dir / "indirilenler.json")], ["mevcut"])
         # kayit_id yalnız o kaydı dener; b'nin adayı yok → planlandi/dosya-yok, a tekrar istenmez
@@ -567,7 +614,7 @@ class IndirJobTest(AkisTemel):
         self.assertEqual({r["id"]: r["durum"] for r in _oku_json(kid_dir / "indirilenler.json")},
                          {ID_A: "mevcut", ID_B: "planlandi"})
         # ilk iş etkilenmedi
-        self.assertEqual(_oku_json(is_dir / "durum.json")["indirilen_dosya"], 1)
+        self.assertEqual(_oku_json(is_dir / "durum.json")["indirilen_dosya"], 2)
 
     def test_kilitli_is_runtime_error(self):
         res, _ = self._topla(self.tmp / "is_kilit", indir=False)
@@ -591,11 +638,16 @@ class EskiCsvTest(AkisTemel):
         hedef = self.tmp / "eski" / "kaynak_listesi.csv"
         res, _ = self._topla(self.tmp / "is_csv", eski_csv=hedef, kategori=kv.KATEGORILER[0])
         self.assertTrue(res["tamam"])
-        self.assertEqual(res["eski_csv"], {"yol": str(hedef), "satir": 1})
+        # D27: doğrulanmış PDF'ler a (acik) ve d (belirsiz) → 2 satır
+        self.assertEqual(res["eski_csv"], {"yol": str(hedef), "satir": 2})
         self.assertTrue(hedef.is_file())
         satirlar = kv.oku(hedef)
-        self.assertEqual(len(satirlar), 1)
+        self.assertEqual(len(satirlar), 2)
         self.assertEqual(kv.kuyruk_dogrula(satirlar), [])
+        d_satir = next(r for r in satirlar if r["id"] == ID_D)
+        self.assertEqual(d_satir["kosul"], "belirsiz")
+        self.assertEqual(d_satir["dosya_adi"], f"{ID_D}.pdf")
+        self.assertEqual(d_satir["url"], f"{self.base}/d.pdf")
         r = satirlar[0]
         self.assertEqual(len(r), 13)
         self.assertEqual(r["id"], ID_A)
@@ -613,7 +665,7 @@ class EskiCsvTest(AkisTemel):
         self.assertIn("kaynak toplama", r["not"])
         self.assertIn("lisans: CC BY", r["not"])
         st = _oku_json(Path(res["is_dir"]) / "is.json")
-        self.assertEqual(st["eski_csv"]["satir"], 1)
+        self.assertEqual(st["eski_csv"]["satir"], 2)
 
     def test_eski_csv_gecersiz_kategori_cokmez(self):
         hedef = self.tmp / "eski2" / "kaynak_listesi.csv"
@@ -644,7 +696,8 @@ class EntegrasyonTest(AkisTemel):
         self.assertTrue(res1["tamam"])
         ks1 = res1["kimlik_senkron"]
         self.assertTrue(ks1["tamam"])
-        self.assertEqual((ks1["guncellenen"], ks1["eslesmeyen"], ks1["atlanan"]), (1, 0, 0))
+        # D27: a (acik) ve d (belirsiz lisans) indi; petekte yalnız a'nın sha'sı var → d eşleşmedi
+        self.assertEqual((ks1["guncellenen"], ks1["eslesmeyen"], ks1["atlanan"]), (1, 1, 0))
         e = _oku_json(petek1 / "kimlikler.json")["eserler"]["eser-bos"]
         self.assertEqual(e["kullanim"], "acik")
         self.assertEqual(e["kaynak_adresi"], f"{self.base}/a.pdf")
@@ -776,7 +829,7 @@ class TemizleTest(AkisTemel):
 
 
 class KaynaklarBilgisiTest(unittest.TestCase):
-    def test_onalti_kaynak_dokuz_varsayilan_sir_yok(self):
+    def test_yirmi_bir_kaynak_tumu_varsayilan_sir_yok(self):
         with tempfile.TemporaryDirectory() as t:
             tmp = Path(t)
             ay = Ayarlar(gelen_dir=tmp / "gelen", kaynak_dir=tmp / "kt", eposta="t@example.org", onbellek=False,
@@ -784,10 +837,13 @@ class KaynaklarBilgisiTest(unittest.TestCase):
                          ncbi_key="NCBIGIZLI")
             res = akis.kaynaklar_bilgisi(ayarlar=ay)
             kaynaklar = res["kaynaklar"]
-            self.assertEqual(len(kaynaklar), 16)
+            # D29: 21 adaptör (16 + 5 yeni) ve varsayılan = tümü
+            self.assertEqual(len(kaynaklar), 21)
             varsayilan = [k["anahtar"] for k in kaynaklar if k["varsayilan"]]
-            self.assertEqual(varsayilan, ["openalex", "crossref", "arxiv", "europepmc", "doaj", "openlibrary",
-                                          "archive", "zenodo", "datacite"])
+            self.assertEqual(varsayilan, [k["anahtar"] for k in kaynaklar])
+            self.assertEqual(len(varsayilan), 21)
+            for yeni in ("oapen_doab", "wikisource", "figshare", "dryad", "osf"):
+                self.assertIn(yeni, varsayilan)
             for k in kaynaklar:
                 for alan in ("anahtar", "ad", "oncelik", "ozel", "kaynak_url", "aciklama", "varsayilan"):
                     self.assertIn(alan, k)
@@ -975,8 +1031,14 @@ class CliTest(unittest.TestCase):
         rc, out, err = self._calistir("kaynaklar", "--json")
         self.assertEqual(rc, 0, err)
         veri = json.loads(out)
-        self.assertEqual(len(veri["kaynaklar"]), 16)
-        self.assertEqual(sum(1 for k in veri["kaynaklar"] if k["varsayilan"]), 9)
+        # D29: 21 adaptör; varsayilan=true tümü (21); özel adaptörler (biorxiv, hathitrust) de varsayılanda
+        self.assertEqual(len(veri["kaynaklar"]), 21)
+        self.assertEqual(sum(1 for k in veri["kaynaklar"] if k["varsayilan"]), 21)
+        anahtarlar = [k["anahtar"] for k in veri["kaynaklar"]]
+        for yeni in ("oapen_doab", "wikisource", "figshare", "dryad", "osf"):
+            self.assertIn(yeni, anahtarlar)
+        self.assertIn("biorxiv", anahtarlar)
+        self.assertIn("hathitrust", anahtarlar)
         self.assertIn("ayarlar", veri)
         self.assertFalse((self.tmp / "kt").exists())
         self.assertFalse((self.tmp / "gelen").exists())
@@ -998,12 +1060,15 @@ class CliTest(unittest.TestCase):
     def test_yardim_cikis_0(self):
         rc, out, err = self._calistir("--help")
         self.assertEqual(rc, 0, err)
-        for komut in ("ara", "topla", "indir", "devam", "onayla", "rapor", "kaynaklar", "temizle"):
+        for komut in ("ara", "topla", "indir", "devam", "onayla", "rapor", "kaynaklar", "temizle",
+                      "toplu", "url", "klasor"):
             self.assertIn(komut, out)
         rc2, out2, _ = self._calistir("topla", "--help")
         self.assertEqual(rc2, 0)
         self.assertIn("--indir", out2)
         self.assertIn("--eski-csv", out2)
+        self.assertIn("--yalniz-acik", out2)
+        self.assertIn("21", out2)  # varsayılan: tüm yasal adaptörler (21)
 
 
 if __name__ == "__main__":

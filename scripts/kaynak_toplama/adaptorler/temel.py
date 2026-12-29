@@ -62,9 +62,14 @@ class Adaptor:
     def _anahtar(k: Kayit) -> str:
         if k.doi:
             return "doi:" + k.doi
-        for alan in ("openalex", "arxiv", "pmcid", "pmid", "semanticscholar"):
-            v = k.dis_kimlikler.get(alan)
-            if v:
+        d = k.dis_kimlikler or {}
+        for alan in ("openalex", "arxiv", "pmcid", "pmid", "semanticscholar",
+                     "gutenberg", "googlebooks", "openlibrary", "ia", "hathitrust", "oclc", "lccn", "htid",
+                     "isbn", "wikisource", "figshare", "dryad", "osf"):
+            v = d.get(alan)
+            if isinstance(v, (list, tuple)):
+                v = next((x for x in v if x not in (None, "")), None)
+            if v not in (None, "", []):
                 return f"{alan}:{v}"
         return "baslik:" + " ".join(k.baslik.lower().split())
 

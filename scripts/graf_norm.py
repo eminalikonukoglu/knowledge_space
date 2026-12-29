@@ -27,8 +27,9 @@ H16 — bozuk satırlar + ontoloji dışı ilişkiler:
     graph_edges_ontoloji_disi.jsonl dosyasına ayrılır; graph_edges_clean.jsonl'a yalnız
     geçerli ontology tipleri girer.
 
-H18 — kimlik filtresi: <petek>/kimlikler.json varsa `kullanim` alanı "kisisel" veya "belirsiz"
-  olan eserlerin satırları temiz grafa alınmaz (paylaşılan paketten uzak tutulur).
+H18 — kimlik filtresi (D33/S-1): varsayılan olarak KAPALI — `kisisel`/`belirsiz` eserler de
+  temiz grafa girer (lisans/kullanım etiketi bilgi amaçlı). Eski davranış `KOVAN_H18=1` ile:
+  <petek>/kimlikler.json'da `kullanim` "kisisel"/"belirsiz" olan eserlerin satırları alınmaz.
 
 Çıktılar (outputs/logs/):
   graph_entities_clean.jsonl / graph_edges_clean.jsonl / graph_edges_ontoloji_disi.jsonl /
@@ -61,7 +62,10 @@ TEMIZ_VARLIK_DOSYA = "graph_entities_clean.jsonl"
 TEMIZ_ILISKI_DOSYA = "graph_edges_clean.jsonl"
 ES_ANLAM_DOSYA = Path(__file__).resolve().with_name("es_anlam.json")
 EK_ACIKLAMA_TAVANI = 5  # varlıkta birleştirilen farklı ek açıklama sayısı üst sınırı
-KAYNAK_DISI_KULLANIMLAR = ("kisisel", "belirsiz")
+# D33/S-1: varsayılan boş (lisans bilgi amaçlı; kisisel/belirsiz de temiz grafa girer).
+# KOVAN_H18=1 eski H18 davranışını (kisisel/belirsiz eserleri graf dışı bırakma) geri getirir.
+ESKI_H18_KULLANIMLAR = ("kisisel", "belirsiz")
+KAYNAK_DISI_KULLANIMLAR = frozenset()
 VARSAYILAN_ILISKILER = ("MODELLENER", "DENETLENIR", "DUYAR", "ETKILER", "KOSULLAR", "BELGELER")
 VARSAYILAN_VARLIKLAR = ("UCUS_ARACI", "DINAMIK_MOD", "KONTROL_YONTEMI", "OLCU_BIRIM",
                          "DONGU_YAPISI", "OLGU_KOSUL", "KAYNAK_KISI")
@@ -278,13 +282,25 @@ def _karantina_hash_yaz(logs_dir, hashler):
                                   "hashler": sorted(hashler)}, ensure_ascii=False, indent=1) + "\n")
 
 
-def kimlik_haric_sluglar(space_root):
-    """<petek>/kimlikler.json → kullanim 'kisisel' veya 'belirsiz' olan eser slug'ları (H18).
+def h18_eski_mod() -> bool:
+    """KOVAN_H18=1/true/evet/on ise eski H18 filtresi etkin (varsayılan kapalı)."""
+    return (os.environ.get("KOVAN_H18") or "").strip().lower() in ("1", "true", "evet", "yes", "on")
 
-    Dosya yoksa/bozuksa eski davranış: boş küme (kısıt yok). Sözleşme:
-    {"eserler": {"<slug>": {"kullanim": "mevcut"|"acik"|"kisisel"|"belirsiz", ...}}}.
+
+def kaynak_disi_kullanimlar():
+    """Etkin graf-dışı `kullanim` kümesi: varsayılan boş, KOVAN_H18=1 ile (kisisel, belirsiz)."""
+    return ESKI_H18_KULLANIMLAR if h18_eski_mod() else KAYNAK_DISI_KULLANIMLAR
+
+
+def kimlik_haric_sluglar(space_root):
+    """<petek>/kimlikler.json → graf dışı eser slug'ları.
+
+    D33/S-1: varsayılan filtre YOK (etkin küme boş) → boş küme. `KOVAN_H18=1` ile eski H18:
+    kullanim 'kisisel' veya 'belirsiz' olan eser slug'ları. Dosya yoksa/bozuksa boş küme.
+    Sözleşme: {"eserler": {"<slug>": {"kullanim": "mevcut"|"acik"|"kisisel"|"belirsiz", ...}}}.
     """
-    if space_root is None:
+    kd = kaynak_disi_kullanimlar()
+    if not kd or space_root is None:
         return set()
     p = Path(space_root) / "kimlikler.json"
     if not p.is_file():
@@ -305,7 +321,7 @@ def kimlik_haric_sluglar(space_root):
         if not isinstance(rec, dict):
             continue
         k = fold(str(rec.get("kullanim") or "").strip())
-        if k in KAYNAK_DISI_KULLANIMLAR:
+        if k in kd:
             ad = str(rec.get("slug") or slug).strip()
             if ad:
                 haric.add(ad)
@@ -590,7 +606,7 @@ def normalize(logs_dir, space_root=None, yeniden_cikar=True, es_anlam_yolu=None,
         print(f"ontoloji disi iliski: {len(ont_disi)} -> {ONTOLOJI_DISI_DOSYA}", flush=True)
     if haric:
         print(f"kimlik: {len(haric)} eser paylasim disi (kisisel/belirsiz) -> temiz grafa alinmadi "
-              f"(varlik {haric_v}, iliski {haric_i})", flush=True)
+              f"(varlik {haric_v}, iliski {haric_i}) [KOVAN_H18=1 eski mod]", flush=True)
     print(f"temiz varlik: {len(ents)} | temiz iliski: {len(edges)} | atilan: {drop + drop_e} | "
           f"birlestirilen: varlik {birlesen_v}, iliski {birlesen_i} | cok kaynakli: "
           f"varlik {rapor['cok_kaynakli_varlik']}, iliski {rapor['cok_kaynakli_iliski']}", flush=True)

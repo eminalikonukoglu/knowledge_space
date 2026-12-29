@@ -453,6 +453,12 @@ class TestPaketleyici(unittest.TestCase):
         self.assertEqual(man["kapsam"], "acik")
         self.assertEqual(man["kaynak_petek"], "mini-petek")
         self.assertEqual(man["counts"], {"books": 1, "chunks": 2, "entities": 1, "relations": 2, "cards": 1})
+        # D28/S-3: --kapsam acik manifest.paylasim bloğu (eski davranış alanları)
+        self.assertEqual(man["paylasim"]["kapsam"], "acik")
+        self.assertEqual(man["paylasim"]["kapsamdaki_eser"], 1)
+        self.assertEqual(man["paylasim"]["paylasilabilir_eser"], 1)
+        self.assertEqual(man["paylasim"]["disarida"], 2)
+        self.assertEqual(man["paylasim"]["disarida_neden"], {"kisisel": 1, "mevcut": 1})
         for k in ("veri", "modeller", "python", "toplam"):
             self.assertIn(k, man["sizes_mb"])
         self.assertGreater(man["sizes_mb"]["veri"], 0)
@@ -527,6 +533,60 @@ class TestPaketleyici(unittest.TestCase):
         self.assertIn("yerel", beni)
         self.assertIn("kişisel/belirsiz", beni)
 
+    def test_kapsam_tum_varsayilan_tum_eserler(self):
+        """D28/S-3: kapsam verilmezse VARSAYILAN tum — kisisel/mevcut dahil tüm eserler pakette."""
+        hedef = self.tmp / "paket_tum"
+        rapor = tp.paket_uret(self.kaynak, hedef, model_kopyala="yok", python_kurulum="yok", dogrula=True)
+        petek = self._petek(hedef)
+        self.assertTrue(rapor["tamam"], rapor.get("dogrulama", {}).get("hatalar"))
+        self.assertEqual(rapor["kapsam"], "tum")
+        cld = sorted(d.name for d in (petek / "cleaned").iterdir() if d.is_dir())
+        self.assertEqual(cld, ["acik-kitap", "kisisel-kitap", "mevcut-kitap"])
+        with open(petek / "index" / "vector" / "_all.meta.jsonl", encoding="utf-8") as f:
+            meta = [json.loads(l) for l in f if l.strip()]
+        self.assertEqual(len(meta), 6)
+        self.assertEqual({m["book"] for m in meta}, {"acik-kitap", "kisisel-kitap", "mevcut-kitap"})
+        self.assertEqual(np.load(petek / "index" / "vector" / "_all.npy").shape, (6, 8))
+        with open(petek / "index" / "fact_cards" / "cards.jsonl", encoding="utf-8") as f:
+            kartlar = [json.loads(l) for l in f if l.strip()]
+        self.assertEqual(len(kartlar), 4)          # karışık kart dahil
+        self.assertEqual(np.load(petek / "index" / "fact_cards" / "cards.npy").shape, (4, 8))
+        with open(petek / "outputs" / "logs" / "graph_edges_clean.jsonl", encoding="utf-8") as f:
+            kenarlar = [json.loads(l) for l in f if l.strip()]
+        self.assertEqual(len(kenarlar), 4)
+        with open(petek / "outputs" / "logs" / "graph_entities_clean.jsonl", encoding="utf-8") as f:
+            varliklar = [json.loads(l) for l in f if l.strip()]
+        self.assertEqual(len(varliklar), 3)
+        self.assertEqual(len((petek / "index" / "entity_index.tsv").read_text(encoding="utf-8").splitlines()), 5)
+        self.assertEqual(len((petek / "index" / "toc.jsonl").read_text(encoding="utf-8").splitlines()), 6)
+        kim = json.loads((petek / "kimlikler.json").read_text(encoding="utf-8"))
+        self.assertEqual(sorted(kim["eserler"]), ["acik-kitap", "kisisel-kitap", "mevcut-kitap"])
+        man = json.loads((petek / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(man["kapsam"], "tum")
+        self.assertEqual(man["counts"], {"books": 3, "chunks": 6, "entities": 3, "relations": 4, "cards": 4})
+        psh = man["paylasim"]
+        self.assertEqual(psh["kapsam"], "tum")
+        self.assertEqual(psh["kapsamdaki_eser"], 3)
+        self.assertEqual(psh["paylasilabilir_eser"], 3)
+        self.assertEqual(psh["disarida"], 0)
+        self.assertEqual(psh["disarida_neden"], {})
+        self.assertIn("--kapsam acik", psh["not"])
+        beni = (hedef / "BENIOKU.txt").read_text(encoding="utf-8")
+        self.assertIn("'tum' kapsamındadır", beni)
+        self.assertIn("--kapsam acik", beni)
+        self.assertEqual(rapor["counts"], man["counts"])
+        self.assertTrue(rapor["dogrulama"]["tamam"])
+        # CLI varsayılanı da tum (--kuru, hedef yazmaz)
+        import contextlib
+        khedef = self.tmp / "kuru_tum"
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = tp.main(["--kaynak", str(self.kaynak), "--hedef", str(khedef), "--kuru",
+                          "--model-kopyala", "yok", "--python-kurulum", "yok"])
+        self.assertEqual(rc, 0, buf.getvalue())
+        self.assertFalse(khedef.exists())
+        self.assertIn("kapsam : tum", buf.getvalue())
+
     def test_kuru_hedef_olusturmaz(self):
         hedef = self.tmp / "kuru_hedef"
         rapor = tp.paket_uret(self.kaynak, hedef, kapsam="acik", model_kopyala="yok",
@@ -593,9 +653,23 @@ class TestPaketleyici(unittest.TestCase):
         bozuk = self.tmp / "kimliksiz"
         shutil.copytree(self.kaynak, bozuk)
         (bozuk / "kimlikler.json").unlink()
+        # ESKİ davranış (--kapsam acik|yerel): kimlikler.json zorunlu
         with self.assertRaises(tp.PaketHatasi) as ctx:
-            tp.paket_uret(bozuk, self.tmp / "hedef_kimliksiz", model_kopyala="yok", python_kurulum="yok")
+            tp.paket_uret(bozuk, self.tmp / "hedef_kimliksiz", kapsam="acik",
+                          model_kopyala="yok", python_kurulum="yok")
         self.assertIn("kimlikler.json", str(ctx.exception))
+        # D28: varsayılan kapsam tum — kimlikler.json olmadan da cleaned'daki tüm eserler paketlenir
+        hedef = self.tmp / "hedef_kimliksiz_tum"
+        rapor = tp.paket_uret(bozuk, hedef, model_kopyala="yok", python_kurulum="yok")
+        self.assertTrue(rapor["tamam"])
+        man = json.loads((self._petek(hedef) / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(man["kapsam"], "tum")
+        self.assertEqual(man["counts"]["books"], 3)
+        self.assertEqual(man["counts"]["chunks"], 6)
+        self.assertEqual(man["counts"]["cards"], 4)
+        self.assertEqual(man["paylasim"]["kapsam"], "tum")
+        self.assertEqual(man["paylasim"]["disarida"], 0)
+        self.assertTrue(tp.paketi_dogrula(hedef, kaynak=bozuk)["tamam"])
 
     def test_hedef_kaynak_ic_ice_olamaz(self):
         with self.assertRaises(tp.PaketHatasi):
@@ -634,9 +708,9 @@ class TestPaketleyici(unittest.TestCase):
         self.assertFalse(dog["tamam"])
         self.assertTrue(any("lexical_var" in h for h in dog["hatalar"]), dog["hatalar"])
 
-        # 4) cleaned'e fazladan eser konursa
+        # 4) cleaned'e fazladan eser konursa  (--kapsam acik: kapsam dışı eser sızıntısı senaryosu)
         yeniden = self.tmp / "paket_dogrula2"
-        tp.paket_uret(self.kaynak, yeniden, model_kopyala="yok", python_kurulum="yok")
+        tp.paket_uret(self.kaynak, yeniden, kapsam="acik", model_kopyala="yok", python_kurulum="yok")
         p2 = self._petek(yeniden)
         shutil.copytree(self.kaynak / "cleaned" / "kisisel-kitap", p2 / "cleaned" / "kisisel-kitap")
         dog = tp.paketi_dogrula(yeniden, kaynak=self.kaynak)
@@ -645,7 +719,7 @@ class TestPaketleyici(unittest.TestCase):
 
         # 5) meta'da kapsam dışı book (yapısal denetim) ve graf'ta kapsam dışı kaynak
         yeniden2 = self.tmp / "paket_dogrula3"
-        tp.paket_uret(self.kaynak, yeniden2, model_kopyala="yok", python_kurulum="yok")
+        tp.paket_uret(self.kaynak, yeniden2, kapsam="acik", model_kopyala="yok", python_kurulum="yok")
         p3 = self._petek(yeniden2)
         meta_p = p3 / "index" / "vector" / "_all.meta.jsonl"
         satirlar = meta_p.read_text(encoding="utf-8").splitlines()
@@ -661,7 +735,7 @@ class TestPaketleyici(unittest.TestCase):
         self.assertTrue(any("meta_books_kapsam" in h for h in dog["hatalar"]), dog["hatalar"])
         # 6) graf kenarına kapsam dışı kaynak kitap eklenirse
         yeniden3 = self.tmp / "paket_dogrula4"
-        tp.paket_uret(self.kaynak, yeniden3, model_kopyala="yok", python_kurulum="yok")
+        tp.paket_uret(self.kaynak, yeniden3, kapsam="acik", model_kopyala="yok", python_kurulum="yok")
         p4 = self._petek(yeniden3)
         gp = p4 / "outputs" / "logs" / "graph_edges_clean.jsonl"
         g0 = json.loads(gp.read_text(encoding="utf-8").splitlines()[0])

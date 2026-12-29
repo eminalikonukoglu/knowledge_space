@@ -1,14 +1,19 @@
 # -*- coding: utf-8 -*-
-"""Lisans / koşul politikası (plan §7).
+"""Lisans / koşul politikası (plan §7; D27 "lisans bilgi amaçlı").
 
-L1–L14 karar tablosunun kod karşılığı:
+L1–L14 karar tablosunun kod karşılığı (etiketler bilgi amaçlıdır):
 - CC0 / kamu malı / ABD hükümet eseri → acik
 - CC BY, CC BY-SA → acik; CC BY-NC, CC BY-NC-SA → acik (ticari_izni=False)
-- CC BY-ND, CC BY-NC-ND → belirsiz (lisans_kisitli; otomatik inmez, onay kuyruğu)
+- CC BY-ND, CC BY-NC-ND → belirsiz (lisans_kisitli)
 - arXiv dağıtım lisansı → acik
-- Lisanssız serbest PDF / bronze OA → kisisel (iner; paylaşım ve graf/LLM dışı)
-- Ön izleme / ödünç / abonelik / bilinmiyor → belirsiz (inmez)
-- Gölge/korsan alan adı (kara liste) → politika_disi (asla inmez, istek atılmaz)
+- Lisanssız serbest PDF / bronze OA → kisisel (acik_erisim_lisanssiz)
+- Ön izleme / ödünç / abonelik / bilinmiyor → belirsiz
+- Gölge/korsan alan adı (kara liste) → politika_disi (tek engel: asla inmez, istek atılmaz)
+
+D27 (29 Ara 2026): lisans/koşul alanları yalnız rapor ve arayüz etiketidir; hiçbir aşamada
+indirme/işleme/paket/cevap engeli değildir. `_indirme_nedeni(kayit, kisisel_dahil=True)` yalnız
+`politika_disi` kaydı engeller. Eski "yalnız açık lisans iner" davranışı `kisisel_dahil=False`
+(`--yalniz-acik`) ile isteğe bağlı korunur.
 """
 from __future__ import annotations
 
@@ -267,12 +272,21 @@ def siniflandir(kayit: Kayit, ek_kara_liste=None) -> Kayit:
 
 
 def _indirme_nedeni(kayit: Kayit, kisisel_dahil: bool = True) -> str | None:
+    """İndirme engeli nedeni (None = iner).
+
+    Varsayılan (kisisel_dahil=True, D27): yalnız `politika_disi` (kara liste) engeldir;
+    lisans/koşul etiketi (belirsiz/kisisel/bilinmiyor/abonelik...) indirmeyi engellemez.
+    kisisel_dahil=False (--yalniz-acik): eski davranış — yalnız acik iner, kisisel → "yalniz-acik",
+    belirsiz → eski neden tablosu.
+    """
     if kayit.hukuki_durum == "politika_disi":
         return "politika-disi-alan-adi"
+    if kisisel_dahil:
+        return None
     if kayit.kosul == "acik" and kayit.hukuki_durum in ("acik_erisim", "kamu_mali"):
         return None
     if kayit.kosul == "kisisel":
-        return None if kisisel_dahil else "yalniz-acik"
+        return "yalniz-acik"
     if kayit.kosul == "belirsiz":
         return {"lisans_kisitli": "lisans-kisitli", "abonelik_gerekli": "abonelik", "odunc_kisitli": "odunc",
                 "onizleme": "onizleme", "reddedildi": "reddedildi"}.get(kayit.hukuki_durum or "", "lisans-bilinmiyor")
@@ -280,24 +294,27 @@ def _indirme_nedeni(kayit: Kayit, kisisel_dahil: bool = True) -> str | None:
 
 
 def indirilebilir_mi(kayit: Kayit, kisisel_dahil: bool = True) -> tuple[bool, str | None]:
-    """(indirilebilir mi, red nedeni)."""
+    """(indirilebilir mi, red nedeni). Varsayılan: yalnız kara liste (politika_disi) engel."""
     neden = _indirme_nedeni(kayit, kisisel_dahil)
     return (neden is None), neden
 
 
 def paylasim_uygun(kayit: Kayit) -> bool:
-    return kayit.kosul == "acik" and kayit.hukuki_durum in ("acik_erisim", "kamu_mali")
+    """Paylaşım uygunluğu (D27): yalnız politika_disi değilse True (lisans etikettir)."""
+    return kayit.hukuki_durum != "politika_disi"
 
 
 def graf_llm_uygun(kayit: Kayit) -> bool:
-    return paylasim_uygun(kayit)
+    """Graf/LLM uygunluğu (D27): yalnız politika_disi değilse True."""
+    return kayit.hukuki_durum != "politika_disi"
 
 
 def onay_uygula(kayit: Kayit, yeni_kosul: str, not_: str, kanit_url: str | None = None,
                 ek_kara_liste=None) -> Kayit:
     """İnsan onayı: belirsiz → kisisel | acik | reddet. Kaydın kopyasını döndürür.
 
-    acik onayı için http(s) kanıt URL'si zorunludur ve kara listede olmamalıdır.
+    D27: `acik` onayında kanıt URL'si artık zorunlu değildir (lisans etiket bilgisidir); verilirse
+    http(s) olmalı ve kara listede olmamalıdır. `onay` alanı her durumda yazılır.
     """
     yeni = (yeni_kosul or "").strip().lower()
     if yeni not in ("kisisel", "acik", "reddet"):
@@ -309,11 +326,13 @@ def onay_uygula(kayit: Kayit, yeni_kosul: str, not_: str, kanit_url: str | None 
     if y.hukuki_durum == "politika_disi":
         raise ValueError("politika dışı kayıt onaylanamaz")
     if yeni == "acik":
-        kanit = guvenli_url(kanit_url)
-        if not kanit:
-            raise ValueError("acik onayı için http(s) kanıt URL'si zorunlu")
-        if kara_liste.url_yasakli_mi(kanit, ek_kara_liste)[0]:
-            raise ValueError("kanıt URL'si kara listede")
+        kanit = None
+        if kanit_url:
+            kanit = guvenli_url(kanit_url)
+            if not kanit:
+                raise ValueError("kanıt URL'si http(s) olmalı")
+            if kara_liste.url_yasakli_mi(kanit, ek_kara_liste)[0]:
+                raise ValueError("kanıt URL'si kara listede")
         y.kosul = "acik"
         y.hukuki_durum = "acik_erisim"
     elif yeni == "kisisel":
@@ -325,7 +344,7 @@ def onay_uygula(kayit: Kayit, yeni_kosul: str, not_: str, kanit_url: str | None 
         y.kosul = "belirsiz"
         y.hukuki_durum = "reddedildi"
     l = dict(y.lisans or {})
-    l["onay"] = {"kosul": yeni, "not": gerekce, "kanit_url": kanit_url if yeni == "acik" else None,
+    l["onay"] = {"kosul": yeni, "not": gerekce, "kanit_url": (guvenli_url(kanit_url) if yeni == "acik" else None),
                  "zaman": simdi_iso()}
     y.lisans = l
     return y

@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -223,7 +224,7 @@ class TestH7KartKaynaklari(unittest.TestCase):
         self.assertEqual(c["kaynak_sayisi"], 1)
         self.assertEqual(c["es_anlamli"], [])
 
-    def test_kimlik_haric_kartlara_girmez(self):
+    def _kimlik_grafi(self):
         write_jsonl(self.logs / "graph_entities_clean.jsonl", [
             {"h": "h1", "file": "acik", "name": "Uçak", "type": "UCUS_ARACI", "desc": "açık"},
             {"h": "h2", "file": "gizli", "name": "GizliKavram", "type": "OLGU_KOSUL", "desc": "kişisel"},
@@ -237,11 +238,29 @@ class TestH7KartKaynaklari(unittest.TestCase):
             "gizli": {"kullanim": "kisisel"},
             "belirsiz": {"kullanim": "belirsiz"},
         }}, ensure_ascii=False), encoding="utf-8")
+
+    def test_kimlik_filtresi_varsayilan_yok_kisisel_belirsiz_kartlara_girer(self):
+        """D33/S-1: lisans bilgi amaçlı — kisisel/belirsiz eserlerin kartları da üretilir."""
+        self._kimlik_grafi()
+        self.assertEqual(BFC.KAYNAK_DISI_KULLANIMLAR, frozenset())
+        self.assertEqual(BFC.kimlik_haric_sluglar(self.space), set())
         cards = quiet_build(logs_dir=self.logs)
-        self.assertEqual([c["name"] for c in cards], ["Uçak"])
-        self.assertEqual(cards[0]["deg"], 0)                       # gizli kenar kartlara girmedi
-        self.assertEqual(cards[0]["kaynak_kitaplar"], ["acik"])
-        # açıkça geçersiz kılınabilir (haric_sluglar=set())
+        by_key = {c["name"].lower(): c for c in cards}
+        self.assertEqual(sorted(by_key), ["belirsizkavram", "gizlikavram", "uçak"])
+        self.assertEqual(by_key["uçak"]["deg"], 1)                  # gizli kenar da kartlarda
+        self.assertEqual(by_key["uçak"]["kaynak_kitaplar"], ["acik", "gizli"])
+        self.assertEqual(by_key["gizlikavram"]["deg"], 1)
+
+    def test_kovan_h18_1_eski_davranis_kimlik_haric_kartlara_girmez(self):
+        """KOVAN_H18=1: eski H18 — kisisel/belirsiz eserlerin kartları üretilmez."""
+        self._kimlik_grafi()
+        with mock.patch.dict(os.environ, {"KOVAN_H18": "1"}):
+            self.assertEqual(set(BFC.kimlik_haric_sluglar(self.space)), {"gizli", "belirsiz"})
+            cards = quiet_build(logs_dir=self.logs)
+            self.assertEqual([c["name"] for c in cards], ["Uçak"])
+            self.assertEqual(cards[0]["deg"], 0)                   # gizli kenar kartlara girmedi
+            self.assertEqual(cards[0]["kaynak_kitaplar"], ["acik"])
+        # açıkça geçersiz kılınabilir (haric_sluglar=set()) — her iki modda da 3 kart
         cards2 = quiet_build(logs_dir=self.logs, haric_sluglar=set())
         self.assertEqual(len(cards2), 3)
 
@@ -275,6 +294,78 @@ class TestH7KartKaynaklari(unittest.TestCase):
         self.assertEqual(u["kaynak_sayisi"], 5)
         self.assertEqual(u["deg"], 1)                              # Aircraft→Kanat kenarı Uçak→Kanat oldu
         self.assertIn("(+2 kitap)", u["text"])
+
+
+class TestGraphSig(unittest.TestCase):
+    """D34/S-6: cards.meta.json graph_sig = temiz graf satır sayıları + kısa sha1."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="kovan_cards_sig_"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.space = self.tmp / "space"
+        self.logs = self.space / "outputs" / "logs"
+        self.logs.mkdir(parents=True)
+
+    def test_dosya_yoksa_none(self):
+        self.assertIsNone(BFC.graf_imzasi(self.logs))
+        self.assertIsNone(BFC.graf_imzasi(self.tmp / "olmayan"))
+
+    def test_satir_sayisi_ve_sha1_graf_degisince_degisir(self):
+        write_jsonl(self.logs / "graph_entities_clean.jsonl", ENTS[:2])
+        sig1 = BFC.graf_imzasi(self.logs)
+        self.assertEqual(sig1["entities_n"], 2)
+        self.assertEqual(sig1["edges_n"], 0)
+        self.assertEqual(sig1["kaynak"], ["graph_entities_clean.jsonl"])
+        self.assertEqual(len(sig1["sha1"]), 12)
+        self.assertEqual(sig1, BFC.graf_imzasi(self.logs))          # determinist
+        # edges eklenince kaynak + edges_n değişir, sha1 değişir
+        write_jsonl(self.logs / "graph_edges_clean.jsonl", EDGES[:1])
+        sig2 = BFC.graf_imzasi(self.logs)
+        self.assertEqual(sig2["entities_n"], 2)
+        self.assertEqual(sig2["edges_n"], 1)
+        self.assertEqual(sig2["kaynak"], ["graph_entities_clean.jsonl", "graph_edges_clean.jsonl"])
+        self.assertNotEqual(sig1["sha1"], sig2["sha1"])
+        # graf büyür (yeni varlık satırı) → entities_n + sha1 değişir
+        write_jsonl(self.logs / "graph_entities_clean.jsonl", ENTS)
+        sig3 = BFC.graf_imzasi(self.logs)
+        self.assertEqual(sig3["entities_n"], len(ENTS))
+        self.assertNotEqual(sig2["sha1"], sig3["sha1"])
+        # yalnız edges dosyası varsa da imza üretilir
+        (self.logs / "graph_entities_clean.jsonl").unlink()
+        sig4 = BFC.graf_imzasi(self.logs)
+        self.assertEqual(sig4["entities_n"], 0)
+        self.assertEqual(sig4["edges_n"], 1)
+        self.assertEqual(sig4["kaynak"], ["graph_edges_clean.jsonl"])
+
+    def test_meta_yaz_ve_kontrol_cli(self):
+        write_jsonl(self.logs / "graph_entities_clean.jsonl", ENTS[:2])
+        write_jsonl(self.logs / "graph_edges_clean.jsonl", EDGES[:1])
+        out = self.space / "index" / "fact_cards"
+        sig = BFC.graf_imzasi(self.logs)
+        yol = BFC.meta_yaz(out, sig, kart_sayisi=2)
+        meta = json.loads(yol.read_text(encoding="utf-8"))
+        self.assertEqual(meta["graph_sig"], sig)
+        self.assertEqual(meta["kart_sayisi"], 2)
+        self.assertIn("uretim", meta)
+        self.assertFalse((out / "cards.meta.json.tmp").exists())
+        # CLI --graph-sig kontrol: imza aynı → rc 0; graf büyür → rc 1
+        r = subprocess.run([PY, str(SCRIPTS / "build_fact_cards.py"), "--graph-sig", "kontrol"],
+                           env=clean_env(KOVAN_SPACE=self.space), cwd=str(RUNTIME),
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("ayni", r.stdout)
+        write_jsonl(self.logs / "graph_entities_clean.jsonl", ENTS)
+        r2 = subprocess.run([PY, str(SCRIPTS / "build_fact_cards.py"), "--graph-sig", "kontrol"],
+                            env=clean_env(KOVAN_SPACE=self.space), cwd=str(RUNTIME),
+                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        self.assertEqual(r2.returncode, 1, r2.stdout + r2.stderr)
+        self.assertIn("FARKLI", r2.stdout)
+        # meta yokken de farklı sayılır
+        yol.unlink()
+        r3 = subprocess.run([PY, str(SCRIPTS / "build_fact_cards.py"), "--graph-sig", "kontrol"],
+                            env=clean_env(KOVAN_SPACE=self.space), cwd=str(RUNTIME),
+                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        self.assertEqual(r3.returncode, 1, r3.stdout + r3.stderr)
 
 
 class TestSaveVectors(unittest.TestCase):

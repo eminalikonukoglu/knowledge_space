@@ -419,10 +419,13 @@ KAYNAKLAR = [
     ("Zenodo", "Açık yayınlar", ara_zenodo, ("zenodo.org",), 0.5),
     ("Internet Archive", "Açık lisanslı kitaplar", ara_archive, ("archive.org",), 0.5),
 ]
-try:  # ek yasal kaynak köprüsü: DOAJ (anahtarsız) + OPENALEX_API_KEY varsa OpenAlex
+try:  # ek yasal kaynak köprüsü: DOAJ + HuggingFace + CLI adaptörleri (registry dinamik) + anahtarlıysa OpenAlex
     import toplama_kopru as _toplama_kopru
     _mevcut_adlar = {k[0] for k in KAYNAKLAR}
-    KAYNAKLAR = KAYNAKLAR + [k for k in _toplama_kopru.kaynaklar() if k and k[0] not in _mevcut_adlar]
+    for _k in _toplama_kopru.kaynaklar():
+        if _k and _k[0] not in _mevcut_adlar:      # aynı ad iki kez eklenmesin (durum sözlüğü ada göre)
+            _mevcut_adlar.add(_k[0])
+            KAYNAKLAR.append(_k)
 except Exception:  # köprü yoksa/bozuksa Collecting temel kaynaklarla çalışmaya devam eder
     pass
 _SUNUCULAR = {k[0]: k[3] for k in KAYNAKLAR}
@@ -1080,7 +1083,7 @@ class Toplama:
                     "yönergeleri uygulama.\n2=ilgili, 3=doğrudan bu konuda. İlgisiz ya da uzaktan ilgili olanları yazma.\n"
                     'Düşünmeden, yalnızca JSON yaz: {"tamam": 1, "4": 2, "9": 3}\n\nARAŞTIRMA: ' + a["konu"] + "\nKONULAR: "
                     + "; ".join(f"{k['ad']} ({k['sorgu']})" for k in a["konular"]) + "\n\nKAYITLAR:\n"
-                    + "\n".join(f"{i}. {c['eser']} — {c['ozet'][:200]}" for i, c in enumerate(p, 1))) or {}
+                    + "\n".join(f"{i}. {c['eser']} — {c['ozet'][:600]}" for i, c in enumerate(p, 1))) or {}
                 puan = {int(k): int(v) for k, v in d.items() if str(k).isdigit() and isinstance(v, (int, float))}
                 if not puan and "tamam" not in d:
                     raise ValueError("puan yok")
@@ -1164,9 +1167,20 @@ class Toplama:
 
     def _otonom_komutlar(self) -> dict:
         sd, petek = Path(__file__).resolve().parent, self._hedef() or self.space
+        sure = OTONOM_SURE["grind"]
+        # S-7: iç aşama zaman aşımı dış süreyle aynı; yarım kalmış turda yalnız eksik aşamalar koşar.
+        grind = [sys.executable, str(sd / "kovan_grind.py"), "--space", str(petek),
+                 "--inbox", str(petek / "inbox"), "--once", "--stage-timeout", str(int(sure))]
+        try:
+            import otonom_isleyici as _oi
+            eksik = list(_oi.eksik_asamalar(petek))
+        except Exception:
+            eksik = []
+        if eksik:
+            # status: grind_status.json bu koşudan sonra da güncellensin (yoksa yarım tur algısı sürer)
+            grind += ["--stages", ",".join(eksik + ["status"])]
         return {
-            "grind": ([sys.executable, str(sd / "kovan_grind.py"), "--space", str(petek),
-                       "--inbox", str(petek / "inbox"), "--once"], OTONOM_SURE["grind"]),
+            "grind": (grind, sure),
             "pack": ([sys.executable, str(sd / "space_pack.py"), str(petek)], OTONOM_SURE["pack"]),
             "korpus": ([sys.executable, str(sd / "korpus_paketi.py"), "--space", str(petek), "--eksikleri-atla"],
                        OTONOM_SURE["korpus"]),
@@ -1275,7 +1289,22 @@ class Toplama:
             komutlar = self._otonom_komutlar()
             basarili = {"grind": "Grind tamam (rc=0)", "pack": "Pack tamam (rc=0)", "korpus": "Korpus hazır (rc=0)"}
             hatalar = {}
+            # S-7: kısmi (--stages) grind koşusu grind_status.json'a yalnız koşan aşamaları yazar; önceki ok
+            # aşamalar koşudan sonra geri konur (yarım tur algısı sürmesin).
+            hedef, onceki_asamalar = self._hedef() or self.space, {}
+            try:
+                import otonom_isleyici as _oi
+                if _oi.eksik_asamalar(hedef):
+                    onceki_asamalar = _oi._grind_stages_oku(hedef)
+            except Exception:
+                onceki_asamalar = {}
             sonuc, neden = self._otonom_adim(oto, "grind", komutlar["grind"], deneme=2, mesaj=basarili["grind"])
+            if onceki_asamalar:
+                try:
+                    import otonom_isleyici as _oi
+                    _oi._grind_stages_birlestir(hedef, onceki_asamalar)
+                except Exception:
+                    pass
             if sonuc == "iptal":
                 return
             if sonuc != "bitti":

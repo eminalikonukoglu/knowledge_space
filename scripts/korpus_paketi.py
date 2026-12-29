@@ -17,13 +17,15 @@ kendi kendine yeterli** bir korpus kopyası çıkarır:
        arac/space_explore.py · arac/lexical_indeks.py   (stdlib; GPU'suz)
        kimlikler.json · config.yaml · README.md · SPACE_GUIDE.md
 
-Kapsam
-------
-  * `oto` (varsayılan): `kimlikler.json` varsa `acik` (yalnız `kullanim == "acik"` eserler — paylaşım
-    için güvenli); yoksa tüm eserler (`filtre-yok` uyarısıyla).
-  * `acik`: yalnız açık lisanslı eserler (kimlikler.json zorunlu; dışarıdaki eserler hiçbir dosyaya girmez).
-  * `yerel`: tüm eserler (kişisel/belirsiz/mevcut dahil — yalnız kendi PC'niz için).
-  * `tumu`: cleaned'daki tüm eserler (kimlikler.json'a bakmaz).
+Kapsam (D27/D28/S-3)
+--------------------
+  * `tum` (VARSAYILAN): tüm eserler — kullanım/lisans etiketi (`kullanim`: acik/kisisel/belirsiz/mevcut)
+    bilgi amaçlıdır, korpus kapsamını sınırlamaz. `kimlikler.json` varsa yalnız etiket bilgisi olarak okunur.
+  * `oto`: `tum` ile aynı (eski ad; `kimlikler.json` varsa eskiden `acik`e düşerdi — artık tüm eserler).
+  * `tumu`: `tum` ile aynı (eski ad).
+  * `acik`: ESKİ DAVRANIŞ — yalnız `kullanim == "acik"` eserler (kimlikler.json zorunlu; kapsam dışı
+    eserler hiçbir dosyaya girmez).
+  * `yerel`: kimlikler.json'daki tüm eserler (eski ad; `tum` varsayılanıyla aynı kapsam, farklı not).
 
 Güvenlik / doğrulama
 --------------------
@@ -41,7 +43,7 @@ Yazma yeri
 
 Kullanım
 --------
-  python scripts/korpus_paketi.py --space D:\\kovan\\spaces\\aero-control [--kapsam oto|acik|yerel|tumu]
+  python scripts/korpus_paketi.py --space D:\\kovan\\spaces\\aero-control [--kapsam tum|acik|yerel|tumu|oto]
   python scripts/korpus_paketi.py --space ... --liste [--json]
 """
 from __future__ import annotations
@@ -71,9 +73,13 @@ SON_EK = "-korpus"
 KORPUS_DIR_ENV = "KOVAN_KORPUS_DIR"
 SABLON_YOLU = _SCRIPT_DIZINI.parent / "templates" / "korpus" / "SKILL.template.md"
 ARAC_DOSYALARI = ("space_explore.py", "lexical_indeks.py")
-KAPSAM_GECERLI = ("oto", "acik", "yerel", "tumu")
-PAYLASIM_NOT = ("Paylaşılabilir = yalnız kullanim == 'acik'. 'mevcut' (lisansı doğrulanmadı), 'kisisel', "
-                "'belirsiz' ve tanımsız eserler paylaşılabilir korpusa GİRMEZ.")
+KAPSAM_GECERLI = ("tum", "oto", "acik", "yerel", "tumu")
+KAPSAM_VARSAYILAN = "tum"
+PAYLASIM_NOT = ("'acik' kapsamı (eski davranış): yalnız kullanim == 'acik' eserler. 'mevcut' (lisansı "
+                "doğrulanmadı), 'kisisel', 'belirsiz' ve tanımsız eserler bu korpusa GİRMEZ.")
+PAYLASIM_TUM_NOT = ("Kapsam tum (varsayılan): tüm eserler korpustadır; kullanım/lisans etiketi "
+                    "(acik/kisisel/belirsiz/mevcut) bilgi amaçlıdır, korpus kapsamını sınırlamaz (D27/D28). "
+                    "Eski yalnız-açık davranış: --kapsam acik.")
 # Bayatlık imzası: kaynak peteğin bu dosyalarının [boyut, mtime_ns] damgası (içerik değişince değişir).
 IMZA_DOSYALARI = (
     "manifest.json", "kimlikler.json",
@@ -139,21 +145,39 @@ def kaynak_imza(space) -> dict:
 
 
 # --------------------------------------------------------------------------- #
-# Kapsam planı (paylaşım filtresi: varsayılan = acik)
+# Kapsam planı (D27/D28/S-3: varsayılan = tum; acik = eski isteğe bağlı filtre)
 # --------------------------------------------------------------------------- #
 def _fold(s) -> str:
     return str(s or "").strip().lower().replace("i̇", "i")
 
 
-def kapsam_plani(space, kapsam: str = "oto") -> dict:
-    """{kapsam, islem, kapsam_set, kimlikler, paylasim, uyarilar, kapsam_notu}."""
+def _kimlikler_oku(space: Path):
+    """<space>/kimlikler.json → (veri|None, eserler|None). Dosya yok/bozuksa (None, None)."""
+    p = space / "kimlikler.json"
+    if not p.is_file():
+        return None, None
+    try:
+        veri = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return None, None
+    if not isinstance(veri, dict) or not isinstance(veri.get("eserler"), dict) or not veri["eserler"]:
+        return None, None
+    return veri, veri["eserler"]
+
+
+def kapsam_plani(space, kapsam: str = KAPSAM_VARSAYILAN) -> dict:
+    """{kapsam, islem, kapsam_set, kimlikler, paylasim, uyarilar, kapsam_notu}.
+
+    - tum (varsayılan) / oto / tumu: tüm eserler — cleaned'daki eserler ∪ kimlikler.json'daki eserler.
+      Kullanım/lisans etiketi engel değildir (yalnız bilgi); `kimlikler.json` varsa kimlikler döner.
+    - acik: ESKİ davranış — yalnız `kullanim == "acik"` eserler (kimlikler.json zorunlu).
+    - yerel: kimlikler.json'daki tüm eserler (eski davranış).
+    """
     if kapsam not in KAPSAM_GECERLI:
         raise KorpusHatasi(f"geçersiz kapsam: {kapsam!r} ({'|'.join(KAPSAM_GECERLI)})")
     space = Path(space).expanduser()
     kimlik_p = space / "kimlikler.json"
-    islem = kapsam
-    if kapsam == "oto":
-        islem = "acik" if kimlik_p.is_file() else "tumu"
+    islem = {"oto": "tum", "tumu": "tum"}.get(kapsam, kapsam)
     uyarilar = []
     kimlikler = None
     if islem in ("acik", "yerel"):
@@ -178,17 +202,18 @@ def kapsam_plani(space, kapsam: str = "oto") -> dict:
             disarida = max(0, len(set(eserler) - kapsam_set))
             paylasim = {
                 "kapsam": "acik",
+                "kapsamdaki_eser": len(kapsam_set),
                 "paylasilabilir_eser": len(kapsam_set),
                 "disarida": disarida,
                 "disarida_neden": sirali,
                 "not": PAYLASIM_NOT,
             }
-            kapsam_notu = (f"açık lisanslı eserler (yalnız kullanim=acik; {len(kapsam_set)} eser; "
-                           f"kaynak petekte {disarida} eser kapsam dışı bırakıldı) — "
-                           f"paylaşım için güvenli")
+            kapsam_notu = (f"açık lisanslı eserler (--kapsam acik: yalnız kullanim=acik; {len(kapsam_set)} eser; "
+                           f"kaynak petekte {disarida} eser kapsam dışı bırakıldı)")
         else:
             paylasim = {
                 "kapsam": "yerel",
+                "kapsamdaki_eser": len(kapsam_set),
                 "paylasilabilir_eser": len(kapsam_set),
                 "disarida": 0,
                 "disarida_neden": {},
@@ -197,45 +222,27 @@ def kapsam_plani(space, kapsam: str = "oto") -> dict:
             uyarilar.append("yerel kapsam: kişisel/belirsiz/mevcut eserler dahil — bu kopyayı paylaşmayın")
             kapsam_notu = (f"yerel kopya — tüm eserler ({len(kapsam_set)} eser; kişisel/belirsiz/mevcut dahil); "
                            f"yalnız kendi kullanımınız için")
-    else:  # tumu (kimlikler.json yok ya da açıkça istendi)
+    else:  # tum (varsayılan): tüm eserler; kullanım/lisans etiketi bilgi amaçlı
         cl = space / "cleaned"
         if not cl.is_dir():
             raise KorpusHatasi(f"cleaned klasörü yok: {cl}")
         kapsam_set = {d.name for d in cl.iterdir() if d.is_dir() and (d / f"{d.name}.md").is_file()}
         if not kapsam_set:
             raise KorpusHatasi(f"cleaned içinde eser yok: {cl}")
-        kimlik_p_var = kimlik_p.is_file()
-        if kapsam == "tumu" and kimlik_p_var:
-            try:
-                tum_kim = json.loads(kimlik_p.read_text(encoding="utf-8"))
-            except Exception:
-                tum_kim = None
-            neden = {}
-            if isinstance(tum_kim, dict) and isinstance(tum_kim.get("eserler"), dict):
-                for v in tum_kim["eserler"].values():
-                    if isinstance(v, dict):
-                        k = _fold(v.get("kullanim")) or "bilinmeyen"
-                        if k != "acik":
-                            neden[k] = neden.get(k, 0) + 1
-            paylasim = {
-                "kapsam": "filtre-yok", "paylasilabilir_eser": len(kapsam_set),
-                "disarida": 0, "disarida_neden": neden,
-                "not": ("uyarı: 'tumu' kapsamı istendi — kimlikler.json'daki kullanım filtresi uygulanmadı; "
-                        "bu kopyayı paylaşmadan önce kapsamı kontrol edin. " + PAYLASIM_NOT),
-            }
-            uyarilar.append("tumu kapsamı: paylaşım filtresi uygulanmadı (kimlikler.json'a bakılmadı)")
-            kapsam_notu = (f"tüm eserler ({len(kapsam_set)} eser) — kullanım/lisans filtresi uygulanmadı; "
-                           f"paylaşmadan önce kontrol edin")
-        else:
-            paylasim = {
-                "kapsam": "filtre-yok", "paylasilabilir_eser": len(kapsam_set),
-                "disarida": 0, "disarida_neden": {},
-                "not": ("uyarı: kimlikler.json yok — paylaşım filtresi uygulanamadı; bu korpus tüm eserleri "
-                        "içerir. Paylaşmadan önce kimlikler.json üretin. " + PAYLASIM_NOT),
-            }
-            uyarilar.append("kimlikler.json yok: paylaşım filtresi uygulanmadı (tüm eserler dahil)")
-            kapsam_notu = (f"tüm eserler ({len(kapsam_set)} eser) — kimlikler.json yok, kullanım/lisans "
-                           f"filtresi uygulanmadı; paylaşmadan önce kontrol edin")
+        kimlikler, eserler = _kimlikler_oku(space)
+        if eserler:
+            # kimlikler.json'daki henüz işlenmemiş eserler de kapsamdadır (eksikse hata / --eksikleri-atla)
+            kapsam_set |= {str(s) for s in eserler.keys()}
+        paylasim = {
+            "kapsam": "tum",
+            "kapsamdaki_eser": len(kapsam_set),
+            "paylasilabilir_eser": len(kapsam_set),
+            "disarida": 0,
+            "disarida_neden": {},
+            "not": PAYLASIM_TUM_NOT,
+        }
+        kapsam_notu = (f"tüm eserler ({len(kapsam_set)} eser; kullanım/lisans etiketi bilgi amaçlıdır, "
+                       f"kapsamı sınırlamaz; varsayılan kapsam tum)")
     return {
         "kapsam": paylasim["kapsam"], "islem": islem, "kapsam_set": set(kapsam_set),
         "kimlikler": kimlikler, "paylasim": paylasim, "uyarilar": uyarilar, "kapsam_notu": kapsam_notu,
@@ -580,7 +587,7 @@ def dogrula(petek, kapsam_set: set, yasak_set: set | None = None, skill_metni: s
 # --------------------------------------------------------------------------- #
 # Üretim
 # --------------------------------------------------------------------------- #
-def korpus_uret(space, kapsam: str = "oto", hedef=None, sessiz: bool = False,
+def korpus_uret(space, kapsam: str = KAPSAM_VARSAYILAN, hedef=None, sessiz: bool = False,
                 dogrula_zorunlu: bool = True, eksikleri_atla: bool = False) -> dict:
     """Korpusu üretir (staging → doğrula → atomik yayım + zip). Rapor sözlüğü döner.
 
@@ -616,10 +623,15 @@ def korpus_uret(space, kapsam: str = "oto", hedef=None, sessiz: bool = False,
         uyarilar.append(f"{len(eksik)} eser henüz işlenmedi (cleaned/<eser>/<eser>.md yok); korpusa alınmadı")
         if not kapsam_set:
             raise KorpusHatasi("kapsamdaki eserlerin hiçbiri henüz işlenmemiş (cleaned yok): " + ", ".join(eksik[:5]))
-        plan["paylasim"] = {**plan["paylasim"], "paylasilabilir_eser": len(kapsam_set)}
-        plan["kapsam_notu"] = (f"açık lisanslı eserler (yalnız kullanim=acik; {len(kapsam_set)} eser korpusa alındı; "
-                               f"{len(eksik)} eser henüz işlenmedi, korpusa alınmadı; kaynak petekte "
-                               f"{plan['paylasim'].get('disarida', 0)} eser kapsam dışı) — paylaşım için güvenli")
+        plan["paylasim"] = {**plan["paylasim"], "kapsamdaki_eser": len(kapsam_set),
+                            "paylasilabilir_eser": len(kapsam_set)}
+        if plan["kapsam"] == "acik":
+            plan["kapsam_notu"] = (f"açık lisanslı eserler (--kapsam acik: yalnız kullanim=acik; {len(kapsam_set)} eser "
+                                   f"korpusa alındı; {len(eksik)} eser henüz işlenmedi, korpusa alınmadı; kaynak petekte "
+                                   f"{plan['paylasim'].get('disarida', 0)} eser kapsam dışı)")
+        else:
+            plan["kapsam_notu"] = (f"tüm eserler ({len(kapsam_set)} eser korpusa alındı; {len(eksik)} eser henüz "
+                                   f"işlenmedi, korpusa alınmadı; kullanım/lisans etiketi bilgi amaçlıdır)")
     elif eksik:
         raise KorpusHatasi("kaynak petek eksik: cleaned/<eser>/<eser>.md yok: " + ", ".join(eksik[:5]))
     meta_k = space / "index" / "vector" / "_all.meta.jsonl"
@@ -693,9 +705,10 @@ def korpus_uret(space, kapsam: str = "oto", hedef=None, sessiz: bool = False,
              f"# KOVAN korpus kopyası — kaynak petek: {slug}\nslug: {slug}\ntitle: \"{baslik_y}\"\n")
 
         # 6) standart space paketi (manifest, toc, entity_index, space_map, SPACE_GUIDE, README)
-        # NOT: kimlikler.json bu adımdan SONRA yazılır — space_pack kendi paylaşım filtresini uygulamasın
-        # (kapsam filtresi zaten yukarıda uygulandı; ör. 'yerel' kapsamda kişisel eserler dışlanmasın).
-        sp = subprocess.run([sys.executable, str(_SCRIPT_DIZINI / "space_pack.py"), str(tmp_hedef)],
+        # NOT: kimlikler.json bu adımdan SONRA yazılır — space_pack kendi kapsam filtresini uygulamasın
+        # (kapsam filtresi zaten yukarıda uygulandı; paket varsayılanı tum, cleande'da yalnız kapsam içi eserler var).
+        sp = subprocess.run([sys.executable, str(_SCRIPT_DIZINI / "space_pack.py"), str(tmp_hedef),
+                             "--kapsam", "tum"],
                             capture_output=True, text=True, encoding="utf-8", errors="replace",
                             env=_sub_env(), timeout=900)
         if sp.returncode != 0:
@@ -994,8 +1007,9 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
         description="KOVAN — indirilebilir ajan korpusu (SKILL.md + <slug>-korpus/ → .zip; stdlib).")
     ap.add_argument("--space", required=True, help="kaynak petek klasörü")
-    ap.add_argument("--kapsam", default="oto", choices=list(KAPSAM_GECERLI),
-                    help="oto (varsayılan: kimlikler.json varsa acik, yoksa tumu) | acik | yerel | tumu")
+    ap.add_argument("--kapsam", default=KAPSAM_VARSAYILAN, choices=list(KAPSAM_GECERLI),
+                    help="tum (varsayılan): tüm eserler (kullanım/lisans etiketi bilgi amaçlı) | "
+                         "acik (eski: yalnız kullanim=acik) | yerel | tumu/oto (tum ile aynı)")
     ap.add_argument("--hedef", default=None, help="korpus çıktı kökü (varsayılan: <petek>/outputs/korpus; "
                                                    "KOVAN_KORPUS_DIR)")
     ap.add_argument("--dogrula", action="store_true", help="doğrulamayı ayrıca yazdır (üretimde zaten zorunlu)")

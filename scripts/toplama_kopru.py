@@ -1,18 +1,22 @@
 # -*- coding: utf-8 -*-
-"""Collecting için ek yasal kaynak köprüsü (DOAJ, HuggingFace Papers, Crossref, Europe PMC, DataCite,
-Gutendex + anahtar varsa OpenAlex).
+"""Collecting için ek yasal kaynak köprüsü (DOAJ, HuggingFace Papers + CLI motorunun tüm adaptörleri).
 
 Yeni kaynak toplama motorunun adaptörlerini (kaynak_toplama) Collecting'in kaynak
 sözleşmesine uyarlar:  (ad, açıklama, ara_fn, izinli_sunucular, bekleme)
 ara_fn(sorgu, getir) → Collecting aday sözlükleri (toplama._aday şeması + izinli_hostlar).
 
-Kaynaklar:
-  - DOAJ (anahtarsız): hakemli açık erişim dergi makaleleri; PDF bağlantısı yayıncı
+Kaynaklar (S-4 — panel = CLI motorunun kapsamı):
+  - DOAJ (anahtarsız, özel köprü): hakemli açık erişim dergi makaleleri; PDF bağlantısı yayıncı
     sunucusunda olabilir → aday bazlı `izinli_hostlar`.
   - HuggingFace Papers (anahtarsız): https://huggingface.co/api/papers/search ile
     topluluk oylamalı arXiv makaleleri; PDF arxiv.org'dan indirilir (lisans arXiv OAI).
-  - Crossref, Europe PMC, DataCite, Gutendex (anahtarsız; `adaptor_arama` genel köprüsü):
-    CLI motorunun adaptörleri Collecting'e bağlanır; açık dosya adayı yoksa aday üretilmez.
+  - kaynak_toplama.adaptorler.ADAPTORLER (registry dinamik dolaşılır; `adaptor_arama` genel köprüsü):
+    Crossref, arXiv, Europe PMC, Open Library, Internet Archive, Zenodo, DataCite, PubMed, Gutendex
+    ve Ajan 1'in eklediği yeni adaptörler (OAPEN/DOAB, Wikisource, Figshare, Dryad, OSF…) Collecting'e
+    bağlanır; açık dosya adayı yoksa aday üretilmez. Ayrı ele alınanlar atlanır: OpenAlex (aşağıda),
+    bioRxiv (tarih aralığı), HathiTrust (kimlikle arama) ve DOAJ (yukarıdaki özel köprü).
+    Anahtar gerektirenler (CORE_API_KEY, S2_API_KEY/SEMANTIC_SCHOLAR_API_KEY, GOOGLE_BOOKS_API_KEY)
+    yalnız ilgili ortam değişkeni doluysa eklenir.
   - OpenAlex (yalnız OPENALEX_API_KEY ortamda doluysa): content.openalex.org PDF'leri
     ve best_oa_location PDF'leri. İndirme sırasında content.openalex.org için api_key
     toplama.py tarafından eklenir (aday URL'sinde anahtar tutulmaz).
@@ -25,12 +29,12 @@ from __future__ import annotations
 
 import hashlib
 import html
-import importlib
 import ipaddress
 import json
 import os
 import re
 import socket
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -175,7 +179,11 @@ class _KopruAyarlar:
 
 
 class _GetirIstemci:
-    """Kaynak toplama adaptörlerine Collecting'in getir(url) fonksiyonunu json istemcisi gibi sunar."""
+    """Kaynak toplama adaptörlerine Collecting'in getir(url) fonksiyonunu json/metin istemcisi gibi sunar.
+
+    Adaptörler `istemci.json/metin(url, headers=…, timeout=…, deneme=…)` çağırır; Collecting'in getir'i
+    tek parametreli olabildiğinden kw'lar yok sayılır (tekrar/deneme Collecting'in kaynak düzeyinde yapılır).
+    """
 
     def __init__(self, getir):
         self._getir = getir
@@ -183,6 +191,17 @@ class _GetirIstemci:
 
     def json(self, url, **_kw):
         return json.loads(self._getir(url))
+
+    def metin(self, url, **_kw):
+        return self._getir(url)
+
+    @staticmethod
+    def _uyku(sn):
+        # arXiv gibi ardışık istekler arasında bekleme isteyen adaptörler için (nazik kullanım).
+        try:
+            time.sleep(max(0.0, min(float(sn or 0), 5.0)))
+        except Exception:
+            pass
 
 
 def adaptor_arama(adaptor_sinifi, site: str):
@@ -221,20 +240,53 @@ def adaptor_arama(adaptor_sinifi, site: str):
     return ara
 
 
+# Köprüde ayrı ele alınan adaptörler: OpenAlex (anahtarlı özel ara_openalex), bioRxiv (tarih aralığı),
+# HathiTrust (kimlikle arama) ve DOAJ (yukarıdaki özel ara_doaj köprüsü; dinamik listede tekrar etmesin).
+_KOPRU_DISI = frozenset({"openalex", "biorxiv", "hathitrust", "doaj"})
+
+# Anahtar gerektiren adaptörler: yalnız ilgili ortam değişkeni (ortam ya da runtime/.env) doluysa eklenir.
+_ANAHTAR_GEREKEN = {
+    "core": ("CORE_API_KEY",),
+    "semanticscholar": ("S2_API_KEY", "SEMANTIC_SCHOLAR_API_KEY"),
+    "googlebooks": ("GOOGLE_BOOKS_API_KEY",),
+}
+
+
+def _anahtari_var(ad: str) -> bool:
+    """Adaptör anahtar istiyorsa ilgili ortam değişkenlerinden biri dolu mu? (anahtarsızlar → True)"""
+    gerekli = _ANAHTAR_GEREKEN.get(str(ad or "").lower())
+    if not gerekli:
+        return True
+    return any(bool(_env_deger(degisken)) for degisken in gerekli)
+
+
 def _ek_adaptor_kaynaklari() -> list[tuple]:
-    """CLI motorunun anahtarsız çalışan P0/P1 adaptörlerini Collecting'e ekler (Crossref, Europe PMC, DataCite, Gutendex)."""
+    """CLI motorunun (kaynak_toplama.adaptorler.ADAPTORLER) köprüye uygun tüm adaptörlerini Collecting'e ekler.
+
+    Registry dinamik dolaşılır: CLI'ye eklenen yeni adaptörler (OAPEN/DOAB, Wikisource, Figshare, Dryad, OSF…)
+    panelde kendiliğinden gelir. `_KOPRU_DISI` (openalex, biorxiv, hathitrust, doaj) atlanır; anahtar
+    gerektirenler (`_ANAHTAR_GEREKEN`: core, semanticscholar, googlebooks) yalnız anahtar varsa eklenir.
+    Sıra registry sırasıdır; kaynak adı adaptörün Türkçe adıdır (`ad_tr`).
+    """
+    try:
+        from kaynak_toplama import adaptorler as adp
+        registry = getattr(adp, "ADAPTORLER", None) or {}
+    except Exception:
+        return []
     out = []
-    for modul, sinif_adi, site, aciklama in (
-            ("crossref", "CrossrefAdaptor", "Crossref", "DOI metadata + açık lisanslı yayıncı PDF bağlantıları"),
-            ("europepmc", "EuropePmcAdaptor", "Europe PMC", "Biyomedikal/yaşam bilimi makaleleri (JATS tam metin / OA PDF)"),
-            ("datacite", "DataCiteAdaptor", "DataCite", "Veri seti/yazılım/rapor DOI metadata'sı (PDF bağlantısı)"),
-            ("gutendex", "GutendexAdaptor", "Gutendex", "Kamu malı klasik kitaplar (TXT/EPUB/PDF)")):
+    for ad, adaptor in list(registry.items()):
+        ad = str(ad or "").lower()
+        if not ad or ad in _KOPRU_DISI:
+            continue
+        if not _anahtari_var(ad):
+            continue
         try:
-            mod = importlib.import_module(f"kaynak_toplama.adaptorler.{modul}")
-            sinif = getattr(mod, sinif_adi)
+            site = str(getattr(adaptor, "ad_tr", "") or ad)
+            aciklama = str(getattr(adaptor, "aciklama", "") or site)
+            fn = adaptor_arama(adaptor.__class__, site)
         except Exception:
             continue
-        out.append((site, aciklama, adaptor_arama(sinif, site), (), 0.3))
+        out.append((site, aciklama, fn, (), 0.3))
     return out
 
 
@@ -349,10 +401,9 @@ def ara_huggingface(sorgu: str, getir):
 def kaynaklar() -> list[tuple]:
     """Collecting KAYNAKLAR listesine eklenecek ek kaynak demetleri.
 
-    DOAJ + HuggingFace (özel köprü) + CLI motorunun anahtarsız adaptörleri (Crossref, Europe PMC, DataCite,
-    Gutendex) + OPENALEX_API_KEY varsa OpenAlex. Böylece panel Collecting, CLI motorunun 16 adaptöründen
-    anahtarsız çalışabilen P0/P1 kaynaklarını da tarar (29 Aralık 2026 analizi: 15 adaptör panelden hiç
-    kullanılamıyordu).
+    Sıra: DOAJ + HuggingFace (özel köprü) → CLI motorunun dinamik adaptör listesi (registry sırası;
+    anahtar gerektirenler yalnız anahtar varsa) → OPENALEX_API_KEY varsa OpenAlex. Böylece panel
+    Collecting, CLI motorunun tüm uygun adaptörlerini tarar (S-4; özel: openalex, biorxiv, hathitrust, doaj).
     """
     out = [("DOAJ", "Hakemli açık erişim dergi makaleleri (PDF)", ara_doaj, (), 0.3),
            ("HuggingFace", "HuggingFace Papers: topluluk oylamalı arXiv makaleleri (PDF)", ara_huggingface, (), 0.3)]

@@ -2,9 +2,10 @@
 """Adaptör kayıt defteri ve paralel arama orkestrasyonu.
 
 Yalnız YASAL kaynaklar. Gölge/korsan kaynak adaptörü yoktur; kara_liste ile engellenir.
-Varsayılan kaynaklar = P0 listesi (openalex, crossref, arxiv, europepmc, doaj, openlibrary,
-archive, zenodo, datacite). P1 adaptörler --kaynak ile açılır. "hepsi" bütün (özel olmayan)
-adaptörleri dener.
+D27/D29 (29 Ara 2026): lisans bilgi amaçlıdır; varsayılan kaynak listesi = TÜM adaptörler
+(VARSAYILAN_KAYNAKLAR = list(ADAPTORLER), 21 adaptör). P0/P1/P2 yalnız öncelik sırasıdır.
+"hepsi"/"all" da tüm adaptörleri döndürür; özel adaptörler (biorxiv, hathitrust) parametre
+verilmeden ağa çıkmadan hata + ipucu döndürür.
 """
 from __future__ import annotations
 
@@ -30,18 +31,27 @@ from .biorxiv import BiorxivAdaptor
 from .googlebooks import GoogleBooksAdaptor
 from .gutendex import GutendexAdaptor
 from .hathitrust import HathiTrustAdaptor
+from .oapen_doab import OapenDoabAdaptor
+from .wikisource import WikisourceAdaptor
+from .figshare import FigshareAdaptor
+from .dryad import DryadAdaptor
+from .osf import OsfAdaptor
 
+# Öncelik grupları (yalnız sıralama/etiket bilgisi; varsayılan = tümü).
 P0_KAYNAKLAR = ["openalex", "crossref", "arxiv", "europepmc", "doaj", "openlibrary", "archive", "zenodo", "datacite"]
 P1_KAYNAKLAR = ["pubmed", "core", "semanticscholar", "biorxiv", "googlebooks", "gutendex", "hathitrust"]
-VARSAYILAN_KAYNAKLAR = list(P0_KAYNAKLAR)
+P2_KAYNAKLAR = ["oapen_doab", "wikisource", "figshare", "dryad", "osf"]
 
 _ADAPTOR_LISTESI = [
     OpenAlexAdaptor(), CrossrefAdaptor(), ArxivAdaptor(), EuropePmcAdaptor(), DoajAdaptor(),
     OpenLibraryAdaptor(), ArchiveAdaptor(), ZenodoAdaptor(), DataCiteAdaptor(),
     PubMedAdaptor(), CoreAdaptor(), SemanticScholarAdaptor(), BiorxivAdaptor(),
     GoogleBooksAdaptor(), GutendexAdaptor(), HathiTrustAdaptor(),
+    OapenDoabAdaptor(), WikisourceAdaptor(), FigshareAdaptor(), DryadAdaptor(), OsfAdaptor(),
 ]
 ADAPTORLER: dict[str, Adaptor] = {a.ad: a for a in _ADAPTOR_LISTESI}
+# D29: varsayılan = tüm adaptörler (21). P0/P1/P2 yalnız öncelik bilgisidir.
+VARSAYILAN_KAYNAKLAR = list(ADAPTORLER)
 
 ALIASES = {
     "s2": "semanticscholar", "semantic": "semanticscholar", "semanticscholar": "semanticscholar",
@@ -53,6 +63,9 @@ ALIASES = {
     "arxiv": "arxiv", "crossref": "crossref", "openalex": "openalex", "doaj": "doaj",
     "zenodo": "zenodo", "datacite": "datacite", "pubmed": "pubmed", "core": "core",
     "biorxiv": "biorxiv", "medrxiv": "biorxiv", "hathitrust": "hathitrust", "hathi": "hathitrust",
+    "ws": "wikisource", "wikisource": "wikisource",
+    "figshare": "figshare", "dryad": "dryad", "osf": "osf",
+    "oapen": "oapen_doab", "doab": "oapen_doab", "oapen_doab": "oapen_doab", "oapen/doab": "oapen_doab",
 }
 _ALL_WORDS = {"hepsi", "all", "tumu", "tümü"}
 
@@ -60,7 +73,8 @@ _ALL_WORDS = {"hepsi", "all", "tumu", "tümü"}
 def adaptor_sec(kaynaklar=None, hepsi: bool = False) -> list[Adaptor]:
     """Kaynak adı listesi → adaptör nesneleri (sıra korunur, tekrar yok).
 
-    kaynaklar None → P0 varsayılanları. "hepsi"/"all" → özel olmayan tüm adaptörler.
+    kaynaklar None → tüm adaptörler (VARSAYILAN_KAYNAKLAR = ADAPTORLER). "hepsi"/"all" → tüm adaptörler
+    (özel adaptörler dahil; parametresiz özel adaptör ağa çıkmadan hata + ipucu döndürür).
     """
     if kaynaklar is None:
         adlar = list(VARSAYILAN_KAYNAKLAR)
@@ -73,8 +87,8 @@ def adaptor_sec(kaynaklar=None, hepsi: bool = False) -> list[Adaptor]:
             if not t:
                 continue
             if t in _ALL_WORDS or hepsi:
-                for ad, a in ADAPTORLER.items():
-                    if not a.ozel and ad not in adlar:
+                for ad in ADAPTORLER:
+                    if ad not in adlar:
                         adlar.append(ad)
                 continue
             ad = ALIASES.get(t, t)
@@ -131,5 +145,5 @@ def hepsini_ara(sorgu, adaptorler: list[Adaptor], istemci, isci: int | None = No
         return list(ex.map(_bir, adaptorler))
 
 
-__all__ = ["Adaptor", "AdaptorSonucu", "ADAPTORLER", "ALIASES", "P0_KAYNAKLAR", "P1_KAYNAKLAR",
+__all__ = ["Adaptor", "AdaptorSonucu", "ADAPTORLER", "ALIASES", "P0_KAYNAKLAR", "P1_KAYNAKLAR", "P2_KAYNAKLAR",
            "VARSAYILAN_KAYNAKLAR", "adaptor_sec", "adaptor_listesi", "hepsini_ara"]

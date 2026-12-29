@@ -814,18 +814,34 @@
   "ad": "OAPEN / DOAB",
   "kategori": "açık erişim kitap",
   "oncelik": "P2",
-  "durum": "planned",
-  "son_dogrulama": "29 Aralık 2026 analizi: plan §0 ve §4.2'de geçiyor; adaptör henüz yazılmadı (P2).",
+  "durum": "active",
+  "son_dogrulama": "2026-12-29 canlı: GET https://library.oapen.org/oai/request?verb=ListRecords&metadataPrefix=oai_dc → 200; yerel süzgeç 'open' → 2 kayıt (completeListSize ~60.3k). GET https://directory.doabooks.org/oai/request?verb=ListRecords&metadataPrefix=oai_dc → 200 (tam sayfa, ~455 KB); 'open' → 2 kayıt (completeListSize ~131.9k; ilk kayıtlarda PDF adayı). Not: set=doabooks HTTP 200 ama OAI gövdesi 'No matches for the query' → varsayılan set yok; DSpace REST 404/403.",
   "kaynak_url": "https://library.oapen.org",
-  "aciklama": "Açık erişimli akademik kitaplar (OAPEN/DOAB); PDF/EPUB bağlantıları",
+  "aciklama": "Açık erişimli akademik kitaplar (OAPEN + DOAB); OAI-PMH ListRecords + yerel başlık/özet süzgeci",
   "api": [
    {
     "yontem": "GET",
-    "url": "https://library.oapen.org/oai/request?verb=ListRecords&metadataPrefix=oai_dc",
+    "url": "https://library.oapen.org/oai/request",
     "parametreler": [
-     "(plan) OAI-PMH; uç nokta canlı doğrulanmadan etkinleştirilmez"
+     "verb=ListRecords",
+     "metadataPrefix=oai_dc",
+     "from / until (opsiyonel, oapen_from/oapen_until)",
+     "set (opsiyonel, oapen_set)",
+     "resumptionToken (sonraki sayfalar)"
     ],
-    "not": "Plan §4.4.7; DOAB için directory.doabooks.org. Uygulanmadı."
+    "not": "OAPEN OAI-PMH; yanıt XML (OAI-PMH + oai_dc: dc:title/creator/date/type/description/subject/rights/identifier). Anahtar kelime araması yoktur; sorgu kelimeleri başlık+özet+konu üzerinde YERELDE süzülür."
+   },
+   {
+    "yontem": "GET",
+    "url": "https://directory.doabooks.org/oai/request",
+    "parametreler": [
+     "verb=ListRecords",
+     "metadataPrefix=oai_dc",
+     "from / until (opsiyonel)",
+     "set (varsayılan YOK; istenirse doab_set)",
+     "resumptionToken (sonraki sayfalar)"
+    ],
+    "not": "DOAB OAI-PMH; set=doabooks canlıda 'No matches' verdiği için varsayılan set yoktur. Ek: oapen_kaynak = ikisi (varsayılan) | oapen | doab; oapen_maks_sayfa (varsayılan 1, en çok 20)."
    }
   ],
   "auth": {
@@ -834,23 +850,33 @@
    "baslik": null,
    "not": "API anahtarı yok."
   },
-  "kota_notu": "Uygulanmadı — P2 yol haritası (bkz. analiz_5ajan/00_MASTER_RAPOR.md).",
+  "kota_notu": "Anahtarsız; OAI-PMH sayfa başına ~10 kayıt; en fazla oapen_maks_sayfa sayfa (varsayılan 1); 24 saat önbellek; 15-40 sn zaman aşımı, 2 deneme.",
   "tam_metin": {
    "formatlar": [
     "pdf",
     "epub"
    ],
-   "adaylar": [],
-   "not": "Adaptör yok; aday üretilmiyor."
+   "adaylar": [
+    "dc:identifier https://... ve yol .pdf ile bitiyorsa → pdf, acik=true, saglayici=oapen_doab",
+    "dc:identifier https://... ve yol .epub ile bitiyorsa → epub, acik=true, saglayici=oapen_doab"
+   ],
+   "not": "OAI-PMH oai_dc çoğu kayıtta yalnız handle sayfası verir; dosya adayı ancak tanımlayıcı doğrudan .pdf/.epub ise eklenir, aksi hâlde künye kalır."
   },
-  "lisans_notu": "Yayıncı OA lisansı (CC/PD) → L1-L7.",
+  "lisans_notu": "dc:rights → lisans_birlestir (CC/PD tanınırsa SPDX; ör. CC BY 4.0 → CC-BY-4.0, CC BY-NC 4.0 → ticari_izni=False). dc:rights yoksa lisans boş → politika belirsiz/bilinmiyor (D27: etiket bilgi, indirme engeli değil). acik_erisim=true.",
   "ozel": false,
   "ipuclari": [
-   "Planda var, kodda yok (P2): OAPEN/DOAB adaptörü henüz yazılmadı."
+   "OAI-PMH'da anahtar kelime araması yok: ilk sayfa(lar) yerelde süzüldü; oapen_maks_sayfa artırın veya from/until verin.",
+   "DOAB'da set=doabooks canlıda kayıt döndürmüyor ('No matches'); set vermeyin (varsayılan) veya doab_set deneyin.",
+   "0 kayıt + ipucu: sayfa başında eşleşme yok — oapen_maks_sayfa artır veya daha yaygın bir kelime kullan."
   ],
-  "testler": [],
+  "testler": [
+   "tests/test_kaynak_yeni_adaptorler.py",
+   "tests/test_kaynak_canli.py"
+  ],
   "kaynakca": [
-   "docs/kaynak_toplama_entegrasyon_plani.md §4.2, §4.4.7"
+   "scripts/kaynak_toplama/adaptorler/oapen_doab.py",
+   "tests/fixtures/kaynak_toplama/oapen_listrecords.xml",
+   "tests/fixtures/kaynak_toplama/doab_listrecords.xml"
   ]
  },
  {
@@ -858,19 +884,32 @@
   "ad": "Wikisource",
   "kategori": "kamu malı metin",
   "oncelik": "P2",
-  "durum": "planned",
-  "son_dogrulama": "29 Aralık 2026 analizi: plan §0 ve §4.4'te geçiyor; adaptör henüz yazılmadı (P2).",
+  "durum": "active",
+  "son_dogrulama": "2026-12-29 canlı: GET https://en.wikisource.org/w/api.php?action=query&list=search&srsearch=microplastics&format=json&srlimit=2 → 200, 2 kayıt (totalhits 3; ilk kayıt 'Marine Eco-Environmental Protection in China', dil en, lisans CC BY-SA, txt adayı action=raw).",
   "kaynak_url": "https://wikisource.org",
-  "aciklama": "Kamu malı / serbest lisanslı metinler (MediaWiki API)",
+  "aciklama": "Kamu malı / serbest lisanslı metinler (MediaWiki API; dil --dil, varsayılan en)",
   "api": [
    {
     "yontem": "GET",
-    "url": "https://<dil>.wikisource.org/w/api.php?action=query&list=search",
+    "url": "https://<dil>.wikisource.org/w/api.php",
     "parametreler": [
+     "action=query",
+     "list=search",
      "srsearch: arama ifadesi",
-     "(plan) action=parse ile metin çıkarma"
+     "format=json",
+     "srlimit: 1-50 (adaptör min(kalan, 50))",
+     "srprop=snippet|wordcount|timestamp"
     ],
-    "not": "Plan §4.4.9; dil uç noktası seçilir. Uygulanmadı."
+    "not": "Yanıt JSON: query.search[] (ns, title, pageid, snippet, wordcount, timestamp), query.searchinfo.totalhits. ns=0 (ana ad alanı) dışındaki sayfalar atlanır. Dil kodu doğrulanır (geçersizse en)."
+   },
+   {
+    "yontem": "GET",
+    "url": "https://<dil>.wikisource.org/w/index.php",
+    "parametreler": [
+     "title: sayfa adı (boşluk → _)",
+     "action=raw"
+    ],
+    "not": "Sayfanın vikimetni (UTF-8 txt adayı, acik=true, saglayici=wikisource); indirilince gelen/<id>.txt olarak teslim edilir. Alternatif: action=query&prop=extracts&explaintext=1&pageids=<id>."
    }
   ],
   "auth": {
@@ -879,23 +918,30 @@
    "baslik": null,
    "not": "API anahtarı yok."
   },
-  "kota_notu": "Uygulanmadı — P2 yol haritası.",
+  "kota_notu": "Anahtarsız; MediaWiki API; srlimit 1-50; 6 saat önbellek; 10-30 sn zaman aşımı, 2 deneme; 429'da yavaşla.",
   "tam_metin": {
    "formatlar": [
-    "txt",
-    "html"
+    "txt"
    ],
-   "adaylar": [],
-   "not": "Adaptör yok."
+   "adaylar": [
+    "https://<dil>.wikisource.org/w/index.php?title=<sayfa>&action=raw → txt, acik=true, saglayici=wikisource"
+   ],
+   "not": "Sayfa vikimetni UTF-8 metin olarak iner (txt doğrulaması: boş değil, HTML değil)."
   },
-  "lisans_notu": "Kamu malı / CC BY-SA → L1/L3.",
+  "lisans_notu": "Wikimedia metni CC BY-SA 4.0 (lisans_birlestir → CC-BY-SA-4.0, acik_erisim=true); eski eserler kamu malı olabilir. D27: lisans etiketi bilgi amaçlıdır.",
   "ozel": false,
   "ipuclari": [
-   "Planda var, kodda yok (P2): Wikisource adaptörü henüz yazılmadı."
+   "Dil uç noktası: --dil tr|en|de...; geçersiz dil kodunda en kullanılır.",
+   "429: istek sınırı — --limit düşür veya birkaç saniye sonra tekrar dene.",
+   "Tür filtresi: yalnız text/other türleri kabul edilir; article vb. istenirse ağa çıkmadan boş döner."
   ],
-  "testler": [],
+  "testler": [
+   "tests/test_kaynak_yeni_adaptorler.py",
+   "tests/test_kaynak_canli.py"
+  ],
   "kaynakca": [
-   "docs/kaynak_toplama_entegrasyon_plani.md §4.4.9"
+   "scripts/kaynak_toplama/adaptorler/wikisource.py",
+   "tests/fixtures/kaynak_toplama/wikisource_search.json"
   ]
  },
  {
@@ -903,19 +949,20 @@
   "ad": "Figshare",
   "kategori": "araştırma verisi",
   "oncelik": "P2",
-  "durum": "planned",
-  "son_dogrulama": "29 Aralık 2026 analizi: plan §0 ve §4.4.10'da geçiyor; adaptör henüz yazılmadı (P2).",
+  "durum": "active",
+  "son_dogrulama": "2026-12-29 canlı: POST https://api.figshare.com/v2/articles/search {search_for:'microplastics', page_size:2} → 200, 2 kayıt (~0,4 sn; ilk kayıt 'Data and code for: Socioeconomic and hydrodynamic controls on microplastic expor…', doi 10.6084/m9.figshare.35493172.v1, dataset, 2026).",
   "kaynak_url": "https://figshare.com",
-  "aciklama": "Araştırma verisi / yazılım / poster metadata'sı (P2)",
+  "aciklama": "Araştırma verisi / yazılım / makale / poster metadata'sı (POST arama)",
   "api": [
    {
     "yontem": "POST",
     "url": "https://api.figshare.com/v2/articles/search",
     "parametreler": [
-     "search_for",
-     "page_size"
+     "gövde JSON: search_for = arama ifadesi",
+     "gövde JSON: page_size = 1-50 (adaptör min(kalan, 50))",
+     "Content-Type: application/json"
     ],
-    "not": "Plan §4.4.10; uç nokta canlı doğrulanmadan etkinleştirilmez."
+    "not": "HttpIstemci.istek(govde=dict) JSON gövdesini POST eder. Yanıt JSON listedir: id, title, doi, url_public_html, url, published_date, defined_type_name/type_name, is_public, is_embargoed, tags. Toplam sayısı yanıtta yoktur (toplam=None)."
    }
   ],
   "auth": {
@@ -924,20 +971,26 @@
    "baslik": null,
    "not": "API anahtarı yok (arama için)."
   },
-  "kota_notu": "Uygulanmadı — P2 yol haritası.",
+  "kota_notu": "Anahtarsız; POST arama; page_size 1-50; 10-30 sn zaman aşımı, 2 deneme; 429'da yavaşla.",
   "tam_metin": {
    "formatlar": [],
    "adaylar": [],
-   "not": "v1'de yalnız metadata planlanıyor."
+   "not": "Arama yanıtında dosya listesi gelmez. `GET https://api.figshare.com/v2/articles/{id}` yanıtındaki files[] (name, download_url, size, mimetype) ileride PDF/EPUB/TXT/XML adayı olarak eklenebilir (v1: künye + sayfa bağlantısı)."
   },
-  "lisans_notu": "Kayıt lisansına göre L1-L13.",
+  "lisans_notu": "Arama yanıtı lisans alanı vermez → lisans boş (politika belirsiz/bilinmiyor etiketi). is_public=true → acik_erisim=true; is_embargoed=true → acik_erisim=null + erisim_ipucu=onizleme. D27: etiket bilgi amaçlıdır.",
   "ozel": false,
   "ipuclari": [
-   "Planda var, kodda yok (P2)."
+   "429: istek sınırı — --limit düşür veya biraz bekleyip tekrar dene.",
+   "400/422: arama gövdesi reddedildi — sorguyu sadeleştir.",
+   "Tür eşlemesi: Dataset→dataset, Journal contribution/Conference contribution→article, Preprint→preprint, Book→book, Chapter→book_chapter, Thesis→thesis, Software→software."
   ],
-  "testler": [],
+  "testler": [
+   "tests/test_kaynak_yeni_adaptorler.py",
+   "tests/test_kaynak_canli.py"
+  ],
   "kaynakca": [
-   "docs/kaynak_toplama_entegrasyon_plani.md §4.4.10"
+   "scripts/kaynak_toplama/adaptorler/figshare.py",
+   "tests/fixtures/kaynak_toplama/figshare_search.json"
   ]
  },
  {
@@ -945,19 +998,19 @@
   "ad": "Dryad",
   "kategori": "araştırma verisi",
   "oncelik": "P2",
-  "durum": "planned",
-  "son_dogrulama": "29 Aralık 2026 analizi: plan §0 ve §4.4.10'da geçiyor; adaptör henüz yazılmadı (P2).",
+  "durum": "active",
+  "son_dogrulama": "2026-12-29 canlı: GET https://datadryad.org/api/v2/search?q=microplastics&per_page=2 → 200, 2 kayıt, total 84 (~0,9 sn; ilk kayıt 'uFTIR test spectra for known synthetic and natural materials', doi 10.5061/dryad.f1vhhmh59, 2024, lisans CC0 1.0).",
   "kaynak_url": "https://datadryad.org",
-  "aciklama": "Araştırma verisi metadata'sı (P2)",
+  "aciklama": "Araştırma verisi metadata'sı (veri seti DOI, yazar, lisans)",
   "api": [
    {
     "yontem": "GET",
     "url": "https://datadryad.org/api/v2/search",
     "parametreler": [
-     "q",
-     "per_page"
+     "q: arama ifadesi",
+     "per_page: 1-50 (adaptör min(kalan, 50))"
     ],
-    "not": "Plan §4.4.10; uç nokta canlı doğrulanmadan etkinleştirilmez."
+    "not": "Yanıt JSON: total, _embedded[\"stash:datasets\"][] → id, identifier (doi:...), title, authors[{firstName,lastName}], abstract, keywords[], publishedDate, license, _links{}. 6 saat önbellek."
    }
   ],
   "auth": {
@@ -966,20 +1019,25 @@
    "baslik": null,
    "not": "API anahtarı yok (arama için)."
   },
-  "kota_notu": "Uygulanmadı — P2 yol haritası.",
+  "kota_notu": "Anahtarsız; per_page 1-50; 10-30 sn zaman aşımı, 2 deneme; 429/503'te yavaşla.",
   "tam_metin": {
    "formatlar": [],
    "adaylar": [],
-   "not": "v1'de yalnız metadata planlanıyor."
+   "not": "Arama yanıtında dosya listesi yoktur; veri dosyaları Dryad API'de versiyon dosya ucu üzerinden gelir (v1: künye + DOI bağlantısı)."
   },
-  "lisans_notu": "Kayıt lisansına göre L1-L13.",
+  "lisans_notu": "license metni → lisans_birlestir ('CC0 1.0 Universal' → CC0-1.0 / kamu_mali; 'CC BY 4.0' → CC-BY-4.0); acik_erisim=true. D27: etiket bilgi.",
   "ozel": false,
   "ipuclari": [
-   "Planda var, kodda yok (P2)."
+   "429/503: Dryad geçici hata/istek sınırı — biraz bekleyip tekrar dene veya --limit düşür.",
+   "Veri seti DOI'leri 10.5061/dryad... biçimindedir; DataCite kaynaklı aynı DOI tekilleştirmede birleşir."
   ],
-  "testler": [],
+  "testler": [
+   "tests/test_kaynak_yeni_adaptorler.py",
+   "tests/test_kaynak_canli.py"
+  ],
   "kaynakca": [
-   "docs/kaynak_toplama_entegrasyon_plani.md §4.4.10"
+   "scripts/kaynak_toplama/adaptorler/dryad.py",
+   "tests/fixtures/kaynak_toplama/dryad_search.json"
   ]
  },
  {
@@ -987,19 +1045,19 @@
   "ad": "OSF",
   "kategori": "araştırma verisi",
   "oncelik": "P2",
-  "durum": "planned",
-  "son_dogrulama": "29 Aralık 2026 analizi: plan §0 ve §4.4.10'da geçiyor; adaptör henüz yazılmadı (P2).",
+  "durum": "active",
+  "son_dogrulama": "2026-12-29 canlı: GET https://api.osf.io/v2/nodes/?filter[title]=microplastics&page[size]=2 → 200, 2 kayıt (~1,5 sn; ilk kayıt 'Microplastics and Nanoplastics as Neglected Occupational Hazards: A Scoping Revi…', https://osf.io/xt5q4/, 2026). /v2/search 404 (kullanılmaz); meta.total yanıtta yok (toplam=None).",
   "kaynak_url": "https://osf.io",
-  "aciklama": "OSF proje/depo metadata'sı (P2)",
+  "aciklama": "OSF proje/depo metadata'sı (başlık süzgeci; dosya listesi ayrı uç)",
   "api": [
    {
     "yontem": "GET",
     "url": "https://api.osf.io/v2/nodes/",
     "parametreler": [
-     "filter[title]",
-     "page[size]"
+     "filter[title]: arama ifadesi (başlık süzgeci)",
+     "page[size]: 1-50 (adaptör min(kalan, 50))"
     ],
-    "not": "Plan §4.4.10; uç nokta canlı doğrulanmadan etkinleştirilmez."
+    "not": "Yanıt JSON: data[] → id, attributes{title, description, category, date_created, public}, links{html}, relationships{files{links{related{href}}}}; meta.total varsa toplam. 15-30 sn zaman aşımı, 2 deneme."
    }
   ],
   "auth": {
@@ -1008,23 +1066,28 @@
    "baslik": null,
    "not": "API anahtarı yok (arama için)."
   },
-  "kota_notu": "Uygulanmadı — P2 yol haritası.",
+  "kota_notu": "Anahtarsız; page[size] 1-50; 15-30 sn zaman aşımı, 2 deneme; 429/503'te yavaşla.",
   "tam_metin": {
    "formatlar": [],
    "adaylar": [],
-   "not": "v1'de yalnız metadata planlanıyor."
+   "not": "Dosya listesi ilişkisi relationships.files.links.related.href (/v2/nodes/{id}/files/) kayıt notlarına yazılır; v1'de dosya adayı üretilmez."
   },
-  "lisans_notu": "Kayıt lisansına göre L1-L13.",
+  "lisans_notu": "Node lisans ilişkisi liste yanıtında gelmez → lisans boş (politika belirsiz/bilinmiyor etiketi). attributes.public=true → acik_erisim=true; false → acik_erisim=false. D27: etiket bilgi.",
   "ozel": false,
   "ipuclari": [
-   "Planda var, kodda yok (P2)."
+   "OSF'de /v2/search 404'tür; adaptör filter[title] başlık süzgecini kullanır (tam metin araması değil).",
+   "429/503: OSF geçici hata — biraz bekleyip tekrar dene.",
+   "Tür filtresi: dataset/other/text dışındaki türlerde ağa çıkmadan boş döner."
   ],
-  "testler": [],
+  "testler": [
+   "tests/test_kaynak_yeni_adaptorler.py",
+   "tests/test_kaynak_canli.py"
+  ],
   "kaynakca": [
-   "docs/kaynak_toplama_entegrasyon_plani.md §4.4.10"
+   "scripts/kaynak_toplama/adaptorler/osf.py",
+   "tests/fixtures/kaynak_toplama/osf_nodes.json"
   ]
- }
- ],
+ } ],
  "zenginlestiriciler": [
   {
    "id": "unpaywall",

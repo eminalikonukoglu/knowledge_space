@@ -19,7 +19,8 @@ Kurallar:
   - Sırlar (API anahtarı, token, e-posta) döndürülmez; hata metinleri maskele_metin ile maskelenir.
   - `kaynak_ara` iş klasörü/çıktı dosyası yazmaz; motorun ortak HTTP önbelleği (onbellek.sqlite)
     ve kota sayacı akis.ara tarafından güncellenebilir.
-  - `kaynak_topla` iş klasörünü ve (indir=True ise) politikaya uygun dosyaları gelen/ kutusuna yazar.
+  - `kaynak_topla` iş klasörünü ve (indir=True ise) dosya adaylarını gelen/ kutusuna yazar; D27 gereği
+    lisans/koşul etiketi indirmeyi engellemez, tek engel kara liste + güvenlik denetimidir.
   - `kaynak_onayla` yalnız KOVAN_MCP_ONAY=1 iken açıktır; yine de karar insanındır.
 """
 from __future__ import annotations
@@ -200,8 +201,8 @@ def kaynak_ara(konu, kaynaklar=None, limit=10, yil=None, oa=False, ayarlar: Ayar
 
     Parametreler:
       konu (str): Arama konusu/ifadesi (zorunlu, boş olamaz).
-      kaynaklar: None → 9 P0 varsayılan adaptör; "openalex,crossref" ya da ["openalex", ...];
-        "hepsi"/"all" → özel olmayan tüm adaptörler (biorxiv ve hathitrust hariç).
+      kaynaklar: None → tüm yasal adaptörler (21; D29); "openalex,crossref" ya da ["openalex", ...];
+        "hepsi"/"all" → tümü (özel adaptörler dahil; parametresiz özel adaptör ağa çıkmadan hata+ipucu döner).
         Bilinmeyen kaynak adı ValueError yükseltir.
       limit (int): Kaynak başına en fazla kayıt; 1–50 aralığına kırpılır (varsayılan 10).
       yil: "2020" | "2015-2026" | (2015, 2026) | 2020 | None.
@@ -242,16 +243,16 @@ def kaynak_topla(konu, kaynaklar=None, limit=10, indir=False, indirme_limiti=10,
     """Tam iş başlatır: ara → politika → (indir=True ise) indir → gelen/ teslim → raporlar.
 
     `akis.topla` çağrılır; iş klasörü (`<kaynak_dir>/isler/<job-id>` ya da `cikti`) ve çıktı
-    dosyaları yazılır. `indir=True` iken yalnız `kosul=acik` ve `kosul=kisisel` (varsayılan
-    `kisisel_dahil=True`) kayıtların açık dosyaları denenir; `belirsiz` kayıtlar asla otomatik
-    inmez, onay kuyruğuna (`onay_bekleyen.jsonl`) yazılır. Komut satırından `--yalniz-acik`
-    kısıtı bu araçta yoktur; yalnız açık dosya isteyen çağıran MCP yerine CLI kullanmalıdır.
+    dosyaları yazılır. D27: lisans/koşul etiketi (acik/kisisel/belirsiz) indirmeyi engellemez;
+    `indir=True` iken kara listede olmayan (politika_disi olmayan) tüm kayıtların dosya adayları
+    denenir; `politika_disi` kayıtlar atlanır. Onay kuyruğu (`onay_bekleyen.jsonl`) bilgi amaçlı
+    yazılmaya devam eder. Eski `--yalniz-acik` kısıtı CLI'dadır; bu araçta yoktur.
 
     Parametreler:
       konu (str): Arama konusu (zorunlu).
-      kaynaklar: None → 9 P0; "a,b" ya da liste; "hepsi" → özel olmayan tüm adaptörler.
+      kaynaklar: None → tüm adaptörler (21); "a,b" ya da liste; "hepsi" → tümü (özel dahil).
       limit (int): Kaynak başına en fazla kayıt; 1–50 aralığına kırpılır (varsayılan 10).
-      indir (bool): True ise politikaya uygun açık dosyalar `gelen/` kutusuna indirilir.
+      indir (bool): True ise dosya adayları `gelen/` kutusuna indirilir (lisans etiketi engel değil).
       indirme_limiti (int): En fazla başarılı/mevcut dosya; 1–20 aralığına kırpılır (varsayılan 10).
         0/sınırsız anlamı MCP'de yoktur (üst sınır 20'dir).
       cikti: İş klasörü yolu (None → `<kaynak_dir>/isler/<job-id>`).
@@ -381,16 +382,17 @@ def kaynak_onayla(job, id, kosul, not_, kanit_url=None, indir=False, ayarlar: Ay
     """İnsan onayı kaydı: `belirsiz` → `kisisel` | `acik` | `reddet` (akis.onayla).
 
     Yalnız ortamda `KOVAN_MCP_ONAY=1` iken açıktır; değilse ValueError yükseltir. Karar insanındır:
-    ajan yalnız insanın verdiği kararı ve gerekçeyi iletir. `kosul="acik"` için http(s) `kanit_url`
-    (lisans kanıtı) zorunludur ve kara listede olamaz; `not_` (gerekçe) her durumda zorunludur.
-    Onay `onay_notlari.jsonl` günlüğüne yazılır, kayıt yeniden sınıflandırılır, raporlar yenilenir.
+    ajan yalnız insanın verdiği kararı ve gerekçeyi iletir. D27: `kosul="acik"` için `kanit_url`
+    artık zorunlu değildir (lisans etikettir); verilirse http(s) olmalı ve kara listede olamaz.
+    `not_` (gerekçe) her durumda zorunludur. Onay `onay_notlari.jsonl` günlüğüne yazılır, kayıt
+    yeniden sınıflandırılır, raporlar yenilenir.
 
     Parametreler:
       job: İş kimliği ya da iş klasörü yolu.
       id (str): `sonuclar.jsonl` içindeki kayıt id'si.
       kosul (str): "kisisel" | "acik" | "reddet".
       not_ (str): Gerekçe (zorunlu, boş olamaz). Stdio JSON'da "not" anahtarı da kabul edilir.
-      kanit_url (str | None): `acik` onayı için lisans kanıtı URL'si (http/https, zorunlu).
+      kanit_url (str | None): `acik` onayı için isteğe bağlı lisans kanıtı URL'si (http/https).
       indir (bool): True ise onaydan sonra kayıt indirilmeyi denenir (politika kuralları geçerli).
       ayarlar (Ayarlar | None): Verilmezse işin is.json'daki ayarları/ortam kullanılır.
 
@@ -524,8 +526,10 @@ def _yardim_metni() -> str:
         "  - kaynak_onayla yalnız KOVAN_MCP_ONAY=1 iken açıktır; JSON'da 'not' anahtarı not_ olarak kabul edilir.",
         "  - Sınırlar: kaynak_ara/kaynak_topla limit 1-50 (kaynak başına); indirme_limiti 1-20; kaynak_listele limit 1-200.",
         "  - Sırlar (API anahtarları, token, e-posta) döndürülmez; hata metinleri maskelenir.",
-        "  - Kaynaklar yalnız yasal adaptörlerdir: openalex, crossref, arxiv, europepmc, doaj, openlibrary,",
-        "    archive, zenodo, datacite, pubmed, core, semanticscholar, biorxiv, googlebooks, gutendex, hathitrust.",
+        "  - Kaynaklar yalnız yasal adaptörlerdir (21; varsayılan tümü): openalex, crossref, arxiv, europepmc, doaj,",
+        "    openlibrary, archive, zenodo, datacite, pubmed, core, semanticscholar, biorxiv, googlebooks, gutendex,",
+        "    hathitrust, oapen_doab, wikisource, figshare, dryad, osf.",
+        "  - D27: lisans/koşul etiketi bilgi amaçlıdır; indirmeyi engellemez (tek engel kara liste + güvenlik).",
     ]
     return "\n".join(L)
 

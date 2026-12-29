@@ -367,5 +367,67 @@ class TestAskHibritEsik(EsikTestTemel):
         kovan_mock2.assert_called_once()
 
 
+# --------------------------------------------------------------------------- #
+# D36: --petek/--space parametresi (hedef petek; her petek kendi eşiği/ayar seti)
+# --------------------------------------------------------------------------- #
+class TestPetekParametresi(EsikTestTemel):
+    def test_argv_petek_ayristirma(self):
+        self.assertIsNone(ek._argv_petek([]))
+        self.assertIsNone(ek._argv_petek(["--limit", "5", "--out", "x.json"]))
+        self.assertEqual(ek._argv_petek(["--petek", "difuzyon-modelleri"]), "difuzyon-modelleri")
+        self.assertEqual(ek._argv_petek(["--space", "C:/x/y"]), "C:/x/y")
+        self.assertEqual(ek._argv_petek(["--petek=abc", "--limit", "1"]), "abc")
+        self.assertEqual(ek._argv_petek(["--space=C:/a b"]), "C:/a b")
+
+    def test_petek_ayarla_globalleri_ve_env_gunceller(self):
+        petek = self.tmp / "x-petek"
+        (petek / "eval").mkdir(parents=True)
+        (petek / "config.yaml").write_text("slug: x-petek\n", encoding="utf-8")
+        eski = {k: getattr(ek, k) for k in ("ROOT", "OUT_VARSAYILAN", "EVAL_MD_VARSAYILAN", "SORULAR_VARSAYILAN")}
+        eski_env = os.environ.get("KOVAN_SPACE")
+        try:
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("KOVAN_SPACE", None)
+                with mock.patch.object(ek.kp, "spaces_dir", return_value=self.tmp):
+                    secili = ek.petek_ayarla(["--petek", "x-petek"])
+                self.assertEqual(secili, petek.resolve())
+                self.assertEqual(Path(os.environ["KOVAN_SPACE"]), petek.resolve())
+                self.assertEqual(ek.ROOT, petek.resolve())
+                self.assertEqual(ek.OUT_VARSAYILAN, petek.resolve() / "outputs" / "logs" / "esik_kalibrasyon.json")
+                self.assertEqual(ek.EVAL_MD_VARSAYILAN, petek.resolve() / "outputs" / "testler" / "hibrit_eval.md")
+                # --petek yok → hiçbir şey değişmez
+                once = ek.ROOT
+                self.assertIsNone(ek.petek_ayarla(["--limit", "2"]))
+                self.assertEqual(ek.ROOT, once)
+        finally:
+            for k, v in eski.items():
+                setattr(ek, k, v)
+            if eski_env is None:
+                os.environ.pop("KOVAN_SPACE", None)
+            else:
+                os.environ["KOVAN_SPACE"] = eski_env
+
+    def test_main_petek_yolu_disi_kabul_eder(self):
+        # argparse --petek/--space kabul eder (--help çıkmadan; geçersiz yol → kalibrasyon değil, ayar)
+        petek = self.tmp / "p2"
+        petek.mkdir()
+        (petek / "config.yaml").write_text("slug: p2\n", encoding="utf-8")
+        eski = {k: getattr(ek, k) for k in ("ROOT", "OUT_VARSAYILAN", "EVAL_MD_VARSAYILAN", "SORULAR_VARSAYILAN")}
+        eski_env = os.environ.get("KOVAN_SPACE")
+        try:
+            with mock.patch.object(ek, "olc", side_effect=AssertionError("eksik --questions ile olc çağrılmamalı")):
+                with self.assertRaises(SystemExit) as cm:
+                    ek.main(["--space", str(petek), "--questions", str(self.tmp / "yok.yaml")])
+                self.assertNotEqual(cm.exception.code, 0)
+                self.assertEqual(ek.ROOT, petek.resolve())
+        finally:
+            for k, v in eski.items():
+                setattr(ek, k, v)
+            if eski_env is None:
+                os.environ.pop("KOVAN_SPACE", None)
+            else:
+                os.environ["KOVAN_SPACE"] = eski_env
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

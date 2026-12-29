@@ -25,8 +25,8 @@ class CanliSmokeTest(unittest.TestCase):
             ay = Ayarlar(gelen_dir=tmp / "gelen", kaynak_dir=tmp / "kt", eposta="test@example.org",
                          onbellek=False, yerel_test_izin=False)
             bilgi = akis.kaynaklar_bilgisi(ayarlar=ay)
-            self.assertEqual(len(bilgi["kaynaklar"]), 16)
-            self.assertEqual(sum(1 for k in bilgi["kaynaklar"] if k["varsayilan"]), 9)
+            self.assertEqual(len(bilgi["kaynaklar"]), 21)  # D29: 16 + 5 yeni adaptör
+            self.assertEqual(sum(1 for k in bilgi["kaynaklar"] if k["varsayilan"]), 21)
 
             sonuc = akis.ara("microplastics", kaynaklar=["crossref", "arxiv", "europepmc"], limit=2,
                              zenginlestir_et=False, onbellek=False, ayarlar=ay)
@@ -42,6 +42,28 @@ class CanliSmokeTest(unittest.TestCase):
             for k in sonuc["kayitlar"]:
                 self.assertIn(k.kosul, ("acik", "kisisel", "belirsiz"))
             # dosya yazılmadı (iş klasörü/gelen oluşmadı)
+            self.assertFalse((tmp / "kt").exists())
+            self.assertFalse((tmp / "gelen").exists())
+
+    def test_yeni_bes_adaptor_canli_smoke(self):
+        """D30: Wikisource, Figshare, Dryad, OSF, OAPEN/DOAB — opt-in canlı smoke (≥1 kayıt veya anlamlı hata)."""
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            ay = Ayarlar(gelen_dir=tmp / "gelen", kaynak_dir=tmp / "kt", eposta="test@example.org",
+                         onbellek=False, yerel_test_izin=False)
+            sonuc = akis.ara("microplastics", kaynaklar=["wikisource", "figshare", "dryad", "osf"], limit=2,
+                             zenginlestir_et=False, onbellek=False, ayarlar=ay)
+            self.assertTrue(sonuc["tamam"])
+            self.assertEqual([r["anahtar"] for r in sonuc["kaynaklar"]], ["wikisource", "figshare", "dryad", "osf"])
+            for r in sonuc["kaynaklar"]:
+                self.assertTrue(r["tamam"], f"{r['anahtar']}: {r.get('hata')} | {r.get('ipucu')}")
+                self.assertGreaterEqual(len(r["kayitlar"]), 1, r["anahtar"])
+            # OAPEN/DOAB: OAI-PMH'da anahtar kelime araması yok; yaygın kelimeyle ilk sayfa yerelde süzülür
+            r2 = akis.ara("open", kaynaklar=["oapen_doab"], limit=2, zenginlestir_et=False, onbellek=False,
+                          ayarlar=ay)
+            self.assertTrue(r2["tamam"])
+            self.assertTrue(r2["kaynaklar"][0]["tamam"], r2["kaynaklar"][0].get("hata"))
+            self.assertGreaterEqual(len(r2["kaynaklar"][0]["kayitlar"]), 1)
             self.assertFalse((tmp / "kt").exists())
             self.assertFalse((tmp / "gelen").exists())
 

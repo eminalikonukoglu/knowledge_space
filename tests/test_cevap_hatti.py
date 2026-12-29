@@ -100,7 +100,7 @@ class CevapTemel(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="kovan_cevap_"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         HA._KART_IND.clear()
-        p = mock.patch.dict(os.environ, {"KOVAN_MOTOR": "", "KOVAN_RR_ESIK": ""})
+        p = mock.patch.dict(os.environ, {"KOVAN_MOTOR": "", "KOVAN_RR_ESIK": "", "KOVAN_CEVAP_KAPSAM": ""})
         p.start()
         self.addCleanup(p.stop)
 
@@ -820,8 +820,19 @@ class TestH3IkinciTur(CevapTemel):
         adlar = [c["name"] for c, _s in kartlar]
         self.assertEqual(adlar[0], "Phugoid")
         self.assertIn("Longitudinal stability", adlar)
-        self.assertNotIn("Phugoid secret", adlar)  # kisisel kitap -> elendi
-        for c, _s in kartlar:
+        # D27/D28/D33: varsayilan kapsam tum → kisisel kitaba dayanan kart da elenmez
+        self.assertIn("Phugoid secret", adlar)
+        kitaplar = {c["name"]: c["books"] for c, _s in kartlar}
+        self.assertEqual(kitaplar["Phugoid"], "flight-dynamics-principles")
+        self.assertEqual(kitaplar["Phugoid secret"], "kisisel-kitap")
+        # KOVAN_CEVAP_KAPSAM=acik-only (eski davranis): kisisel kitaba dayanan kart elenir
+        with mock.patch.dict(os.environ, {"KOVAN_CEVAP_KAPSAM": "acik-only"}):
+            eski = HA.graf_komsu_kartlari("phugoid nedir?", ["phugoid"], root=self.tmp)
+        adlar_eski = [c["name"] for c, _s in eski]
+        self.assertEqual(adlar_eski[0], "Phugoid")
+        self.assertIn("Longitudinal stability", adlar_eski)
+        self.assertNotIn("Phugoid secret", adlar_eski)
+        for c, _s in eski:
             self.assertEqual(c["books"], "flight-dynamics-principles")
         # hic eslesme yoksa bos
         self.assertEqual(HA.graf_komsu_kartlari("zzzz bilinmeyen", ["zzzz"], root=self.tmp), [])
@@ -856,20 +867,34 @@ class TestH3IkinciTur(CevapTemel):
         self.assertIn("uçak kararlılığı nedir?", ceviri_cagri[0])
         self.assertEqual(len(cevap_cagri), 1)
         self.assertIn("[K1] (lexical-kitabi s.5-5)", cevap_cagri[0])
-        # kisisel kitap chunk'i prompt'a girmedi
-        self.assertNotIn("secret kisisel", cevap_cagri[0])
-        self.assertNotIn("kisisel-kitap", cevap_cagri[0])
-        # graf komsusu kartlar prompt'a G blogu olarak girdi (kisisel kart haric)
+        # D27/D28/D33: varsayilan kapsam tum → kisisel kitap chunk'i ve kisisel karta dayanan kart da prompt'ta
+        self.assertIn("kisisel-kitap s.2-2", cevap_cagri[0])
+        self.assertIn("secret kisisel", cevap_cagri[0])
+        # graf komsusu kartlar prompt'a G blogu olarak girdi (kisisel kart dahil)
         self.assertIn("GRAF BILGI KARTLARI:", cevap_cagri[0])
-        self.assertIn("[G1] (Phugoid — DINAMIK_MOD; kaynak: flight-dynamics-principles)", cevap_cagri[0])
+        self.assertIn("Phugoid — DINAMIK_MOD; kaynak: flight-dynamics-principles", cevap_cagri[0])
         self.assertIn("Longitudinal stability", cevap_cagri[0])
-        self.assertNotIn("Phugoid secret", cevap_cagri[0])
-        self.assertGreaterEqual(r["ikinci_tur"]["kart_sayisi"], 2)
+        self.assertIn("Phugoid secret", cevap_cagri[0])
+        self.assertGreaterEqual(r["ikinci_tur"]["kart_sayisi"], 3)
         self.assertTrue(r["ikinci_tur"]["rerank_ok"])
         self.assertIsNone(r.get("lexical_uyari"))      # temiz db → lexical uyarısı yok
         self.assertIsNone(r.get("uyari"))
         self.assertIsNone(r["ikinci_tur"].get("lexical_uyari"))
         lr.assert_not_called()
+        # KOVAN_CEVAP_KAPSAM=acik-only (ESKI davranis): kisisel kitap chunk'i + karti prompt'tan cikarilir
+        with mock.patch.dict(os.environ, {"KOVAN_CEVAP_KAPSAM": "acik-only"}):
+            _mod2, calls2 = self.llm_yamala(llm_fn)
+            with mock.patch.object(HA, "retrieve_kovan", return_value=(zayif, 0.2)), \
+                    mock.patch.object(HA, "lightrag_cevap", lr), \
+                    mock.patch.object(AK, "rerank_model", return_value=rr):
+                r_eski = HA.ask_hibrit("uçak kararlılığı nedir?")
+        cevap2 = [c for c in calls2 if not self._ceviri_mi(c)]
+        self.assertEqual(len(cevap2), 1)
+        self.assertEqual(r_eski["sources"][0], "lexical-kitabi s.5-5 (rr=0.82)")
+        self.assertNotIn("secret kisisel", cevap2[0])
+        self.assertNotIn("kisisel-kitap", cevap2[0])
+        self.assertNotIn("Phugoid secret", cevap2[0])
+        self.assertEqual(r_eski["ikinci_tur"]["kart_sayisi"], 2)
 
     def test_lexical_atlaninca_ret_sonucu_da_uyari_tasir(self):
         """Lexical atlandığında ikinci tur eşiğin altında kalsa da (KOVAN-ret) uyarı sonuçta kalır."""
@@ -1021,37 +1046,76 @@ class TestH3IkinciTur(CevapTemel):
         self.assertEqual(r2["motor"], "KOVAN-ret")
         lr2.assert_not_called()
 
-    def test_kimlikler_kisisel_belirsiz_adaylardan_prompttan_cikar(self):
+    def test_kimlikler_varsayilan_tum_filtre_yok(self):
+        """D27/D28/D33: varsayılan kapsam tum — kisisel/belirsiz eserler cevap hattından cikarilmaz."""
         self.hazirla()
-        # kimlikler.json okuma
+        self.assertEqual(AK.KULLANIM_DISI, frozenset())
+        self.assertEqual(AK.cevap_kapsami(), "tum")
         dis = AK.kullanilamaz_eserler(self.tmp)
-        self.assertEqual(dis, {"kisisel-kitap", "belirsiz-kitap"})
-        self.assertTrue(AK.eser_kullanilabilir("lexical-kitabi", dis))
-        self.assertFalse(AK.eser_kullanilabilir("kisisel-kitap", dis))
-        # vector adaylarinda kisisel kitap olsa bile native kaynaklar/prompt disi
+        self.assertEqual(dis, set())
+        self.assertTrue(AK.eser_kullanilabilir("kisisel-kitap", dis))
+        self.assertTrue(AK.eser_kullanilabilir("belirsiz-kitap", dis))
+        # vector adaylarinda kisisel kitap olsa bile kaynaklardan cikarilmaz
         self.llm_yamala(lambda p: {"text": "Cevap [K1].", "seconds": 1.0})
         hits = [_hit("kisisel-kitap", 2, 2, "gizli kisisel metin", 0.95),
                 _hit("vektor-kitabi", 1, 1, "acik metin", 0.90)]
         with mock.patch.object(HA, "retrieve_kovan", return_value=(hits, 0.1)):
             r = HA.ask_hibrit("soru?")
-        self.assertEqual(r["sources"], ["vektor-kitabi s.1-1 (rr=0.90)"])
-        # answer dogrudan cagrilinca da filtreler (prompt + meta)
+        self.assertEqual(r["sources"], ["kisisel-kitap s.2-2 (rr=0.95)", "vektor-kitabi s.1-1 (rr=0.90)"])
+        # answer dogrudan cagrilinca da filtre yok (prompt + meta)
         self.kokleri_yamala()
         mod, calls = self.llm_yamala(lambda p: {"text": "Cevap [K1].", "seconds": 1.0})
         kart = _kart("Gizli", text="kisisel kart", books="kisisel-kitap")
         kart2 = _kart("Acik", text="acik kart", books="flight-dynamics-principles")
         meta = {}
         AK.answer("soru?", hits, cards=[(kart, 0.9), (kart2, 0.5)], meta=meta, ek_kartlar=None)
-        self.assertNotIn("gizli kisisel metin", calls[-1])
-        self.assertNotIn("kisisel kart", calls[-1])
+        self.assertIn("gizli kisisel metin", calls[-1])
+        self.assertIn("kisisel kart", calls[-1])
         self.assertIn("acik metin", calls[-1])
         self.assertIn("acik kart", calls[-1])
-        self.assertEqual(meta["hit_sayisi"], 1)
-        self.assertEqual(meta["kart_sayisi"], 1)
-        # kimlikler.json yoksa filtre yok (geriye uyumlu)
+        self.assertEqual(meta["hit_sayisi"], 2)
+        self.assertEqual(meta["kart_sayisi"], 2)
+        # kimlikler.json yoksa da filtre yok (geriye uyumlu)
         (self.tmp / "kimlikler.json").unlink()
         self.assertEqual(AK.kullanilamaz_eserler(self.tmp), set())
         self.assertEqual(AK.hit_filtrele(hits, dis=None, root=self.tmp), hits)
+
+    def test_kimlikler_acik_only_env_eski_filtre(self):
+        """KOVAN_CEVAP_KAPSAM=acik-only: ESKİ davranış — kisisel/belirsiz eserler cevap disi."""
+        self.hazirla()
+        with mock.patch.dict(os.environ, {"KOVAN_CEVAP_KAPSAM": "acik-only"}):
+            self.assertEqual(AK.cevap_kapsami(), "acik-only")
+            dis = AK.kullanilamaz_eserler(self.tmp)
+            self.assertEqual(dis, {"kisisel-kitap", "belirsiz-kitap"})
+            self.assertTrue(AK.eser_kullanilabilir("lexical-kitabi", dis))
+            self.assertFalse(AK.eser_kullanilabilir("kisisel-kitap", dis))
+            # vector adaylarinda kisisel kitap olsa bile native kaynaklar/prompt disi
+            self.llm_yamala(lambda p: {"text": "Cevap [K1].", "seconds": 1.0})
+            hits = [_hit("kisisel-kitap", 2, 2, "gizli kisisel metin", 0.95),
+                    _hit("vektor-kitabi", 1, 1, "acik metin", 0.90)]
+            with mock.patch.object(HA, "retrieve_kovan", return_value=(hits, 0.1)):
+                r = HA.ask_hibrit("soru?")
+            self.assertEqual(r["sources"], ["vektor-kitabi s.1-1 (rr=0.90)"])
+            # answer dogrudan cagrilinca da filtreler (prompt + meta)
+            self.kokleri_yamala()
+            mod, calls = self.llm_yamala(lambda p: {"text": "Cevap [K1].", "seconds": 1.0})
+            kart = _kart("Gizli", text="kisisel kart", books="kisisel-kitap")
+            kart2 = _kart("Acik", text="acik kart", books="flight-dynamics-principles")
+            meta = {}
+            AK.answer("soru?", hits, cards=[(kart, 0.9), (kart2, 0.5)], meta=meta, ek_kartlar=None)
+            self.assertNotIn("gizli kisisel metin", calls[-1])
+            self.assertNotIn("kisisel kart", calls[-1])
+            self.assertIn("acik metin", calls[-1])
+            self.assertIn("acik kart", calls[-1])
+            self.assertEqual(meta["hit_sayisi"], 1)
+            self.assertEqual(meta["kart_sayisi"], 1)
+        # ortam değişkeni kalkınca varsayılan (tum): filtre yok
+        self.assertEqual(AK.cevap_kapsami(), "tum")
+        self.assertEqual(AK.kullanilamaz_eserler(self.tmp), set())
+        # farklı yazımlar: acik_only / ACIK-ONLY
+        for deger in ("acik_only", "ACIK-ONLY", "acik-only"):
+            with mock.patch.dict(os.environ, {"KOVAN_CEVAP_KAPSAM": deger}):
+                self.assertEqual(AK.kullanilamaz_eserler(self.tmp), {"kisisel-kitap", "belirsiz-kitap"}, deger)
 
 
 # ==================================================================================

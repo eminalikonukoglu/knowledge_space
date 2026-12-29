@@ -8,8 +8,10 @@ Koşu (runtime kökünden):
 import contextlib
 import io
 import json
+import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -37,10 +39,10 @@ def jl(rows):
     return "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
 
 
-def run_pack(space: Path):
+def run_pack(space: Path, *args):
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-        rc = SP.main([str(space)])
+        rc = SP.main([str(space), *[str(a) for a in args]])
     return rc, buf.getvalue()
 
 
@@ -290,10 +292,27 @@ class PackV2Tam(unittest.TestCase):
         self.assertIn("sources/raw: 1 PDF", text)
         self.assertIn("tür dağılımı: book 2", text)
         self.assertTrue(any("yeni katmanlar: sembol 4" in n for n in notes))
-        # yerel indeks notu (paylaşım filtresi dahil sayımlar + paylaşılan kapsam)
+        # yerel indeks notu (tüm eserler sayımı + kapsam)
         self.assertTrue(any(
-            "yerel indeks (paylaşım filtresi dahil): 6 eser, 7 chunk, 3 varlık, 2 ilişki, 2 kart — "
-            "manifest 'counts' paylaşılan paket kapsamıdır (6 eser/7 chunk)." in n for n in notes), notes)
+            "yerel indeks (tüm eserler): 6 eser, 7 chunk, 3 varlık, 2 ilişki, 2 kart — "
+            "manifest 'counts' kapsam (tum) sayımlarıdır (6 eser/7 chunk)." in n for n in notes), notes)
+        # D28/S-3: varsayılan kapsam tum — not + manifest.paylasim
+        self.assertTrue(any(n.startswith("kapsam: tum") and "D27/D28" in n for n in notes), notes)
+        self.assertFalse(any(n.startswith("paylaşım dışı:") for n in notes))
+        self.assertFalse(any(n.startswith("paylaşım filtresi") for n in notes))
+
+    def test_varsayilan_kapsam_tum_paylasim_blogu(self):
+        """D28/S-3: varsayılan kapsam tum — manifest.paylasim tum alanları (kimlikler.json yokken de)."""
+        psh = self.manifest["paylasim"]
+        self.assertEqual(psh["kapsam"], "tum")
+        self.assertEqual(psh["kapsamdaki_eser"], 6)
+        self.assertEqual(psh["paylasilabilir_eser"], 6)
+        self.assertEqual(psh["disarida"], 0)
+        self.assertEqual(psh["disarida_neden"], {})
+        self.assertIn("tasinabilir_paket.py --kapsam tum", psh["not"])
+        self.assertIn("ham petek klasörünü paylaşmayın", psh["not"])
+        self.assertEqual(SP.PAYLASIM_KAPSAM, "tum")
+        self.assertEqual(SP.kimlik_haric_sluglar(self.tmp), set())
 
     def test_space_map_v2(self):
         sm = self.smap
@@ -474,8 +493,11 @@ class PackV1Uyumluluk(unittest.TestCase):
         # boş space: yerel sayımlar 0 ya da dosya yoksa null
         self.assertEqual(m["local_counts"], {"books": 0, "chunks": 0, "entities": None,
                                              "relations": None, "cards": None, "lexical_chunks": None})
-        self.assertTrue(any("yerel indeks (paylaşım filtresi dahil): 0 eser, 0 chunk" in n
+        self.assertTrue(any("yerel indeks (tüm eserler): 0 eser, 0 chunk" in n
                             for n in m["notes"]), m["notes"])
+        self.assertEqual(m["paylasim"]["kapsam"], "tum")
+        self.assertEqual(m["paylasim"]["kapsamdaki_eser"], 0)
+        self.assertEqual(m["paylasim"]["disarida"], 0)
         g = (root / "SPACE_GUIDE.md").read_text(encoding="utf-8")
         self.assertNotIn("{{", g)
 
@@ -528,8 +550,8 @@ class PackV1Uyumluluk(unittest.TestCase):
         self.assertIsNone(lc["cards"])
         self.assertEqual(lc["lexical_chunks"], 3 if HAS_FTS5 else None)
         self.assertTrue(any(
-            "yerel indeks (paylaşım filtresi dahil): 2 eser, 3 chunk, yok varlık, yok ilişki, yok kart — "
-            "manifest 'counts' paylaşılan paket kapsamıdır (2 eser/3 chunk)." in n for n in m["notes"]),
+            "yerel indeks (tüm eserler): 2 eser, 3 chunk, yok varlık, yok ilişki, yok kart — "
+            "manifest 'counts' kapsam (tum) sayımlarıdır (2 eser/3 chunk)." in n for n in m["notes"]),
             m["notes"])
 
 
@@ -575,10 +597,12 @@ class PackHasRaw(unittest.TestCase):
 
 
 class PackPaylasimDisi(unittest.TestCase):
-    """H18 + denetim (2026-12-24): paylaşılabilir YALNIZ kullanim == 'acik'.
+    """D27/D28/S-3 kapsam sözleşmesi: VARSAYILAN `tum` = tüm eserler; `--kapsam acik` eski davranış.
 
-    'mevcut' (lisans doğrulanmadı), 'kisisel', 'belirsiz' ve tanımsız eserler paylaşılan pakete
-    girmez; yerel index/ (vector, lexical, fact_cards) dokunulmaz; local_counts tüm eserleri sayar.
+    - Varsayılan (tum): kullanım etiketi (acik/mevcut/kisisel/belirsiz) ne olursa olsun tüm eserler
+      pakete girer; manifest.paylasim {kapsam: "tum", kapsamdaki_eser, paylasilabilir_eser, disarida: 0}.
+    - `--kapsam acik`: eski H18 filtresi — paylaşılabilir YALNIZ kullanim == 'acik'; 'mevcut',
+      'kisisel', 'belirsiz' ve tanımsız eserler pakete girmez; yerel index/ dokunulmaz.
     """
 
     def setUp(self):
@@ -598,6 +622,64 @@ class PackPaylasimDisi(unittest.TestCase):
     }
     DISARDA = ("tablo-x", "kod-y", "bozuk-b")   # mevcut + belirsiz + kisisel
 
+    def test_varsayilan_tum_tum_eserler_pakette(self):
+        """D28: varsayılan kapsam tum — kisisel/belirsiz/mevcut dahil TÜM eserler pakettedir."""
+        root = self.tmp / "space_tum"
+        build_full(root)
+        self._kimlik_yaz(root, self.KIMLIK_DORT_TUR)
+        LEX.kur(root, sessiz=True)
+        (root / "index" / "vector" / "_all.npy").write_bytes(b"NPY-SENTETIK")
+        yerel = ["index/vector/_all.npy", "index/vector/_all.meta.jsonl", "index/fact_cards/cards.jsonl"]
+        once = {f: (root / f).read_bytes() for f in yerel}
+
+        rc, out = run_pack(root)                      # --kapsam YOK → varsayılan tum
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("uyarı: kimlikler.json yok", out)
+        m = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+        sm = json.loads((root / "index" / "space_map.json").read_text(encoding="utf-8"))
+        c = m["counts"]
+        self.assertEqual(c["books"], 6)
+        self.assertEqual(c["chunks"], 7)
+        self.assertEqual(c["entities"], 3)
+        self.assertEqual(c["relations"], 2)
+        self.assertEqual(c["cards"], 2)
+        self.assertEqual(c["symbols"], 4)
+        self.assertEqual(c["tables"], 2)
+        self.assertEqual(c["slides"], 2)
+        self.assertEqual(c["repos"], 1)
+        self.assertEqual(c["code_files"], 4)
+        self.assertEqual(c["code_lines"], 160)
+        self.assertEqual(m["kinds"], {"book": 2, "pptx": 1, "py": 1, "repo": 1, "xlsx": 1})
+        tum_sluglar = ["bozuk-b", "kitap-a", "kod-y", "repo-z", "sunum-s", "tablo-x"]
+        self.assertEqual(sorted(b["slug"] for b in m["books"]), tum_sluglar)
+        self.assertEqual(sorted(b["slug"] for b in sm["books"]), tum_sluglar)
+        # manifest.paylasim (D28/S-3)
+        psh = m["paylasim"]
+        self.assertEqual(psh["kapsam"], "tum")
+        self.assertEqual(psh["kapsamdaki_eser"], 6)
+        self.assertEqual(psh["paylasilabilir_eser"], 6)
+        self.assertEqual(psh["disarida"], 0)
+        self.assertEqual(psh["disarida_neden"], {})
+        self.assertIn("tasinabilir_paket.py --kapsam tum", psh["not"])
+        # notlar: yeni semantik (kapsam: tum + etiket özeti bilgi amaçlı); eski "paylaşım dışı" yok
+        notes = m["notes"]
+        self.assertTrue(any(n.startswith("kapsam: tum") and "bilgi amaçlıdır" in n for n in notes), notes)
+        self.assertTrue(any(n.startswith("kapsam: tum")
+                            and "Kullanım etiketleri (bilgi): 3 acik, 1 mevcut, 1 kisisel, 1 belirsiz." in n
+                            for n in notes), notes)
+        self.assertFalse(any(n.startswith("paylaşım dışı:") for n in notes))
+        self.assertFalse(any(n.startswith("paylaşım filtresi") for n in notes))
+        # kapsam dışı eser yok: tüm slug'lar paket dosyalarında görünür; yerel indeks dokunulmadı
+        paket_metinleri = {ad: (root / ad).read_text(encoding="utf-8") for ad in
+                           ("manifest.json", "index/space_map.json", "SPACE_GUIDE.md", "README.md",
+                            "index/toc.jsonl", "index/entity_index.tsv")}
+        for slug in self.DISARDA:
+            self.assertIn(slug, paket_metinleri["manifest.json"])
+        self.assertIn("Kontrol", paket_metinleri["index/entity_index.tsv"])
+        self.assertIn("6 eser", paket_metinleri["SPACE_GUIDE.md"])
+        for f in yerel:
+            self.assertEqual((root / f).read_bytes(), once[f], f)
+
     def test_yalniz_acik_pakete_girer_digerleri_cikar_yerel_index_korunur(self):
         root = self.tmp / "space"
         build_full(root)
@@ -610,7 +692,7 @@ class PackPaylasimDisi(unittest.TestCase):
                  "index/fact_cards/cards.jsonl", "index/lexical.sqlite"]
         once = {f: (root / f).read_bytes() for f in yerel}
 
-        rc, out = run_pack(root)
+        rc, out = run_pack(root, "--kapsam", "acik")   # ESKİ davranış (isteğe bağlı filtre)
         self.assertEqual(rc, 0, out)
 
         m = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
@@ -639,8 +721,8 @@ class PackPaylasimDisi(unittest.TestCase):
         self.assertEqual(lc["cards"], 2)
         self.assertEqual(lc["lexical_chunks"], 7 if HAS_FTS5 else None)
         self.assertTrue(any(
-            "yerel indeks (paylaşım filtresi dahil): 6 eser, 7 chunk, 3 varlık, 2 ilişki, 2 kart — "
-            "manifest 'counts' paylaşılan paket kapsamıdır (3 eser/4 chunk)." in n for n in m["notes"]),
+            "yerel indeks (tüm eserler): 6 eser, 7 chunk, 3 varlık, 2 ilişki, 2 kart — "
+            "manifest 'counts' kapsam (acik) sayımlarıdır (3 eser/4 chunk)." in n for n in m["notes"]),
             m["notes"])
         self.assertEqual(sorted(b["slug"] for b in m["books"]), ["kitap-a", "repo-z", "sunum-s"])
         self.assertEqual(sorted(b["slug"] for b in sm["books"]), ["kitap-a", "repo-z", "sunum-s"])
@@ -651,6 +733,7 @@ class PackPaylasimDisi(unittest.TestCase):
         # paylaşım bloğu (manifest)
         psh = m["paylasim"]
         self.assertEqual(psh["kapsam"], "acik")
+        self.assertEqual(psh["kapsamdaki_eser"], 3)
         self.assertEqual(psh["paylasilabilir_eser"], 3)
         self.assertEqual(psh["disarida"], 3)
         self.assertEqual(psh["disarida_neden"], {"mevcut": 1, "kisisel": 1, "belirsiz": 1})
@@ -702,7 +785,7 @@ class PackPaylasimDisi(unittest.TestCase):
         self.assertEqual(len(kitaplar), 6)   # 7 chunk / 6 eser (kitap-a 2 chunk)
 
     def test_tanimli_olmayan_kullanim_da_paylasim_disi(self):
-        # yalnız 'acik' paylaşılır: kullanim alanı boş/tanımsız kayıt da dışarıda kalır + neden sayılır
+        # --kapsam acik (eski): yalnız 'acik' paylaşılır; tanımsız/boş kullanım da dışarıda kalır + neden sayılır
         root = self.tmp / "tanimsiz"
         build_full(root)
         self._kimlik_yaz(root, {
@@ -713,37 +796,54 @@ class PackPaylasimDisi(unittest.TestCase):
             "sunum-s": {"kullanim": "ACIK"},        # buyuk harf acik -> acik
             "bozuk-b": {},                           # kullanim yok -> paylasim disi
         })
-        rc, out = run_pack(root)
+        rc, out = run_pack(root, "--kapsam", "acik")
         self.assertEqual(rc, 0, out)
         m = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(sorted(b["slug"] for b in m["books"]), ["kitap-a", "sunum-s"])
+        self.assertEqual(m["paylasim"]["kapsam"], "acik")
         self.assertEqual(m["paylasim"]["disarida"], 4)
         self.assertEqual(m["paylasim"]["disarida_neden"],
                          {"mevcut": 1, "bilinmeyen-deger": 1, "bilinmeyen": 2})
+        # varsayılan (tum): aynı veri → tüm 6 eser pakette, dışarıda 0
+        root2 = self.tmp / "tanimsiz_tum"
+        build_full(root2)
+        self._kimlik_yaz(root2, {
+            "kitap-a": {"kullanim": "acik"}, "tablo-x": {"kullanim": "mevcut"},
+            "kod-y": {"kullanim": ""}, "repo-z": {"kullanim": "bilinmeyen-deger"},
+            "sunum-s": {"kullanim": "ACIK"}, "bozuk-b": {},
+        })
+        rc2, out2 = run_pack(root2)
+        self.assertEqual(rc2, 0, out2)
+        m2 = json.loads((root2 / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(m2["books"]), 6)
+        self.assertEqual(m2["paylasim"]["kapsam"], "tum")
+        self.assertEqual(m2["paylasim"]["disarida"], 0)
 
     def test_tum_eserler_aciksa_paylasim_bloku_sifir_disarida(self):
         root = self.tmp / "hepsi-acik"
         build_full(root)
         self._kimlik_yaz(root, {s: {"kullanim": "acik"} for s in (
             "kitap-a", "tablo-x", "kod-y", "repo-z", "sunum-s", "bozuk-b")})
-        rc, out = run_pack(root)
+        rc, out = run_pack(root, "--kapsam", "acik")
         self.assertEqual(rc, 0, out)
         m = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(m["counts"]["books"], 6)
         self.assertEqual(m["paylasim"]["kapsam"], "acik")
+        self.assertEqual(m["paylasim"]["kapsamdaki_eser"], 6)
         self.assertEqual(m["paylasim"]["paylasilabilir_eser"], 6)
         self.assertEqual(m["paylasim"]["disarida"], 0)
         self.assertEqual(m["paylasim"]["disarida_neden"], {})
-        self.assertTrue(any("paylaşım filtresi:" in n and "tüm eserler" in n for n in m["notes"]))
+        self.assertTrue(any("paylaşım filtresi (--kapsam acik):" in n and "tüm eserler" in n
+                            for n in m["notes"]))
         self.assertFalse(any(n.startswith("paylaşım dışı:") for n in m["notes"]))
 
-    def test_kimlikler_yoksa_eski_davranis_hepsi_pakette_uyari_ve_not(self):
+    def test_kimlikler_yoksa_varsayilan_tum_uyari_yok(self):
+        """kimlikler.json yok + varsayılan (tum): filtre gerekmez → uyarı yok, tüm eserler pakette."""
         root = self.tmp / "kimliksiz"
         build_full(root)
         rc, out = run_pack(root)
         self.assertEqual(rc, 0, out)
-        self.assertIn("uyarı: kimlikler.json yok", out)
-        self.assertIn("paylaşım filtresi uygulanamadı", out)
+        self.assertNotIn("uyarı: kimlikler.json yok", out)
         m = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(m["counts"]["books"], 6)
         self.assertEqual(m["counts"]["chunks"], 7)
@@ -752,27 +852,53 @@ class PackPaylasimDisi(unittest.TestCase):
         self.assertEqual(m["counts"]["symbols"], 4)
         self.assertEqual(m["kinds"], {"book": 2, "pptx": 1, "py": 1, "repo": 1, "xlsx": 1})
         self.assertFalse(any("paylaşım dışı" in n for n in m["notes"]))
-        self.assertTrue(any("uyarı: kimlikler.json yok — paylaşım filtresi uygulanamadı" in n
-                            for n in m["notes"]), m["notes"])
-        self.assertEqual(m["paylasim"]["kapsam"], "filtre-yok")
+        self.assertFalse(any("kimlikler.json" in n and "uyarı" in n for n in m["notes"]))
+        self.assertTrue(any(n.startswith("kapsam: tum") for n in m["notes"]))
+        self.assertEqual(m["paylasim"]["kapsam"], "tum")
+        self.assertEqual(m["paylasim"]["kapsamdaki_eser"], 6)
         self.assertEqual(m["paylasim"]["paylasilabilir_eser"], 6)
         self.assertEqual(m["paylasim"]["disarida"], 0)
         self.assertEqual(m["paylasim"]["disarida_neden"], {})
-        self.assertIn("paylaşım filtresi uygulanamadı", m["paylasim"]["not"])
         self.assertEqual(sorted(b["slug"] for b in m["books"]),
                          ["bozuk-b", "kitap-a", "kod-y", "repo-z", "sunum-s", "tablo-x"])
+
+    def test_kimlikler_yoksa_acik_kapsam_eski_davranis_uyari_ve_not(self):
+        """--kapsam acik + kimlikler.json yok: eski davranış — filtre uygulanamadı uyarısı + not."""
+        root = self.tmp / "kimliksiz_acik"
+        build_full(root)
+        rc, out = run_pack(root, "--kapsam", "acik")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("uyarı: kimlikler.json yok", out)
+        self.assertIn("paylaşım filtresi uygulanamadı", out)
+        m = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(m["counts"]["books"], 6)
+        self.assertFalse(any("paylaşım dışı" in n for n in m["notes"]))
+        self.assertTrue(any("uyarı: kimlikler.json yok — '--kapsam acik' filtresi uygulanamadı" in n
+                            for n in m["notes"]), m["notes"])
+        self.assertEqual(m["paylasim"]["kapsam"], "filtre-yok")
+        self.assertEqual(m["paylasim"]["kapsamdaki_eser"], 6)
+        self.assertEqual(m["paylasim"]["paylasilabilir_eser"], 6)
+        self.assertEqual(m["paylasim"]["disarida"], 0)
+        self.assertEqual(m["paylasim"]["disarida_neden"], {})
+        self.assertIn("'--kapsam acik' filtresi uygulanamadı", m["paylasim"]["not"])
 
     def test_bozuk_kimlikler_uyari_kisit_yok(self):
         root = self.tmp / "bozukkimlik"
         build_full(root)
         write(root / "kimlikler.json", "{bu json degil")
-        rc, out = run_pack(root)
+        rc, out = run_pack(root, "--kapsam", "acik")
         self.assertEqual(rc, 0, out)
         self.assertIn("kimlikler.json okunamadı", out)
         m = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(m["counts"]["books"], 6)
         self.assertEqual(m["paylasim"]["kapsam"], "filtre-yok")
         self.assertTrue(any("uyarı: kimlikler.json okunamadı/boş" in n for n in m["notes"]))
+        # varsayılan (tum): bozuk kimlikler.json tüm eserleri dışlamaz
+        rc2, out2 = run_pack(root)
+        self.assertEqual(rc2, 0, out2)
+        m2 = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(m2["counts"]["books"], 6)
+        self.assertEqual(m2["paylasim"]["kapsam"], "tum")
 
     def test_bos_kimlikler_uyari_kisit_yok(self):
         root = self.tmp / "bosk kimlik"
@@ -783,7 +909,82 @@ class PackPaylasimDisi(unittest.TestCase):
         self.assertIn("kimlikler.json geçersiz/boş", out)
         m = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(m["counts"]["books"], 6)
-        self.assertEqual(m["paylasim"]["kapsam"], "filtre-yok")
+        self.assertEqual(m["paylasim"]["kapsam"], "tum")
+        # --kapsam acik (eski): filtre uygulanamadı
+        rc2, out2 = run_pack(root, "--kapsam", "acik")
+        self.assertEqual(rc2, 0, out2)
+        m2 = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(m2["counts"]["books"], 6)
+        self.assertEqual(m2["paylasim"]["kapsam"], "filtre-yok")
+        self.assertTrue(any("uyarı: kimlikler.json okunamadı/boş" in n for n in m2["notes"]))
+
+
+class PackKartSayimiVeExplore(unittest.TestCase):
+    """G4.1: kart sayımı TEK KURAL (books ∪ kaynak_kitaplar) + space_explore tüm eserleri görür (D28)."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="kovan_pack_kart_"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def _kart_ekle(self, root, kart):
+        p = root / "index" / "fact_cards" / "cards.jsonl"
+        with open(p, "a", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps(kart, ensure_ascii=False) + "\n")
+
+    def test_kart_sayimi_books_union_kaynak_kitaplar(self):
+        root = self.tmp / "kart_kural"
+        build_full(root)
+        # 1) books yalnız kitap-a (kapsam içi), kaynak_kitaplar tablo-x (mevcut): acik'ta DÜŞER, tum'de sayılır
+        self._kart_ekle(root, {"name": "Kart KaynakKitaplar", "type": "KAVRAM", "text": "x",
+                               "books": ["kitap-a"], "kaynak_kitaplar": ["tablo-x"], "deg": 1})
+        # 2) kaynağı olmayan kart: hiçbir kapsamda sayılmaz (korpus/tasinabilir filtresi de düşürür)
+        self._kart_ekle(root, {"name": "Kart Kaynaksiz", "type": "KAVRAM", "text": "y",
+                               "books": [], "kaynak_kitaplar": [], "deg": 0})
+        write(root / "kimlikler.json", json.dumps({"eserler": {
+            "kitap-a": {"kullanim": "acik"}, "tablo-x": {"kullanim": "mevcut"},
+            "kod-y": {"kullanim": "acik"}, "repo-z": {"kullanim": "acik"},
+            "sunum-s": {"kullanim": "acik"}, "bozuk-b": {"kullanim": "acik"},
+        }}, ensure_ascii=False))
+        # tum (varsayılan): 2 mevcut kart + kaynak_kitaplar kartı = 3 (kaynaksız kart sayılmaz)
+        rc, out = run_pack(root)
+        self.assertEqual(rc, 0, out)
+        m = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(m["counts"]["cards"], 3)
+        self.assertEqual(m["local_counts"]["cards"], 3)
+        # acik: yalnız 2 orijinal kart (tablo-x'e dayanan kaynak_kitaplar kartı düşer)
+        rc2, out2 = run_pack(root, "--kapsam", "acik")
+        self.assertEqual(rc2, 0, out2)
+        m2 = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(m2["counts"]["cards"], 2)
+        # yardımcı fonksiyon: haric kümesine göre
+        cards_p = root / "index" / "fact_cards" / "cards.jsonl"
+        self.assertEqual(SP.kart_kitaplari({"books": "a, b", "kaynak_kitaplar": ["c"]}), {"a", "b", "c"})
+        self.assertEqual(SP.kart_sayisi(cards_p, set()), 3)
+        self.assertEqual(SP.kart_sayisi(cards_p, {"tablo-x"}), 2)
+
+    def test_space_explore_tum_eserleri_gorur(self):
+        root = self.tmp / "explore_tum"
+        build_full(root)
+        write(root / "kimlikler.json", json.dumps({"eserler": {
+            "kitap-a": {"kullanim": "acik"}, "tablo-x": {"kullanim": "mevcut"},
+            "kod-y": {"kullanim": "belirsiz"}, "repo-z": {"kullanim": "acik"},
+            "sunum-s": {"kullanim": "acik"}, "bozuk-b": {"kullanim": "kisisel"},
+        }}, ensure_ascii=False))
+        rc, out = run_pack(root)                      # varsayılan tum
+        self.assertEqual(rc, 0, out)
+        env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
+        for komut in ("books", "overview"):
+            r = subprocess.run([sys.executable, "-X", "utf8", str(SCRIPTS / "space_explore.py"),
+                                str(root), komut], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", env=env, timeout=120)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            for slug in ("tablo-x", "kod-y", "bozuk-b", "kitap-a"):
+                self.assertIn(slug, r.stdout, f"{komut}: {slug} görünmüyor")
+        r2 = subprocess.run([sys.executable, "-X", "utf8", str(SCRIPTS / "space_explore.py"),
+                             str(root), "toc", "tablo-x"], capture_output=True, text=True,
+                            encoding="utf-8", errors="replace", env=env, timeout=120)
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertIn("Özet", r2.stdout)
 
 
 if __name__ == "__main__":

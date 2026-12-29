@@ -326,5 +326,68 @@ class TestAskKovanImport(unittest.TestCase):
         self.assertEqual(norm(info["ak"]), norm(info["kp"]))
 
 
+class TestGocKapsamTum(unittest.TestCase):
+    """goc_kapsam_tum.py (Dalga C veri gocu yardimcisi): --dry-run 3 petek x 4 adim; dosya yazmaz."""
+
+    PETEKLER = ("aero-control", "gizli-latent-iletisim", "difuzyon-modelleri")
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="kovan_goc_test_"))
+        self.spaces = self.tmp / "spaces"
+        for ad in self.PETEKLER:
+            d = self.spaces / ad
+            d.mkdir(parents=True)
+            (d / "config.yaml").write_text(f"slug: {ad}\n", encoding="utf-8")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _run(self, *args, env_extra=None):
+        env = clean_env(KOVAN_SPACES_DIR=self.spaces, **(env_extra or {}))
+        return subprocess.run(
+            [PY, "-X", "utf8", str(SCRIPTS / "goc_kapsam_tum.py"), *args],
+            env=env, cwd=str(RUNTIME), capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=120)
+
+    def test_dry_run_uc_petek_dort_adim_yazmaz(self):
+        once = sorted(str(p.relative_to(self.tmp)) for p in self.tmp.rglob("*"))
+        r = self._run("--dry-run")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = r.stdout
+        self.assertEqual(out.count("DRY-RUN ["), 12, out)
+        for ad in self.PETEKLER:
+            self.assertIn(f"[{ad}]", out)
+        for parca in ("kovan_grind.py", "--once", "--stages convert,vector,graph,norm,cards,pack",
+                      "--stage-timeout 10800", "space_pack.py", "korpus_paketi.py",
+                      "tasinabilir_paket.py", "--kapsam tum", "--dogrula", "12 komut listelendi"):
+            self.assertIn(parca, out)
+        self.assertNotIn("HATA", out)
+        sonra = sorted(str(p.relative_to(self.tmp)) for p in self.tmp.rglob("*"))
+        self.assertEqual(once, sonra, "dry-run dosya/dizin olusturmamali")
+
+    def test_petek_ve_atla_secenekleri(self):
+        r = self._run("--dry-run", "--petek", "aero-control", "--atla", "tasinabilir,korpus")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = r.stdout
+        self.assertEqual(out.count("DRY-RUN ["), 2, out)
+        self.assertIn("kovan_grind.py", out)
+        self.assertIn("space_pack.py", out)
+        self.assertNotIn("korpus_paketi.py", out)
+        self.assertNotIn("tasinabilir_paket.py", out)
+        self.assertIn("atlanan: korpus, tasinabilir", out)
+        self.assertNotIn("difuzyon-modelleri", out.split("DRY-RUN:")[1])
+
+    def test_gercek_modda_olmayan_petekte_durur_ve_log_yazar(self):
+        log = self.tmp / "goc.log"
+        r = self._run("--petek", "yok-boyle-petek", "--log", str(log))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("HATA: petek klasörü yok", r.stdout)
+        self.assertIn("DURDU:", r.stdout)
+        self.assertTrue(log.is_file(), "log dosyasi yazilmali")
+        metin = log.read_text(encoding="utf-8")
+        self.assertIn("HATA: petek klasörü yok", metin)
+        self.assertIn("DURDU:", metin)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

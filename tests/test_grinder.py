@@ -992,12 +992,75 @@ class PipelineTests(GrinderTestBase):
         self.assertEqual(read_trace(self.trace_file()), [])
         self.assertIn("gerek yok", read_status(space)["stages"]["cards"]["note"])
 
+    def test_cards_graf_imzasi_degisince_yeniden_uretilir(self):
+        """D34/S-6: kısmi grafla kart → graf büyür → cards 'gerek yok' DEMEZ, yeniden üretir."""
+        space = self.new_space()
+        fake = self.fake()
+        make_good_pdf(space / "inbox" / "a.pdf", variant=2)
+        rc, out = self.run_pipe(space, "--once", "--scripts-dir", fake)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("build_fact_cards.py", [t["script"] for t in read_trace(self.trace_file())])
+        state = read_state(space)
+        sig1 = state["cards"]["graph_sig"]
+        self.assertEqual(sig1["entities_n"], 1)           # fake graf_norm 1 satır yazdı
+        self.assertEqual(sig1["edges_n"], 0)
+        self.assertEqual(sig1["kaynak"], ["graph_entities_clean.jsonl"])
+        self.assertEqual(len(sig1["sha1"]), 12)
+
+        # graf değişmedi → gerek yok, build_fact_cards çağrılmaz
+        self.trace_file().unlink()
+        rc, out = self.run_pipe(space, "--once", "--scripts-dir", fake, "--stages", "cards,status")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(read_trace(self.trace_file()), [])
+        self.assertIn("gerek yok", read_status(space)["stages"]["cards"]["note"])
+
+        # graf büyüdü (yeni varlık satırı) → cards yeniden üretir
+        clean = space / "outputs" / "logs" / "graph_entities_clean.jsonl"
+        clean.write_text(clean.read_text(encoding="utf-8")
+                         + json.dumps({"name": "kavram-yeni", "type": "KAVRAM", "file": "a"}) + "\n",
+                         encoding="utf-8")
+        if self.trace_file().exists():
+            self.trace_file().unlink()
+        rc, out = self.run_pipe(space, "--once", "--scripts-dir", fake, "--stages", "cards,status")
+        self.assertEqual(rc, 0, out)
+        tr = [t["script"] for t in read_trace(self.trace_file())]
+        self.assertEqual(tr, ["build_fact_cards.py"])
+        st = read_status(space)
+        self.assertIn("graf degisti", st["stages"]["cards"]["note"])
+        self.assertIn("yeniden uretildi", st["stages"]["cards"]["note"])
+        sig2 = read_state(space)["cards"]["graph_sig"]
+        self.assertEqual(sig2["entities_n"], 2)
+        self.assertNotEqual(sig1["sha1"], sig2["sha1"])
+
+        # bir tur daha: graf aynı → gerek yok
+        if self.trace_file().exists():
+            self.trace_file().unlink()
+        rc, out = self.run_pipe(space, "--once", "--scripts-dir", fake, "--stages", "cards,status")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(read_trace(self.trace_file()), [])
+        self.assertIn("gerek yok", read_status(space)["stages"]["cards"]["note"])
+
+        # yalnız edges clean eklenince de imza değişir → yeniden üretir
+        (space / "outputs" / "logs" / "graph_edges_clean.jsonl").write_text(
+            json.dumps({"from": "kavram-yeni", "to": "kavram-a", "type": "ETKILER"}) + "\n",
+            encoding="utf-8")
+        if self.trace_file().exists():
+            self.trace_file().unlink()
+        rc, out = self.run_pipe(space, "--once", "--scripts-dir", fake, "--stages", "cards,status")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("build_fact_cards.py", [t["script"] for t in read_trace(self.trace_file())])
+        self.assertIn("graf degisti", read_status(space)["stages"]["cards"]["note"])
+        sig3 = read_state(space)["cards"]["graph_sig"]
+        self.assertEqual(sig3["edges_n"], 1)
+        self.assertEqual(sig3["kaynak"], ["graph_entities_clean.jsonl", "graph_edges_clean.jsonl"])
+
     def test_vector_failure_skips_graph_others_continue(self):
         space = self.new_space()
         fake = self.fake(overrides={"build_vector_index.py": "# FAKE:FAIL 3\nprint('vektor patladi')\n"})
         make_good_pdf(space / "inbox" / "a.pdf", variant=2)
         rc, out = self.run_pipe(space, "--once", "--scripts-dir", fake)
-        self.assertEqual(rc, 0, out)
+        # S-7: vector (ve bagimli graph) ok=False -> surec rc=1
+        self.assertEqual(rc, 1, out)
         tr = [t["script"] for t in read_trace(self.trace_file())]
         self.assertNotIn("batch_extract.py", tr)
         self.assertEqual(tr, ["korpus_zemin.py", "marker_runner.py", "metin_donustur.py",
@@ -1023,7 +1086,8 @@ class PipelineTests(GrinderTestBase):
         make_good_pdf(space / "inbox" / "a.pdf", variant=2)
         rc, out = self.run_pipe(space, "--once", "--scripts-dir", fake,
                                 "--skip-vector", "--skip-graph", "--skip-cards")
-        self.assertEqual(rc, 0, out)
+        # S-7: verify ok=False -> rc=1; diger asamalar yine kosar
+        self.assertEqual(rc, 1, out)
         tr = [t["script"] for t in read_trace(self.trace_file())]
         self.assertEqual(tr, ["korpus_zemin.py", "marker_runner.py", "metin_donustur.py",
                               "graf_norm.py", "space_pack.py"])
@@ -1032,6 +1096,10 @@ class PipelineTests(GrinderTestBase):
         self.assertEqual(st["stages"]["verify"]["rc"], 2)
         self.assertTrue(st["stages"]["convert"]["ok"])
         self.assertEqual([e["stage"] for e in st["recent_errors"]], ["verify"])
+        # --allow-partial: eski davranis (asama hata verse de rc=0)
+        rc2, out2 = self.run_pipe(space, "--once", "--scripts-dir", fake, "--allow-partial",
+                                  "--skip-vector", "--skip-graph", "--skip-cards")
+        self.assertEqual(rc2, 0, out2)
 
     def test_timeout_result_is_isolated(self):
         space = self.new_space()
@@ -1039,7 +1107,8 @@ class PipelineTests(GrinderTestBase):
         make_good_pdf(space / "inbox" / "a.pdf", variant=2)
         rc, out = self.run_pipe(space, "--once", "--scripts-dir", fake, "--stage-timeout", "1",
                                 "--skip-vector", "--skip-graph", "--skip-cards")
-        self.assertEqual(rc, 0, out)
+        # S-7: convert zaman asimi (ok=False) -> rc=1
+        self.assertEqual(rc, 1, out)
         tr = [t["script"] for t in read_trace(self.trace_file())]
         self.assertIn("graf_norm.py", tr)   # timeout sonrasi sonraki asamalar devam etti
         st = read_status(space)
@@ -1059,7 +1128,7 @@ class PipelineTests(GrinderTestBase):
                                     "build_fact_cards.py": fail, "space_pack.py": fail})
         make_good_pdf(space / "inbox" / "a.pdf", variant=2)
         rc, out = self.run_pipe(space, "--once", "--scripts-dir", fake)
-        self.assertEqual(rc, 0, out)
+        self.assertEqual(rc, 1, out)   # S-7: asamalar ok=False -> rc=1
         st = read_status(space)
         # verify, convert, vector, (graph atlandi), norm, cards, pack -> 6 hata -> son 5
         self.assertEqual(len(st["recent_errors"]), 5)
@@ -1074,7 +1143,7 @@ class PipelineTests(GrinderTestBase):
             self.trace_file().unlink()
         make_good_pdf(space2 / "inbox" / "a.pdf", variant=2)
         rc, out = self.run_pipe(space2, "--once", "--scripts-dir", fake2, "--skip-cards")
-        self.assertEqual(rc, 0, out)
+        self.assertEqual(rc, 1, out)   # S-7: eksik script (norm ok=False) -> rc=1
         st2 = read_status(space2)
         self.assertFalse(st2["stages"]["norm"]["ok"])
         self.assertEqual(st2["stages"]["norm"]["note"], "script yok: graf_norm.py")
@@ -1145,7 +1214,8 @@ class PipelineTests(GrinderTestBase):
         make_good_pdf(space / "inbox" / "a.pdf", variant=2)
         rc, out = self.run_pipe(space, "--once", "--scripts-dir", fake, "--skip-vector",
                                 "--skip-graph", "--skip-cards")
-        self.assertEqual(rc, 0, out)
+        # S-7: convert ok=False -> rc=1
+        self.assertEqual(rc, 1, out)
         tr = [t["script"] for t in read_trace(self.trace_file())]
         self.assertEqual(tr, ["korpus_zemin.py", "marker_runner.py", "metin_donustur.py",
                               "graf_norm.py", "space_pack.py"])
@@ -1173,6 +1243,119 @@ class PipelineTests(GrinderTestBase):
         log = read_log(space)
         self.assertIn("tur 2 basladi", log)
         self.assertIn("tur 4 basladi", log)
+
+
+PARCA_MARKER = r'''
+import os, sys
+from pathlib import Path
+args = sys.argv[1:]
+parca = 0
+if "--parca" in args:
+    parca = int(args[args.index("--parca") + 1])
+space = Path(os.environ.get("KOVAN_SPACE", ""))
+raw = space / "sources" / "raw"
+bekleyen = []
+for p in sorted(raw.glob("*.pdf")):
+    md = space / "cleaned" / p.stem / (p.stem + ".md")
+    if not md.exists():
+        bekleyen.append(p)
+if parca > 0:
+    bekleyen = bekleyen[:parca]
+for p in bekleyen:
+    d = space / "cleaned" / p.stem
+    d.mkdir(parents=True, exist_ok=True)
+    (d / (p.stem + ".md")).write_text("# " + p.stem + "\n\n<!-- s.1 -->\nmetin\n", encoding="utf-8")
+print("fake parca marker ok", len(bekleyen))
+'''
+
+
+class ConvertParcaTests(GrinderTestBase):
+    """S-7/D37: --convert-parca N ile bekleyen PDF'ler en çok N'lik parçalarla işlenir."""
+
+    def test_convert_parca_1_uc_pdf_uc_cagri_state_kaydi(self):
+        space = self.new_space()
+        fake = make_fake_scripts(self.tmp / "fake_parca", overrides={"marker_runner.py": PARCA_MARKER})
+        for i, ad in enumerate(("a.pdf", "b.pdf", "c.pdf"), 1):
+            make_good_pdf(space / "inbox" / ad, variant=i)
+        self.use_fake_runner(self.trace_file())
+        rc, out = self.run_inproc(space, "--once", "--stages", "intake,convert,status",
+                                  "--scripts-dir", fake, "--convert-parca", "1")
+        self.assertEqual(rc, 0, out)
+        tr = read_trace(self.trace_file())
+        marker_calls = [t for t in tr if t["script"] == "marker_runner.py"]
+        self.assertEqual(len(marker_calls), 3)                 # 3 PDF → 3 parça çağrısı
+        self.assertEqual([t["argv"] for t in marker_calls], [["--parca", "1"]] * 3)
+        self.assertEqual([t["script"] for t in tr if t["script"] != "marker_runner.py"],
+                         ["metin_donustur.py"])
+        for slug in ("a", "b", "c"):
+            self.assertTrue((space / "cleaned" / slug / f"{slug}.md").is_file(), slug)
+        st = read_status(space)
+        self.assertTrue(st["stages"]["convert"]["ok"], st["stages"]["convert"])
+        self.assertEqual(st["counts"]["cleaned_md"], 3)
+        cp = read_state(space)["convert_parca"]
+        self.assertEqual(cp["tur"], 3)
+        self.assertEqual(cp["kalan"], 0)
+        self.assertTrue(cp["ok"])
+        log = read_log(space)
+        self.assertIn("convert: pdf parcasi 1 bitti | bekleyen 3 -> 2", log)
+        self.assertIn("convert: pdf parcasi 3 bitti | bekleyen 1 -> 0", log)
+
+    def test_convert_parca_varsayilan_40_tek_cagri(self):
+        space = self.new_space()
+        fake = make_fake_scripts(self.tmp / "fake_parca40", overrides={"marker_runner.py": PARCA_MARKER})
+        for i, ad in enumerate(("a.pdf", "b.pdf"), 1):
+            make_good_pdf(space / "inbox" / ad, variant=i)
+        self.use_fake_runner(self.trace_file())
+        rc, out = self.run_inproc(space, "--once", "--stages", "intake,convert,status",
+                                  "--scripts-dir", fake)
+        self.assertEqual(rc, 0, out)
+        marker_calls = [t for t in read_trace(self.trace_file()) if t["script"] == "marker_runner.py"]
+        self.assertEqual([t["argv"] for t in marker_calls], [["--parca", "40"]])
+        self.assertEqual(read_state(space)["convert_parca"]["tur"], 1)
+
+    def test_convert_parca_0_eski_davranis_argsiz_tek_cagri(self):
+        space = self.new_space()
+        fake = make_fake_scripts(self.tmp / "fake_parca0", overrides={"marker_runner.py": PARCA_MARKER})
+        make_good_pdf(space / "inbox" / "a.pdf", variant=2)
+        self.use_fake_runner(self.trace_file())
+        rc, out = self.run_inproc(space, "--once", "--stages", "intake,convert,status",
+                                  "--scripts-dir", fake, "--convert-parca", "0")
+        self.assertEqual(rc, 0, out)
+        marker_calls = [t for t in read_trace(self.trace_file()) if t["script"] == "marker_runner.py"]
+        self.assertEqual([t["argv"] for t in marker_calls], [[]])
+        self.assertNotIn("convert_parca", read_state(space))
+
+    def test_convert_parca_zaman_asiminda_durur_sonraki_cagri_devam_eder(self):
+        space = self.new_space()
+        # ilk parça: timeout (hiç ilerleme yok) → döngü tek çağrıda durur, rc=1
+        fake = make_fake_scripts(self.tmp / "fake_parca_to",
+                                 overrides={"marker_runner.py": "# FAKE:TIMEOUT\n"})
+        for i, ad in enumerate(("a.pdf", "b.pdf"), 1):
+            make_good_pdf(space / "inbox" / ad, variant=i)
+        self.use_fake_runner(self.trace_file())
+        rc, out = self.run_inproc(space, "--once", "--stages", "intake,convert,status",
+                                  "--scripts-dir", fake, "--convert-parca", "1", "--stage-timeout", "1")
+        self.assertEqual(rc, 1, out)
+        marker_calls = [t for t in read_trace(self.trace_file()) if t["script"] == "marker_runner.py"]
+        self.assertEqual(len(marker_calls), 1)                 # zaman aşımında yeni parça başlamadı
+        st = read_status(space)
+        self.assertFalse(st["stages"]["convert"]["ok"])
+        self.assertIn("zaman asimi", st["stages"]["convert"]["note"])
+        cp = read_state(space)["convert_parca"]
+        self.assertFalse(cp["ok"])
+        self.assertEqual(cp["kalan"], 2)
+        # ikinci çağrı: çalışır marker → kalan 2 PDF parça parça tamamlanır
+        fake2 = make_fake_scripts(self.tmp / "fake_parca_to2", overrides={"marker_runner.py": PARCA_MARKER})
+        self.trace_file().unlink()
+        rc2, out2 = self.run_inproc(space, "--once", "--stages", "convert,status",
+                                    "--scripts-dir", fake2, "--convert-parca", "1")
+        self.assertEqual(rc2, 0, out2)
+        marker_calls2 = [t for t in read_trace(self.trace_file()) if t["script"] == "marker_runner.py"]
+        self.assertEqual([t["argv"] for t in marker_calls2], [["--parca", "1"]] * 2)
+        cp2 = read_state(space)["convert_parca"]
+        self.assertEqual(cp2["tur"], 2)
+        self.assertEqual(cp2["kalan"], 0)
+        self.assertTrue(cp2["ok"])
 
 
 class YeniAkisTests(GrinderTestBase):

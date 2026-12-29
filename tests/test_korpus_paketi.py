@@ -60,6 +60,10 @@ def _sentetik_petek(kok: Path) -> Path:
         {"name": "Kararlılık", "type": "KAVRAM", "text": "Uçağın dengeye dönme eğilimi.", "books": ["kitap-a"], "deg": 1},
         {"name": "Karışık kart", "type": "KAVRAM", "text": "İki kaynaklı kart.", "books": ["kitap-a", "gizli-kitap"], "deg": 1},
         {"name": "Gizli kart", "type": "KAVRAM", "text": "Yalnız gizli eser.", "books": ["gizli-kitap"], "deg": 1},
+        # TEK KURAL (books ∪ kaynak_kitaplar): books yalnız kitap-a dese bile kaynak_kitaplar'da gizli-kitap
+        # varsa kart 'acik' kapsamda DÜŞER; 'tum' kapsamda sayılır (pack == korpus).
+        {"name": "KaynakKitaplar Kart", "type": "KAVRAM", "text": "books kitap-a; kaynak_kitaplar gizli-kitap.",
+         "books": ["kitap-a"], "kaynak_kitaplar": ["gizli-kitap"], "deg": 1},
     ]
     _yaz(sp / "index" / "fact_cards" / "cards.jsonl", "\n".join(json.dumps(k, ensure_ascii=False) for k in kartlar) + "\n")
     _yaz(sp / "index" / "fact_cards" / "cards.pages.tsv",
@@ -92,41 +96,65 @@ class KorpusPaketiTestleri(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def test_kapsam_plani_varsayilan_acik(self):
-        plan = kk.kapsam_plani(self.sp, "oto")
-        self.assertEqual(plan["kapsam"], "acik")
-        self.assertEqual(plan["kapsam_set"], {"kitap-a", "kitap-b"})
-        self.assertEqual(plan["paylasim"]["disarida"], 1)
-        self.assertEqual(plan["paylasim"]["disarida_neden"], {"kisisel": 1})
+    def test_kapsam_plani_varsayilan_tum(self):
+        """D28/S-3: varsayılan kapsam tum (tüm eserler); oto/tumu da tum; acik eski davranış."""
+        plan = kk.kapsam_plani(self.sp)                 # varsayılan argüman: tum
+        self.assertEqual(plan["kapsam"], "tum")
+        self.assertEqual(plan["kapsam_set"], {"kitap-a", "kitap-b", "gizli-kitap"})
+        self.assertEqual(plan["paylasim"]["kapsam"], "tum")
+        self.assertEqual(plan["paylasim"]["kapsamdaki_eser"], 3)
+        self.assertEqual(plan["paylasim"]["paylasilabilir_eser"], 3)
+        self.assertEqual(plan["paylasim"]["disarida"], 0)
+        self.assertEqual(plan["paylasim"]["disarida_neden"], {})
+        self.assertEqual(plan["uyarilar"], [])
+        self.assertIn("tüm eserler", plan["kapsam_notu"])
+        self.assertIn("bilgi amaçlıdır", plan["kapsam_notu"])
+        # oto ve tumu: kimlikler.json olsa bile acik'e düşmez → tum
+        for takma in ("oto", "tumu"):
+            p2 = kk.kapsam_plani(self.sp, takma)
+            self.assertEqual(p2["kapsam"], "tum")
+            self.assertEqual(p2["kapsam_set"], {"kitap-a", "kitap-b", "gizli-kitap"})
+            self.assertEqual(p2["uyarilar"], [])
+        # acik (ESKİ davranış): yalnız kullanim == acik
+        acik = kk.kapsam_plani(self.sp, "acik")
+        self.assertEqual(acik["kapsam"], "acik")
+        self.assertEqual(acik["kapsam_set"], {"kitap-a", "kitap-b"})
+        self.assertEqual(acik["paylasim"]["kapsamdaki_eser"], 2)
+        self.assertEqual(acik["paylasim"]["disarida"], 1)
+        self.assertEqual(acik["paylasim"]["disarida_neden"], {"kisisel": 1})
+        self.assertEqual(acik["uyarilar"], [])
+        # yerel (eski): kimlikler.json'daki tüm eserler + uyarı
         yerel = kk.kapsam_plani(self.sp, "yerel")
         self.assertEqual(yerel["kapsam"], "yerel")
         self.assertEqual(yerel["kapsam_set"], {"kitap-a", "kitap-b", "gizli-kitap"})
         self.assertTrue(yerel["uyarilar"])
-        tumu = kk.kapsam_plani(self.sp, "tumu")
-        self.assertEqual(tumu["kapsam"], "filtre-yok")
-        self.assertTrue(tumu["uyarilar"])
         # geçersiz kapsam
         with self.assertRaises(kk.KorpusHatasi):
             kk.kapsam_plani(self.sp, "hepsi")
-        # kimlikler.json yokken oto → tumu (filtre-yok uyarısıyla)
+        # acik + kimlikler.json yok → eski davranış: hata
         (self.sp / "kimlikler.json").unlink()
+        with self.assertRaises(kk.KorpusHatasi):
+            kk.kapsam_plani(self.sp, "acik")
+        # kimlikler.json yokken oto → tum (uyarı yok; cleaned'daki tüm eserler)
         plan2 = kk.kapsam_plani(self.sp, "oto")
-        self.assertEqual(plan2["kapsam"], "filtre-yok")
+        self.assertEqual(plan2["kapsam"], "tum")
         self.assertIn("gizli-kitap", plan2["kapsam_set"])
-        self.assertTrue(any("kimlikler.json yok" in u for u in plan2["uyarilar"]))
+        self.assertEqual(plan2["uyarilar"], [])
 
-    def test_uretim_zip_skill_ve_kapsam(self):
+    def test_uretim_zip_skill_ve_kapsam_tum_varsayilan(self):
+        """D28: varsayılan kapsam tum — kisisel eser dahil TÜM eserler korpusta (kimlikler.json olsa bile)."""
         if not _fts5_var():
             self.skipTest("sqlite FTS5 yok")
-        rapor = kk.korpus_uret(self.sp, hedef=self.hedef, sessiz=True)
+        rapor = kk.korpus_uret(self.sp, hedef=self.hedef, sessiz=True)     # kapsam verilmedi → tum
         self.assertTrue(rapor["tamam"])
-        self.assertEqual(rapor["kapsam"], "acik")
-        self.assertEqual(rapor["eser_sayisi"], 2)
-        self.assertEqual(rapor["counts"]["books"], 2)
-        self.assertEqual(rapor["counts"]["chunks"], 3)
-        self.assertEqual(rapor["counts"]["cards"], 1)     # yalnız kitap-a kartı (karışık + gizli düştü)
-        self.assertEqual(rapor["counts"]["entities"], 2)
-        self.assertEqual(rapor["counts"]["relations"], 1)
+        self.assertEqual(rapor["kapsam"], "tum")
+        self.assertEqual(rapor["eser_sayisi"], 3)
+        self.assertEqual(rapor["counts"]["books"], 3)
+        self.assertEqual(rapor["counts"]["chunks"], 4)
+        self.assertEqual(rapor["counts"]["cards"], 4)     # tüm kartlar (karışık + gizli + kaynak_kitaplar dahil)
+        self.assertEqual(rapor["counts"]["entities"], 3)
+        self.assertEqual(rapor["counts"]["relations"], 2)
+        self.assertEqual(rapor["uyarilar"], [])
         klasor = self.hedef / "aero-test-korpus"
         zip_p = self.hedef / "aero-test-korpus.zip"
         self.assertTrue(klasor.is_dir() and zip_p.is_file())
@@ -134,7 +162,7 @@ class KorpusPaketiTestleri(unittest.TestCase):
         self.assertTrue(rapor["dogrulama"]["tamam"], rapor["dogrulama"]["sorunlar"])
         self.assertTrue(all(k["ok"] for k in rapor["dogrulama"]["kontroller"].values()))
 
-        # zip: kökte SKILL.md + tek klasör aero-test-korpus/
+        # zip: kökte SKILL.md + tek klasör aero-test-korpus/; gizli-kitap DAHİL
         with zipfile.ZipFile(zip_p) as zf:
             adlar = zf.namelist()
             ustler = {a.split("/", 1)[0] for a in adlar}
@@ -144,14 +172,55 @@ class KorpusPaketiTestleri(unittest.TestCase):
             self.assertIn("aero-test-korpus/arac/space_explore.py", adlar)
             self.assertIn("aero-test-korpus/arac/lexical_indeks.py", adlar)
             self.assertIn("aero-test-korpus/cleaned/kitap-a/kitap-a.md", adlar)
+            self.assertIn("aero-test-korpus/cleaned/gizli-kitap/gizli-kitap.md", adlar)
             self.assertTrue(any(a.startswith("aero-test-korpus/outputs/logs/graph_entities_clean.jsonl") for a in adlar))
-            self.assertFalse(any("gizli" in a.lower() for a in adlar), "kapsam dışı eser zip adlarında")
             skill = zf.read("SKILL.md").decode("utf-8")
             self.assertEqual(skill.count("@@"), 0, "doldurulmamış yer tutucu")
             self.assertIn("Aero Test — Uçuş", skill)
             self.assertIn("kitap-a", skill)
             self.assertIn("Korpus Skill", skill)
             self.assertIn("aero-test-korpus/arac/space_explore.py", skill)
+            self.assertIn("gizli-kitap", skill)
+        # klasör: yapı ve lexical
+        self.assertTrue((klasor / "cleaned" / "kitap-a").is_dir())
+        self.assertTrue((klasor / "cleaned" / "gizli-kitap").is_dir())
+        self.assertTrue(lx.db_hazir_mi(klasor))
+        man = json.loads((klasor / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(man["korpus"]["format"], kk.FORMAT)
+        self.assertEqual(man["korpus"]["kapsam"], "tum")
+        self.assertEqual(man["paylasim"]["kapsam"], "tum")
+        self.assertEqual(man["paylasim"]["kapsamdaki_eser"], 3)
+        self.assertEqual(man["paylasim"]["paylasilabilir_eser"], 3)
+        self.assertEqual(man["paylasim"]["disarida"], 0)
+        self.assertEqual(man["paylasim"]["disarida_neden"], {})
+        self.assertIn("Kapsam: tüm eserler", " ".join(man["notes"]))
+        # pack ile korpus kart sayımı aynı kural: books ∪ kaynak_kitaplar kapsam içi
+        self.assertEqual(man["counts"]["cards"], rapor["counts"]["cards"])
+        self.assertIn("kaynak_imza", man["korpus"])
+        # pycache yok
+        self.assertEqual(list(klasor.rglob("__pycache__")), [])
+        self.assertEqual(list(klasor.rglob("*.pyc")), [])
+
+    def test_acik_kapsam_eski_davranis_uretim(self):
+        """--kapsam acik (ESKİ davranış): yalnız kullanim == acik eserler; gizli hiçbir dosyaya girmez."""
+        if not _fts5_var():
+            self.skipTest("sqlite FTS5 yok")
+        rapor = kk.korpus_uret(self.sp, kapsam="acik", hedef=self.hedef, sessiz=True)
+        self.assertTrue(rapor["tamam"])
+        self.assertEqual(rapor["kapsam"], "acik")
+        self.assertEqual(rapor["eser_sayisi"], 2)
+        self.assertEqual(rapor["counts"]["books"], 2)
+        self.assertEqual(rapor["counts"]["chunks"], 3)
+        self.assertEqual(rapor["counts"]["cards"], 1)     # yalnız kitap-a kartı (karışık + gizli + kaynak_kitaplar düştü)
+        self.assertEqual(rapor["counts"]["entities"], 2)
+        self.assertEqual(rapor["counts"]["relations"], 1)
+        klasor = self.hedef / "aero-test-korpus"
+        zip_p = self.hedef / "aero-test-korpus.zip"
+        self.assertTrue(klasor.is_dir() and zip_p.is_file())
+        self.assertTrue(rapor["dogrulama"]["tamam"], rapor["dogrulama"]["sorunlar"])
+        with zipfile.ZipFile(zip_p) as zf:
+            adlar = zf.namelist()
+            self.assertFalse(any("gizli" in a.lower() for a in adlar), "kapsam dışı eser zip adlarında")
             # kapsam dışı slug hiçbir metin dosyasında geçmez
             for a in adlar:
                 if a.endswith((".md", ".json", ".jsonl", ".tsv", ".py", ".yaml", ".txt")):
@@ -159,17 +228,16 @@ class KorpusPaketiTestleri(unittest.TestCase):
                     self.assertNotIn("gizli-kitap", metin, a)
                     self.assertNotIn("GizliVarlık", metin, a)
                     self.assertNotIn("Gizli kart", metin, a)
-        # klasör: yapı ve lexical
         self.assertTrue((klasor / "cleaned" / "kitap-a").is_dir())
         self.assertFalse((klasor / "cleaned" / "gizli-kitap").exists())
-        self.assertTrue(lx.db_hazir_mi(klasor))
         man = json.loads((klasor / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(man["korpus"]["format"], kk.FORMAT)
         self.assertEqual(man["korpus"]["kapsam"], "acik")
         self.assertEqual(man["paylasim"]["kapsam"], "acik")
+        self.assertEqual(man["paylasim"]["kapsamdaki_eser"], 2)
         self.assertEqual(man["paylasim"]["disarida"], 1)
+        self.assertEqual(man["paylasim"]["disarida_neden"], {"kisisel": 1})
         self.assertIn("kaynak_imza", man["korpus"])
-        # pycache yok
         self.assertEqual(list(klasor.rglob("__pycache__")), [])
         self.assertEqual(list(klasor.rglob("*.pyc")), [])
 
@@ -205,16 +273,16 @@ class KorpusPaketiTestleri(unittest.TestCase):
         d0 = kk.korpus_durum(self.sp)
         self.assertEqual(d0["durum"], "yok")
         self.assertFalse(d0["zip"])
-        self.assertEqual(d0["kapsam"], "acik")
-        self.assertEqual(d0["eser"], 2)
+        self.assertEqual(d0["kapsam"], "tum")     # D28: varsayılan kapsam tum
+        self.assertEqual(d0["eser"], 3)
         kk.korpus_uret(self.sp, sessiz=True)  # varsayılan çıktı yeri: <petek>/outputs/korpus
         self.assertTrue((self.sp / "outputs" / "korpus" / "aero-test-korpus.zip").is_file())
         d1 = kk.korpus_durum(self.sp)
         self.assertEqual(d1["durum"], "hazir", d1.get("hata"))
         self.assertTrue(d1["zip"] and d1["guncel"])
-        self.assertEqual(d1["eser"], 2)
-        self.assertEqual(d1["chunk"], 3)
-        self.assertEqual(d1["kart"], 1)
+        self.assertEqual(d1["eser"], 3)
+        self.assertEqual(d1["chunk"], 4)
+        self.assertEqual(d1["kart"], 4)
         self.assertGreater(d1["zip_boyut_mb"], 0)
         # kaynak manifest değişince bayat
         m = json.loads((self.sp / "manifest.json").read_text(encoding="utf-8"))
@@ -243,25 +311,36 @@ class KorpusPaketiTestleri(unittest.TestCase):
         self.assertEqual([p.name for p in self.hedef.iterdir() if p.name.startswith(".eski")], [])
 
     def test_eksik_eser_varsayilan_hata_eksikleri_atla_ile_uretilir(self):
-        # Collecting ile yeni eklenmiş ama henüz öğütülmemiş (cleaned'i olmayan) açık eser senaryosu
+        # Collecting ile yeni eklenmiş ama henüz öğütülmemiş (cleaned'i olmayan) eser senaryosu
         if not _fts5_var():
             self.skipTest("sqlite FTS5 yok")
         k = json.loads((self.sp / "kimlikler.json").read_text(encoding="utf-8"))
         k["eserler"]["henuz-islenmemis"] = {"kullanim": "acik", "durum": "dogrulandi"}
         (self.sp / "kimlikler.json").write_text(json.dumps(k, ensure_ascii=False), encoding="utf-8")
+        # varsayılan (tum): kapsam = cleaned ∪ kimlikler → eksik eser var → hata
         with self.assertRaises(kk.KorpusHatasi) as cm:
             kk.korpus_uret(self.sp, hedef=self.hedef, sessiz=True)
         self.assertIn("kaynak petek eksik", str(cm.exception))
         self.assertIn("henuz-islenmemis", str(cm.exception))
         rapor = kk.korpus_uret(self.sp, hedef=self.hedef, sessiz=True, eksikleri_atla=True)
         self.assertTrue(rapor["tamam"])
-        self.assertEqual(rapor["eser_sayisi"], 2)                     # yalnız işlenmiş açık eserler
-        self.assertEqual(sorted(rapor["eserler"]), ["kitap-a", "kitap-b"])
+        self.assertEqual(rapor["kapsam"], "tum")
+        self.assertEqual(rapor["eser_sayisi"], 3)                     # işlenmiş tüm eserler (gizli dahil)
+        self.assertEqual(sorted(rapor["eserler"]), ["gizli-kitap", "kitap-a", "kitap-b"])
         self.assertTrue(any("henüz işlenmedi" in u for u in rapor["uyarilar"]))
         self.assertFalse(any("henuz-islenmemis" in u for u in rapor["uyarilar"]))   # ad manifest'e sızmasın
         self.assertFalse((self.hedef / "aero-test-korpus" / "cleaned" / "henuz-islenmemis").exists())
         readme = (self.hedef / "aero-test-korpus" / "README.md").read_text(encoding="utf-8")
         self.assertIn("henüz işlenmedi", readme)
+        # --kapsam acik (ESKİ): yalnız işlenmiş açık eserler → 2
+        hedef2 = self.kok / "korpus_acik"
+        rapor2 = kk.korpus_uret(self.sp, kapsam="acik", hedef=hedef2, sessiz=True, eksikleri_atla=True)
+        self.assertTrue(rapor2["tamam"])
+        self.assertEqual(rapor2["kapsam"], "acik")
+        self.assertEqual(rapor2["eser_sayisi"], 2)
+        self.assertEqual(sorted(rapor2["eserler"]), ["kitap-a", "kitap-b"])
+        self.assertTrue(any("henüz işlenmedi" in u for u in rapor2["uyarilar"]))
+        self.assertIn("açık lisanslı eserler", (hedef2 / "aero-test-korpus" / "README.md").read_text(encoding="utf-8"))
 
     def test_yerel_kapsam_tumunu_alir(self):
         if not _fts5_var():

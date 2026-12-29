@@ -986,6 +986,172 @@ def petek_listesi(space) -> list:
         return []
 
 
+# --------------------------------------------------------------------------- #
+# Kaynak Toplama API yardımcıları (S-4 / D31): /api/kaynak_toplama
+# --------------------------------------------------------------------------- #
+KAYNAK_TOPLAMA_GOSTERILEN = 50      # ara/topla özetinde panele dönen en çok kayıt
+
+
+def _kaynak_toplama_ozet(sonuc, n: int = KAYNAK_TOPLAMA_GOSTERILEN):
+    """kaynak_toplama.akis sonucunu panel JSON'una uygun özete çevirir (Kayit nesneleri → to_dict)."""
+    if not isinstance(sonuc, dict):
+        return None
+    ham_kayitlar = list(sonuc.get("kayitlar") or [])
+    kayitlar = []
+    for k in ham_kayitlar[:max(0, int(n))]:
+        try:
+            kayitlar.append(k.to_dict() if hasattr(k, "to_dict") else dict(k))
+        except Exception:
+            continue
+    out = {}
+    for alan in ("tamam", "job_id", "is_dir", "sorgu", "sayaclar", "ciktilar", "uyarilar", "kaynaklar",
+                 "indirme_sonuclari", "durum", "ham_kayit", "tekil_kayit", "zenginlestirilen", "sure_ms"):
+        if alan in sonuc:
+            out[alan] = sonuc[alan]
+    if isinstance(out.get("kaynaklar"), list):
+        ozet_k = []
+        for r in out["kaynaklar"]:
+            if not isinstance(r, dict):
+                continue
+            if "kayitlar" in r:      # ara() ham kaynak sonucu: Kayit nesneleri panele gitmez
+                ozet_k.append({**{a: r.get(a) for a in ("anahtar", "ad", "tamam", "toplam", "hata", "ipucu",
+                                                         "sure_ms", "kota") if a in r},
+                               "kayit_sayisi": len(r.get("kayitlar") or [])})
+            else:
+                ozet_k.append(r)
+        out["kaynaklar"] = ozet_k
+    out["kayit_sayisi"] = len(ham_kayitlar)
+    out["gosterilen"] = len(kayitlar)
+    out["kayitlar"] = kayitlar
+    out["ok"] = True
+    return out
+
+
+def _kaynak_toplama_sayaclar(ozet: dict) -> dict:
+    kaynaklar = ozet.get("kaynaklar") or []
+    return {"ham": ozet.get("ham_kayit"), "tekil": ozet.get("tekil_kayit"),
+            "zenginlestirilen": ozet.get("zenginlestirilen"), "kayit": ozet.get("kayit_sayisi"),
+            "kaynak_sayisi": len(kaynaklar),
+            "basarili_kaynak": sum(1 for r in kaynaklar if isinstance(r, dict) and r.get("tamam")),
+            "sure_ms": ozet.get("sure_ms")}
+
+
+def _kaynak_toplama_isler(kaynak_dir) -> list:
+    """kaynak_dir/isler altındaki iş klasörleri, en yeni önce: [(mtime, Path)]."""
+    kok = Path(kaynak_dir) / "isler"
+    out = []
+    try:
+        if not kok.is_dir():
+            return []
+        for d in kok.iterdir():
+            if not d.is_dir():
+                continue
+            try:
+                zaman = max([p.stat().st_mtime for p in (d / "is.json", d / "durum.json") if p.is_file()]
+                            or [d.stat().st_mtime])
+            except OSError:
+                continue
+            out.append((zaman, d))
+    except OSError:
+        return []
+    out.sort(key=lambda x: x[0], reverse=True)
+    return out
+
+
+def _kaynak_toplama_is_ozeti(klasor: Path) -> dict | None:
+    """Bir iş klasörünün özeti: is.json (yoksa durum.json); yoksa None."""
+    for ad in ("is.json", "durum.json"):
+        p = Path(klasor) / ad
+        if p.is_file():
+            d = _json(p, None)
+            if isinstance(d, dict):
+                d = dict(d)
+                d["dosya"] = ad
+                d.setdefault("job_id", Path(klasor).name)
+                return d
+    return None
+
+
+def _kaynak_toplama_is_listesi(kaynak_dir, n: int = 20) -> list:
+    """Son işlerin kısa listesi (panel 'Kaynak Toplama' sekmesi için)."""
+    out = []
+    for _zaman, d in _kaynak_toplama_isler(kaynak_dir)[:max(0, int(n))]:
+        ozet = _kaynak_toplama_is_ozeti(d)
+        if not ozet:
+            continue
+        prm = ozet.get("parametreler") if isinstance(ozet.get("parametreler"), dict) else {}
+        out.append({"job_id": ozet.get("job_id") or d.name,
+                    "sorgu": ozet.get("sorgu") or prm.get("sorgu") or "",
+                    "durum": ozet.get("durum"),
+                    "olusturuldu": ozet.get("olusturuldu") or ozet.get("tarih"),
+                    "guncellendi": ozet.get("guncellendi"), "kaynak": ozet.get("dosya")})
+    return out
+
+
+def _kaynak_toplama_int(veri: dict, ad: str, varsayilan=None, alt=None, ust=None):
+    v = veri.get(ad)
+    if v is None or (isinstance(v, str) and not v.strip()):
+        return varsayilan
+    if isinstance(v, bool):
+        raise ValueError(f"{ad} sayı olmalı")
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        raise ValueError(f"{ad} sayı olmalı")
+    if alt is not None and n < alt:
+        raise ValueError(f"{ad} en az {alt} olmalı")
+    if ust is not None and n > ust:
+        n = ust
+    return n
+
+
+def _kaynak_toplama_bool(v, varsayilan: bool = False) -> bool:
+    if v is None or v == "":
+        return varsayilan
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return bool(v)
+    return str(v).strip().lower() in ("1", "true", "evet", "yes", "on", "acik", "açık")
+
+
+def _kaynak_toplama_parametreleri(veri: dict) -> dict:
+    """POST /api/kaynak_toplama gövdesi → akis.ara/topla parametreleri (doğrulanmış)."""
+    sorgu = veri.get("sorgu")
+    if not isinstance(sorgu, str) or not sorgu.strip():
+        raise ValueError("sorgu alanı gerekli")
+    kaynaklar = veri.get("kaynaklar")
+    if kaynaklar is not None:
+        if isinstance(kaynaklar, str):
+            kaynaklar = [x.strip() for x in kaynaklar.split(",") if x.strip()] or None
+        elif isinstance(kaynaklar, list):
+            kaynaklar = [str(x).strip() for x in kaynaklar if isinstance(x, (str, int, float))
+                         and str(x).strip()] or None
+        else:
+            raise ValueError("kaynaklar liste ya da null olmalı")
+    turler = veri.get("turler")
+    if isinstance(turler, str):
+        turler = [x.strip() for x in turler.split(",") if x.strip()] or None
+    elif isinstance(turler, list):
+        turler = [str(x).strip() for x in turler if str(x).strip()] or None
+    else:
+        turler = None
+    dil = veri.get("dil")
+    dil = str(dil).strip()[:12] if isinstance(dil, str) and dil.strip() else None
+    eposta = veri.get("eposta")
+    eposta = str(eposta).strip()[:200] if isinstance(eposta, str) and eposta.strip() else None
+    yil_min = _kaynak_toplama_int(veri, "yil_min", None, 1000, 2999)
+    yil_max = _kaynak_toplama_int(veri, "yil_max", None, 1000, 2999)
+    if yil_min is not None and yil_max is not None and yil_min > yil_max:
+        raise ValueError("yil_min, yil_max'tan büyük olamaz")
+    return {"sorgu": sorgu.strip()[:500], "kaynaklar": kaynaklar,
+            "limit": _kaynak_toplama_int(veri, "limit", 10, 1, 100),
+            "yil_min": yil_min, "yil_max": yil_max, "dil": dil, "turler": turler,
+            "oa_only": _kaynak_toplama_bool(veri.get("oa_only"), False),
+            "min_atif": _kaynak_toplama_int(veri, "min_atif", None, 0, None),
+            "eposta": eposta}
+
+
 def durum_topla(space) -> dict:
     """Panelin tek JSON yanıtı: space + kuyruk + çıktılar + kaynaklar + korpuslar."""
     space = Path(space)
@@ -1362,8 +1528,17 @@ class PanelHandler(BaseHTTPRequestHandler):
             islem, ek = veri.get("islem"), {}
             if islem == "baslat":
                 anahtar_kelimeler = veri.get("anahtar_kelimeler")
-                # hedef verilmezse araştırma kendi korpusunu açar: konular birbirine karışmasın
-                ek = t.baslat(veri.get("konu"), veri.get("konular"), hedef=str(veri.get("hedef") or tp.YENI),
+                # S-8/D35 hedef petek: {"petek": "<slug>"} verilirse o korpusa eklenir (panel petek_listesi'nden);
+                # yoksa eski davranış: hedef verilmezse araştırma kendi korpusunu açar.
+                petek = veri.get("petek")
+                if isinstance(petek, str) and petek.strip():
+                    petek = petek.strip()
+                    if petek not in {p["slug"] for p in petek_listesi(self.server.space)}:
+                        raise tp.ToplamaHatasi("bilinmeyen petek")
+                    hedef = petek
+                else:
+                    hedef = str(veri.get("hedef") or tp.YENI)
+                ek = t.baslat(veri.get("konu"), veri.get("konular"), hedef=hedef,
                               anahtar_kelimeler=anahtar_kelimeler if isinstance(anahtar_kelimeler, list) else None)
             elif islem == "indir":
                 idler = veri.get("idler")
@@ -1415,6 +1590,173 @@ class PanelHandler(BaseHTTPRequestHandler):
         except ValueError as e:
             self._json_gonder(400, {"ok": False, "hata": str(e)})
 
+    # ---- Kaynak Toplama (S-4 / D31): GET ?islem=kaynaklar|durum, POST {islem:"ara"|"topla", ...}
+    def _kaynak_toplama_get(self, u) -> None:
+        qs = parse_qs(u.query)
+        islem = (qs.get("islem") or [""])[0].strip().lower()
+        if islem == "kaynaklar":
+            try:
+                import kaynak_toplama.akis as akis
+                bilgi = akis.kaynaklar_bilgisi()
+            except Exception as e:
+                self._json_gonder(500, {"ok": False, "hata": f"{type(e).__name__}: {e}"})
+                return
+            bilgi = bilgi if isinstance(bilgi, dict) else {}
+            cevap = {"ok": True, "islem": "kaynaklar", "zaman": _simdi(),
+                     "sayi": len(bilgi.get("kaynaklar") or [])}
+            cevap.update(bilgi)
+            self._json_gonder(200, cevap)
+            return
+        if islem == "durum":
+            self._kaynak_toplama_durum_gonder()
+            return
+        self._json_gonder(400, {"ok": False, "hata": "bilinmeyen işlem (kaynaklar|durum)"})
+
+    def _kaynak_toplama_durum_gonder(self) -> None:
+        """Son iş özeti: bellek (arka plan 'topla' sonucu) + kaynak_dir/isler'deki en yeni iş dosyası."""
+        durum = getattr(self.server, "kaynak_toplama_durumu", None) or {}
+        cevap = {"ok": True, "islem": "durum", "zaman": _simdi(),
+                 "calisiyor": bool(durum.get("calisiyor")), "sorgu": durum.get("sorgu"),
+                 "job_id": durum.get("job_id"), "baslangic": durum.get("baslangic"),
+                 "bitti": durum.get("bitti"), "sonuc": durum.get("sonuc"), "hata": durum.get("hata"),
+                 "is": None, "isler": []}
+        try:
+            import kaynak_toplama.akis as akis
+            kaynak_dir = Path(akis.ayarlari_yukle().kaynak_dir)
+            cevap["kaynak_dir"] = str(kaynak_dir)
+            isler = _kaynak_toplama_isler(kaynak_dir)
+            if isler:
+                cevap["is"] = _kaynak_toplama_is_ozeti(isler[0][1])
+            cevap["isler"] = _kaynak_toplama_is_listesi(kaynak_dir)
+        except Exception as e:      # disk okunamasa da bellek durumu döner
+            cevap["disk_hata"] = f"{type(e).__name__}: {e}"
+        self._json_gonder(200, cevap)
+
+    def _kaynak_toplama_post(self) -> None:
+        veri = self._json_govde()
+        if veri is None:
+            return
+        islem = str(veri.get("islem") or "").strip().lower()
+        if islem not in ("ara", "topla", "toplu"):
+            self._json_gonder(400, {"ok": False, "hata": "bilinmeyen işlem (ara|topla|toplu)"})
+            return
+        if islem == "toplu":
+            self._kaynak_toplama_toplu(veri)
+            return
+        try:
+            import kaynak_toplama.akis as akis
+        except Exception as e:
+            self._json_gonder(500, {"ok": False, "hata": f"kaynak_toplama yok: {type(e).__name__}: {e}"})
+            return
+        try:
+            prm = _kaynak_toplama_parametreleri(veri)
+        except ValueError as e:
+            self._json_gonder(400, {"ok": False, "hata": str(e)})
+            return
+        sorgu = prm.pop("sorgu")
+        if islem == "ara":
+            try:
+                r = akis.ara(sorgu, **prm)      # senkron; dosya yazmaz
+            except ValueError as e:             # ör. bilinmeyen kaynak adı
+                self._json_gonder(400, {"ok": False, "hata": str(e)})
+                return
+            except Exception as e:
+                self._json_gonder(500, {"ok": False, "hata": f"{type(e).__name__}: {e}"})
+                return
+            ozet = _kaynak_toplama_ozet(r) or {"ok": True, "kayitlar": [], "kayit_sayisi": 0}
+            if "sayaclar" not in ozet:
+                ozet["sayaclar"] = _kaynak_toplama_sayaclar(ozet)
+            ozet["islem"] = "ara"
+            self._json_gonder(200, ozet)
+            return
+        # topla: arka plan (daemon) iş parçacığı; hemen "başladı" döner, sonuç durum ucundaki `sonuc`ta
+        indir = _kaynak_toplama_bool(veri.get("indir"), False)
+        try:
+            indirme_limiti = _kaynak_toplama_int(veri, "indirme_limiti", 10, 0, 1000)
+        except ValueError as e:
+            self._json_gonder(400, {"ok": False, "hata": str(e)})
+            return
+        petek = veri.get("petek")
+        petek = str(petek).strip()[:80] if isinstance(petek, str) and petek.strip() else None
+        kisisel_dahil = _kaynak_toplama_bool(veri.get("kisisel_dahil"), True)
+        durum = getattr(self.server, "kaynak_toplama_durumu", None)
+        kilit = getattr(self.server, "kaynak_toplama_kilidi", None)
+        if durum is None or kilit is None:
+            self._json_gonder(500, {"ok": False, "hata": "kaynak toplama durumu hazır değil"})
+            return
+        with kilit:
+            if durum.get("calisiyor"):
+                self._json_gonder(409, {"ok": False, "hata": "kaynak toplama işi sürüyor",
+                                        "job_id": durum.get("job_id")})
+                return
+            durum.update({"calisiyor": True, "baslangic": _simdi(), "bitti": None, "sonuc": None,
+                          "hata": None, "job_id": None, "sorgu": sorgu})
+
+        def _kos():
+            try:
+                # cikti verilmez: akis.topla iş klasörünü kaynak_dir/isler altında açar
+                r = akis.topla(sorgu, indir=indir, indirme_limiti=indirme_limiti, petek=petek,
+                               kisisel_dahil=kisisel_dahil, **prm)
+                ozet = _kaynak_toplama_ozet(r) or {"ok": True}
+                with kilit:
+                    durum.update({"calisiyor": False, "bitti": _simdi(), "sonuc": ozet, "hata": None,
+                                  "job_id": ozet.get("job_id"), "is_dir": ozet.get("is_dir")})
+            except Exception as e:
+                with kilit:
+                    durum.update({"calisiyor": False, "bitti": _simdi(), "sonuc": None,
+                                  "hata": f"{type(e).__name__}: {e}"})
+
+        try:
+            th = threading.Thread(target=_kos, daemon=True, name="kovan-kaynak-toplama")
+            self.server.kaynak_toplama_thread = th
+            th.start()
+        except Exception as e:
+            with kilit:
+                durum.update({"calisiyor": False, "bitti": _simdi(),
+                              "hata": f"{type(e).__name__}: {e}"})
+            self._json_gonder(500, {"ok": False, "hata": f"iş parçacığı başlatılamadı: {e}"})
+            return
+        self._json_gonder(200, {"ok": True, "tamam": True, "basladi": True, "islem": "topla",
+                                "sorgu": sorgu, "indir": indir})
+
+    def _kaynak_toplama_toplu(self, veri: dict) -> None:
+        """POST /api/kaynak_toplama {"islem":"toplu","tur":...,"icerik":...} → A1'in toplu.py'si (dinamik import).
+
+        Modül yoksa 501 döner (panel çalışmaya devam eder); toplu_isle senkron çalışır, iş klasörünü
+        kaynak_dir/isler altında açar.
+        """
+        try:
+            from kaynak_toplama import toplu as toplu_mod
+            toplu_isle = getattr(toplu_mod, "toplu_isle", None)
+        except Exception:
+            toplu_isle = None
+        if not callable(toplu_isle):
+            self._json_gonder(501, {"ok": False, "hata": "toplu ithalat modülü yok (kaynak_toplama.toplu)"})
+            return
+        icerik = veri.get("icerik")
+        if not isinstance(icerik, str) or not icerik.strip():
+            self._json_gonder(400, {"ok": False, "hata": "icerik alanı gerekli"})
+            return
+        if len(icerik) > 60000:          # gövde sınırı 64 KB; başlık/JSON payı düşülür
+            self._json_gonder(400, {"ok": False, "hata": "icerik çok büyük (en çok 60000 karakter)"})
+            return
+        tur = veri.get("tur")
+        tur = str(tur).strip().lower()[:20] if isinstance(tur, str) and tur.strip() else None
+        indir = _kaynak_toplama_bool(veri.get("indir"), False)
+        petek = veri.get("petek")
+        petek = str(petek).strip()[:80] if isinstance(petek, str) and petek.strip() else None
+        try:
+            r = toplu_isle(icerik, tur=tur, indir=indir, petek=petek)
+        except ValueError as e:
+            self._json_gonder(400, {"ok": False, "hata": str(e)})
+            return
+        except Exception as e:
+            self._json_gonder(500, {"ok": False, "hata": f"{type(e).__name__}: {e}"})
+            return
+        ozet = _kaynak_toplama_ozet(r) or {"ok": True}
+        ozet["islem"] = "toplu"
+        self._json_gonder(200, ozet)
+
     def do_GET(self):
         if not self._kaynak_denetimi():
             return
@@ -1427,6 +1769,16 @@ class PanelHandler(BaseHTTPRequestHandler):
             if not self._anahtar_denetimi():
                 return
             self._json_gonder(200, {"korpuslar": _korpuslar(self.server.space)})
+            return
+        if u.path == "/api/petekler":
+            if not self._anahtar_denetimi():
+                return
+            self._json_gonder(200, {"ok": True, "petek": self.server.space.name,
+                                    "petekler": petek_listesi(self.server.space)})
+            return
+        if u.path == "/api/kaynak_toplama":
+            if self._anahtar_denetimi():
+                self._kaynak_toplama_get(u)
             return
         if u.path == "/api/korpus/indir":
             if not self._anahtar_denetimi():
@@ -1468,6 +1820,10 @@ class PanelHandler(BaseHTTPRequestHandler):
         if u.path in ("/api/ayir", "/api/toplama"):
             if self._anahtar_denetimi():
                 self._toplama(u.path)
+            return
+        if u.path == "/api/kaynak_toplama":
+            if self._anahtar_denetimi():
+                self._kaynak_toplama_post()
             return
         if u.path in ("/api/sor", "/api/servis/kapat"):
             if not self._anahtar_denetimi():
@@ -1610,6 +1966,11 @@ class PanelSunucu(ThreadingHTTPServer):
         self.toplama = toplama.Toplama(self.space, petek_acildi=self._otonom_ekle)
         self.otonomlar = {}                    # korpus klasör adı → OtonomIsleyici
         self.otonom_hata = None
+        # Kaynak Toplama API'si (S-4): arka plan "topla" işinin bellekteki durumu (durum ucu okur)
+        self.kaynak_toplama_kilidi = threading.Lock()
+        self.kaynak_toplama_durumu = {"calisiyor": False, "baslangic": None, "bitti": None, "job_id": None,
+                                      "sorgu": None, "sonuc": None, "hata": None}
+        self.kaynak_toplama_thread = None
         self._petek_kilidi = threading.Lock()
         self._otonom_sirasi = threading.Lock()  # iki korpus aynı anda işlenip ekran kartını paylaşmasın
         super().__init__(adres, handler)

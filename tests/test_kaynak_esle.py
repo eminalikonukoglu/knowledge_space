@@ -116,6 +116,38 @@ class TekillestirTest(unittest.TestCase):
         tek = esle.tekillestir([a, b])
         self.assertEqual(len(tek[0].dosyalar), 2)
 
+    def test_kitap_veri_kimlikleri_sert_anahtar_ve_birlestirme(self):
+        # Gutenberg / Google Books / Open Library / IA / HathiTrust / OCLC / LCCN / HTID aynıysa kayıtlar birleşir
+        for alan, deger in (("gutenberg", "1342"), ("googlebooks", "abc123"), ("openlibrary", "OL123W"),
+                            ("ia", ["synthetic_item"]), ("hathitrust", ["123456"]), ("oclc", ["424023"]),
+                            ("lccn", ["62009520"]), ("htid", ["mdp.39015025315527"])):
+            self.assertIn(alan, esle._LISTE_ALANLAR, alan)
+            a = _k(baslik=f"Book identity {alan} alpha", yil=2001, dis_kimlikler={alan: deger})
+            b = _k(baslik=f"Book identity {alan} beta", yil=2002, dis_kimlikler={alan: deger})
+            tek = esle.tekillestir([a, b])
+            self.assertEqual(len(tek), 1, alan)
+            anahtarlar = esle._sert_anahtarlar(tek[0])
+            self.assertTrue(any(x.startswith(f"{alan}:") for x in anahtarlar), (alan, anahtarlar))
+            self.assertIsInstance(tek[0].dis_kimlikler.get(alan), list, alan)  # _LISTE_ALANLAR birleştirmesi
+        # farklı Gutenberg ID'leri (başlıklar benzemese de) ayrı kalır
+        a = _k(baslik="Gutenberg kitap bir", yil=2000, dis_kimlikler={"gutenberg": "11"})
+        b = _k(baslik="Gutenberg kitap iki", yil=2000, dis_kimlikler={"gutenberg": "22"})
+        self.assertEqual(len(esle.tekillestir([a, b])), 2)
+        # tanımlayıcı sayılır (başlık benzerliğiyle başka kayda bağlanmaz)
+        self.assertTrue(esle._tanimlayici_var(a))
+
+    def test_temel_anahtar_kitap_kimlikleri(self):
+        from kaynak_toplama.adaptorler.temel import Adaptor
+        self.assertEqual(Adaptor._anahtar(_k(baslik="A", dis_kimlikler={"gutenberg": 1342})), "gutenberg:1342")
+        self.assertEqual(Adaptor._anahtar(_k(baslik="A", dis_kimlikler={"googlebooks": "gb1"})), "googlebooks:gb1")
+        self.assertEqual(Adaptor._anahtar(_k(baslik="A", dis_kimlikler={"openlibrary": "OL1W"})), "openlibrary:OL1W")
+        self.assertEqual(Adaptor._anahtar(_k(baslik="A", dis_kimlikler={"ia": ["item1"]})), "ia:item1")
+        self.assertEqual(Adaptor._anahtar(_k(baslik="A", dis_kimlikler={"hathitrust": ["123"]})), "hathitrust:123")
+        self.assertEqual(Adaptor._anahtar(_k(baslik="A", dis_kimlikler={"oclc": ["424023"]})), "oclc:424023")
+        self.assertEqual(Adaptor._anahtar(_k(baslik="A", dis_kimlikler={"lccn": ["62009520"]})), "lccn:62009520")
+        self.assertEqual(Adaptor._anahtar(_k(baslik="A", dis_kimlikler={"htid": ["mdp.1"]})), "htid:mdp.1")
+        self.assertEqual(Adaptor._anahtar(_k(baslik="Synthetic Title", dis_kimlikler={})), "baslik:synthetic title")
+
 
 class FiltreSiralaTest(unittest.TestCase):
     def _kayitlar(self):
@@ -150,6 +182,17 @@ class FiltreSiralaTest(unittest.TestCase):
         for k in kayitlar:
             self.assertGreaterEqual(k.puan, 0.0)
             self.assertLessEqual(k.puan, 1.0)
+
+    def test_puanla_guncellik_simdi_yildan(self):
+        # simdi_yil = datetime.now().year: bu yılki kayıt güncellikten 0.10 tam puan alır, 20 yıl eski alır 0
+        from datetime import datetime
+        y = datetime.now().year
+        yeni = _k(baslik="A", yil=y, doi="10.1000/a")
+        eski = _k(baslik="B", yil=y - 20, doi="10.1000/b")
+        esle.puanla([eski, yeni], [{"anahtar": "x", "kayitlar": [yeni, eski]}], Sorgu(q="x"))
+        self.assertEqual(yeni.puan, 0.61)   # 0.40 alaka + 0.06 oa(None) + 0.10 güncellik + 0.05 tür
+        self.assertEqual(eski.puan, 0.11)   # 0.00 alaka + 0.06 oa(None) + 0.00 güncellik + 0.05 tür
+        self.assertGreater(yeni.puan, eski.puan)
 
 
 if __name__ == "__main__":

@@ -155,7 +155,7 @@ def md_rapor(sorgu: str, job_id: str, kaynak_durumlari: list[dict], kayitlar: li
         L.append("")
     onay = list(onay_bekleyenler if onay_bekleyenler is not None else [k for k in kayitlar if k.kosul == "belirsiz"])
     if onay:
-        L.append("## Onay bekleyenler (kosul=belirsiz; otomatik indirilmedi)")
+        L.append("## Onay bekleyenler (bilgi: kosul=belirsiz; D27'de lisans etiketi indirme engeli değildir)")
         L.append("")
         L.append("| Kayıt | Yıl | Neden | Öneri |")
         L.append("|---|---:|---|---|")
@@ -232,8 +232,8 @@ def md_rapor(sorgu: str, job_id: str, kaynak_durumlari: list[dict], kayitlar: li
     else:
         L.append("- Uyarı yok.")
     L.append("- Bu rapor yalnız yasal kaynakları kapsar; gölge/korsan kütüphaneler kullanılmaz ve engellenir.")
-    L.append("- Lisans/koşul bilgisi kanıta dayalıdır; `belirsiz` kayıtlar insan onayı olmadan indirilmez.")
-    L.append("- Dosya indirme yalnız açık lisanslı veya kişisel kullanım koşullu kayıtlarda denenir.")
+    L.append("- Lisans/koşul bilgisi bilgi amaçlıdır (D27): rapor/arayüz etiketi; indirme engeli değildir.")
+    L.append("- Tek engel kara liste (politika_disi) ve güvenlik denetimidir; eski yalnız açık mod --yalniz-acik ile korunur.")
     L.append("")
     return "\n".join(L)
 

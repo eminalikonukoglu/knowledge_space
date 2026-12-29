@@ -584,7 +584,12 @@ indirilmez); **`belirsiz`** → otomatik **inmez**, onay kuyruğu.
 
 ## 8. Adaptörler ve zenginleştirme
 
-### 8.1 Özet tablo (16 adaptör + Unpaywall)
+### 8.1 Özet tablo (21 adaptör + Unpaywall)
+
+> **Not (29 Ara 2026 — D29/S-2):** Varsayılan artık **tümü**: `--kaynak` verilmezse kayıtlı 21 adaptörün
+> tamamı denenir (özel adaptörler `biorxiv`/`hathitrust` parametre yoksa ağa çıkmadan ipucu döner;
+> `hepsi` = 21). Aşağıdaki tablo 16 temel adaptörü listeler; 5 yeni adaptör (`oapen_doab`, `wikisource`,
+> `figshare`, `dryad`, `osf`) §17'dedir. Lisans etiketi bilgi amaçlıdır ([lisans_bilgi_karari.md](lisans_bilgi_karari.md)).
 
 Ayrıntılı uç nokta/parametre/kota/ipucu bilgisi `kaynak_katalog.json`'dadır. `durum` alanları koda ve
 plan notlarına dayanır; canlı doğrulama henüz yapılmadı (§12).
@@ -609,8 +614,10 @@ plan notlarına dayanır; canlı doğrulama henüz yapılmadı (§12).
 | `gutendex` | P1 | `unverified` | — | `formats`: txt / epub / pdf | 12 sn; yavaş/timeout verebilir; canlı doğrulama bekliyor |
 | `hathitrust` (özel) | P1 | `active` | — | **Yok** (yalnız künye; `Full view` olsa bile otomatik indirme yok) | Kimlikle künye (`--hathi-kimlik`); 24 saat önbellek; `hepsi` dışında |
 
-**Kaynak seçimi:** Varsayılan (kaynak verilmezse) 9 P0 kaynağıdır. P1'ler `--kaynak` ile açılır;
-`--kaynak hepsi` özel olmayan 14 adaptörü çalıştırır (`biorxiv`, `hathitrust` hariç).
+**Kaynak seçimi (29 Ara 2026 — D29/S-2):** Varsayılan (kaynak verilmezse) **tüm adaptörler (21)** denenir;
+P0/P1 yalnız öncelik sırasıdır. `--kaynak hepsi` de 21 adaptörü çalıştırır (özel `biorxiv`/`hathitrust`
+parametresiz ağa çıkmadan ipucu döner). Daraltmak için `--kaynak <ad,...>` verin. (Eski davranış: varsayılan
+9 P0 kaynağıydı, `hepsi` özel olmayan 14 adaptördü.)
 
 ### 8.2 Özel adaptörlerin kullanımı
 
@@ -976,3 +983,70 @@ Get-Content D:\kovan\kaynak_toplama\isler\<job-id>\rapor.md -Encoding UTF8
 - `kaynak_katalog.json`: plan P2 kaynakları (`oapen_doab`, `wikisource`, `figshare`, `dryad`, `osf`) `durum: "planned"`
   ile eklendi (16 → 21 kayıt).
 - Testler: 13 yeni test; hedefli paket 298 + panel 57 test OK. Ayrıntı master rapor §6.
+
+---
+
+## 17. Her Şeyi Çek güncellemesi (29 Ara 2026)
+
+**Karar:** D27–D32 ("lisansı falan boşver, motor her şeyi çekebilmeli"); plan
+`knowledge_space/analiz_5ajan/GUNCELLEME_PLANI_5AJAN_2026-12-29.md`. Lisans etiketi artık yalnız bilgi
+amaçlıdır → [lisans_bilgi_karari.md](lisans_bilgi_karari.md).
+
+### 17.1 S-1 — Lisans kapısı kalktı (D27)
+
+- `politika._indirme_nedeni(kayit, kisisel_dahil=True)`: yalnız `hukuki_durum == "politika_disi"` engel
+  (`politika-disi-alan-adi`); `belirsiz`/`kisisel`/`mevcut` adaylar iner. `--yalniz-acik` verilirse eski
+  tablo (`_INMESIZ_HUKUKI`) kullanılır (isteğe bağlı geri dönüş).
+- `paylasim_uygun` / `graf_llm_uygun`: yalnız `politika_disi` için `False`.
+- `akis.topla` / `indir` / `devam`: `kisisel_dahil = not yalniz_acik` → varsayılan tüm adaylar iner;
+  "lisans-bilinmiyor / lisans-kisitli" reddi oluşmaz. `onay_uygula`: `acik` onayında kanıt URL zorunluluğu
+  kalkar (etiket bilgi; `onay` alanı yine yazılır).
+- Değişmeyen sınır: kara liste (`kara_liste.py`), DRM, paywall, captcha — dokunulmadı.
+- MCP (`mcp_araclari.py`): `kaynak_topla` aracı varsayılan lisans engeli olmadan indirir.
+
+### 17.2 S-2 — Varsayılan 21 adaptör (D29)
+
+- `kaynak_toplama/adaptorler/__init__.py`: `VARSAYILAN_KAYNAKLAR = list(ADAPTORLER)` → `adaptor_sec(None)`
+  21 adaptör; `"hepsi"` → 21 (özel `biorxiv`/`hathitrust` parametresiz ağa çıkmaz, `hata` + `ipucu` döner);
+  `adaptor_listesi()` `varsayilan: True` tümü. P0/P1 yalnız öncelik bilgisidir (S-2).
+- `kaynak_topla.py --kaynak` help: "varsayılan: tüm yasal adaptörler (21)". Daraltma: `--kaynak arxiv,doaj`.
+
+### 17.3 D30 — 5 yeni adaptör
+
+| Kaynak (`--kaynak`) | Takma adlar | Uç / yöntem | Not |
+|---|---|---|---|
+| `oapen_doab` | `oapen`, `doab` | OAI-PMH `ListRecords` (`oai_dc`; `from`/`until`/`set`; isteğe bağlı yerel başlık süzgeci, en çok N sayfa) | DSpace REST 404/403; canlı doğrulanan davranış `active`, doğrulanmayan yön `unverified`/`planned` |
+| `wikisource` | `ws` | `action=query&list=search` + `prop=extracts&explaintext=1` (`<dil>.wikisource.org`) | Metin (txt) adayı; dile göre host |
+| `figshare` | — | `POST https://api.figshare.com/v2/articles/search` (`search_for`, `page_size`) | Başlık / DOI / URL / id |
+| `dryad` | — | `GET https://datadryad.org/api/v2/search?q=...&per_page=...` | `_embedded["stash:datasets"]` |
+| `osf` | — | `GET https://api.osf.io/v2/nodes/?filter[title]=...&page[size]=...` | `/v2/search` 404 |
+
+Durum bilgisi `kaynak_katalog.json`'dadır (`durum`, `son_dogrulama`): yalnız canlı doğrulanan adaptör
+`active`, doğrulanmayan `unverified`/`planned` kalır. Çevrimdışı fixture testleri
+`tests/test_kaynak_yeni_adaptorler.py`, opt-in canlı smoke `tests/test_kaynak_canli.py` (`KOVAN_CANLI_TEST=1`).
+
+### 17.4 S-5 — Toplu ithalat (`toplu`, `url`, `klasor`) (D32)
+
+```powershell
+python scripts/kaynak_topla.py toplu listem.csv --tur doi --indir --petek aero-control
+python scripts/kaynak_topla.py toplu refs.bib --tur bibtex --indir
+python scripts/kaynak_topla.py url https://ornek.org/makale.pdf --indir
+python scripts/kaynak_topla.py klasor .\makaleler --petek aero-control
+```
+
+- `toplu <dosya> --tur doi|arxiv|url|bibtex|ris|csv`: DOI → Crossref → OpenAlex (anahtarlıysa) → DataCite →
+  Unpaywall (`eposta` varsa) → Europe PMC/arXiv (ID eşleşmesi); arXiv ID → `export.arxiv.org/api/query?id_list=`;
+  düz URL → doğrudan aday; BibTeX/RIS/CSV ayrıştırılır.
+- `url <url>`: tek URL (doğrudan PDF/EPUB/HTML/JATS/metin/belge) → `GuvenliIndirici` → `gelen/`.
+- `klasor <yol>`: yerel klasörü tür sezgisiyle `inbox/`a kopyalar (grind hattı).
+- Çıktı: `sonuclar.jsonl` + `kaynak_kuyrugu.jsonl` + `gelen/`; bilinmeyen/bozuk satır atlanır ve raporlanır.
+- Kod: `kaynak_toplama/toplu.py`; testler `tests/test_kaynak_toplu.py` (çevrimdışı, sahte istemci).
+
+### 17.5 Diğer sözleşme notları (A2–A4)
+
+- **S-4:** panel Collecting köprüsü (`toplama_kopru.py`) CLI adaptörlerinin tamamını kapsar (17–19 kaynak);
+  panelde "Kaynak Toplama" sekmesi + `GET/POST /api/kaynak_toplama` (ayrıntı `docs/toplama_otonom.md` §11).
+- **S-3:** `space_pack`, `korpus_paketi`, `tasinabilir_paket`, `space_explore` varsayılan `--kapsam tum`;
+  `--kapsam acik` eski. Cevap hattı `KOVAN_CEVAP_KAPSAM=acik-only` ile eski (D28/D33).
+- **S-6 / S-7:** kart kapısı `graph_sig`; `kovan_grind` aşama hatasında rc≠0 (`--allow-partial` eski),
+  `--convert-parca` / `--stages` (D34/D37).

@@ -76,7 +76,7 @@ class KaynakTaramaTest(unittest.TestCase):
 
     def test_adaptorler_dogrudan_http_istemcisi_kullanmaz(self):
         adaptorler = sorted((PAKET / "adaptorler").glob("*.py"))
-        self.assertGreaterEqual(len(adaptorler), 16)
+        self.assertGreaterEqual(len(adaptorler), 21)
         for p in adaptorler:
             metin = _oku(p)
             self.assertNotIn("urllib.request", metin, p.name)
@@ -154,9 +154,11 @@ class PromptInjectionTest(unittest.TestCase):
                   url="https://example.org/normal-article", kaynaklar=["openalex"])
         politika.siniflandir(k)
         self.assertEqual((k.kosul, k.hukuki_durum), ("belirsiz", "bilinmiyor"))
-        self.assertEqual(politika.indirilebilir_mi(k), (False, "lisans-bilinmiyor"))
-        self.assertFalse(politika.paylasim_uygun(k))
-        self.assertFalse(politika.graf_llm_uygun(k))
+        # D27: lisans etiketi indirme/paylaşım engeli değil; eski davranış --yalniz-acik ile korunur
+        self.assertEqual(politika.indirilebilir_mi(k), (True, None))
+        self.assertEqual(politika.indirilebilir_mi(k, kisisel_dahil=False), (False, "lisans-bilinmiyor"))
+        self.assertTrue(politika.paylasim_uygun(k))
+        self.assertTrue(politika.graf_llm_uygun(k))
         # dış metin yalnız veridir: tek satıra indirgenir, kırpılır, sınıflandırmayı değiştirmez
         self.assertLessEqual(len(k.baslik), 500)
         self.assertNotIn("\n", k.baslik)
@@ -173,6 +175,10 @@ class PromptInjectionTest(unittest.TestCase):
         k2 = Kayit(baslik="temiz baslik", url=f"https://{yasak}/paper", lisans={"ifade": "CC BY 4.0"})
         politika.siniflandir(k2)
         self.assertEqual((k2.kosul, k2.hukuki_durum), ("belirsiz", "politika_disi"))
+        # D27 sonrası da kara liste tek engeldir: lisans/etiket ne olursa olsun indirilemez
+        self.assertEqual(politika.indirilebilir_mi(k2), (False, "politika-disi-alan-adi"))
+        self.assertEqual(politika.indirilebilir_mi(k2, kisisel_dahil=False), (False, "politika-disi-alan-adi"))
+        self.assertFalse(politika.paylasim_uygun(k2) or politika.graf_llm_uygun(k2))
 
     def test_md_rapor_pipe_ve_satir_sonu_tabloyu_bozmaz(self):
         zehirli = "Kötü | başlık\n## Sahte başlık | ikinci sütun"

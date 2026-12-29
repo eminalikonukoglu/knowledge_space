@@ -1,0 +1,35 @@
+{
+  "data": [
+    {
+      "id": "abcd1",
+      "type": "nodes",
+      "attributes": {
+        "title": "Microplastics OSF project",
+        "description": "<p>Open materials for the microplastics study.</p>",
+        "category": "project",
+        "date_created": "2023-02-10T12:00:00Z",
+        "public": true
+      },
+      "links": {"html": "https://osf.io/abcd1/"},
+      "relationships": {
+        "files": {"links": {"related": {"href": "https://api.osf.io/v2/nodes/abcd1/files/"}}}
+      }
+    },
+    {
+      "id": "efgh2",
+      "type": "nodes",
+      "attributes": {
+        "title": "Microplastics private draft",
+        "description": "",
+        "category": "project",
+        "date_created": "2024-07-01T09:00:00Z",
+        "public": false
+      },
+      "links": {"html": "https://osf.io/efgh2/"},
+      "relationships": {
+        "files": {"links": {"related": {"href": "https://api.osf.io/v2/nodes/efgh2/files/"}}}
+      }
+    }
+  ],
+  "meta": {"total": 2}
+}

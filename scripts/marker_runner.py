@@ -21,8 +21,11 @@ Ortam değişkenleri:
   KOVAN_GOMULU_GORSEL_MAX=N      kitap başına en fazla tasvir (varsayılan 40)
 
 Kullanım:
-  py marker_runner.py [--limit N] [--redo <slug>] [--ocr-zorla <slug>]
+  py marker_runner.py [--limit N] [--parca N] [--redo <slug>] [--ocr-zorla <slug>]
                       [--bozuklari-dene] [--kuru-kosu]
+
+`--parca N` (S-7/D37): yalnız BEKLEYEN (done olmayan) PDF'lerden en fazla N tanesini işler;
+kovan_grind convert aşaması bunu çağrı başına parça olarak kullanır (0 = eski davranış).
 """
 import argparse, csv, io, os, re, shutil, subprocess, sys, time
 from collections import Counter
@@ -779,6 +782,8 @@ def kuru_kosu(pdfs, redo: bool = False, out=print, ocr_zorla: str = "",
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--parca", type=int, default=0,
+                    help="bekleyen (done olmayan) PDF'lerden en fazla N tanesini isle (0 = hepsi)")
     ap.add_argument("--redo", default="")
     ap.add_argument("--ocr-zorla", default="",
                     help="bu slug'i native olsa bile OCR yoluna (marker_single/dilimli) zorla")
@@ -796,6 +801,11 @@ def main(argv=None):
             print(f"UYARI: PDF bulunamadi: {args.ocr_zorla}", flush=True)
     elif args.limit:
         pdfs = pdfs[: args.limit]
+    if args.parca and args.parca > 0 and not (args.redo or args.ocr_zorla):
+        bekleyen = [p for p in pdfs if not done(p)]
+        secilen = bekleyen[: args.parca]
+        print(f"PARCA: bekleyen={len(bekleyen)} islenecek={len(secilen)} (parca={args.parca})", flush=True)
+        pdfs = secilen
 
     if args.kuru_kosu:
         return kuru_kosu(pdfs, redo=bool(args.redo), ocr_zorla=args.ocr_zorla,

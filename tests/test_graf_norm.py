@@ -421,7 +421,10 @@ class TestH16KarantinaVeOntoloji(GrafTestBase):
 
 
 class TestH18KimlikFiltresi(GrafTestBase):
-    """H18: kimlikler.json kullanim kisisel/belirsiz eserler temiz grafa alınmaz; dosya yoksa eski davranış."""
+    """D33/S-1: H18 kimlik filtresi varsayılan KAPALI (kisisel/belirsiz de temiz grafa girer).
+
+    Eski davranış `KOVAN_H18=1` ile korunur; kimlikler.json yoksa/bozuksa kısıt yok.
+    """
 
     def _kur(self):
         ents = [
@@ -438,34 +441,60 @@ class TestH18KimlikFiltresi(GrafTestBase):
         ]
         self.yaz(ents=ents, edges=edges)
 
-    def test_kisisel_ve_belirsiz_temiz_grafa_girmez(self):
+    KIMLIKLER = {
+        "acik-eser": {"kullanim": "acik"},
+        "kisisel-eser": {"kullanim": "kisisel"},
+        "belirsiz-eser": {"kullanim": "belirsiz"},
+        "mevcut-eser": {"kullanim": "mevcut"},
+    }
+
+    def test_varsayilan_kisisel_ve_belirsiz_de_temiz_grafa_girer(self):
+        """D33: lisans bilgi amaçlı — kisisel/belirsiz eserler temiz graf dışı bırakılmaz."""
         self._kur()
-        (self.space / "kimlikler.json").write_text(json.dumps({"eserler": {
-            "acik-eser": {"kullanim": "acik"},
-            "kisisel-eser": {"kullanim": "kisisel"},
-            "belirsiz-eser": {"kullanim": "belirsiz"},
-            "mevcut-eser": {"kullanim": "mevcut"},
-        }}, ensure_ascii=False), encoding="utf-8")
+        import graf_norm as GN
+        self.assertEqual(GN.KAYNAK_DISI_KULLANIMLAR, frozenset())
+        (self.space / "kimlikler.json").write_text(
+            json.dumps({"eserler": self.KIMLIKLER}, ensure_ascii=False), encoding="utf-8")
         rapor, out = self.calistir()
         ent_adlar = sorted(e["name"] for e in self.temiz_ents())
-        self.assertEqual(ent_adlar, ["MevcutKavram", "Uçak"])
+        self.assertEqual(ent_adlar, ["BelirsizKavram", "GizliKavram", "MevcutKavram", "Uçak"])
         ed = self.temiz_edges()
-        self.assertEqual(sorted(e["file"] for e in ed), ["acik-eser", "mevcut-eser"])
-        # kisisel/belirsiz ontology dışı satır da hiçbir çıktıya girmez
-        self.assertEqual(oku(self.logs / "graph_edges_ontoloji_disi.jsonl"), [])
-        self.assertEqual(rapor["kimlik_haric"], {"slug_sayisi": 2, "varlik_atlanan": 2, "iliski_atlanan": 2})
-        self.assertIn("kimlik: 2 eser paylasim disi", out)
-        # büyük/küçük harf + Türkçe diakritik duyarsız kullanım değeri
-        (self.space / "kimlikler.json").write_text(json.dumps({"eserler": {
-            "acik-eser": {"kullanim": "Kişisel"},
-        }}, ensure_ascii=False), encoding="utf-8")
-        rapor2, _ = self.calistir()
-        self.assertEqual(rapor2["kimlik_haric"]["slug_sayisi"], 1)
-        self.assertEqual(sorted(e["file"] for e in self.temiz_edges()), ["kisisel-eser", "mevcut-eser"])
-        self.assertEqual(sorted(e["name"] for e in self.temiz_ents()),
-                         ["BelirsizKavram", "GizliKavram", "MevcutKavram"])
+        # 4 ilişkinin 3'ü ontology tipleri (MODELLENER, DENETLENIR; kisisel MODELLENER)
+        # belirsiz-eser SEZER ontology dışı ayrı dosyaya gider
+        self.assertEqual(sorted(e["file"] for e in ed), ["acik-eser", "kisisel-eser", "mevcut-eser"])
+        self.assertEqual([e["file"] for e in oku(self.logs / "graph_edges_ontoloji_disi.jsonl")],
+                         ["belirsiz-eser"])
+        self.assertEqual(rapor["kimlik_haric"], {"slug_sayisi": 0, "varlik_atlanan": 0, "iliski_atlanan": 0})
+        self.assertNotIn("kimlik:", out)
 
-    def test_kimlikler_yoksa_eski_davranis_hepsi_girer(self):
+    def test_kovan_h18_1_eski_davranis_kisisel_belirsiz_grafa_girmez(self):
+        """KOVAN_H18=1: eski H18 — kisisel/belirsiz temiz grafa alınmaz; diakritik duyarsız."""
+        import os
+        from unittest import mock
+        self._kur()
+        (self.space / "kimlikler.json").write_text(
+            json.dumps({"eserler": self.KIMLIKLER}, ensure_ascii=False), encoding="utf-8")
+        with mock.patch.dict(os.environ, {"KOVAN_H18": "1"}):
+            rapor, out = self.calistir()
+            ent_adlar = sorted(e["name"] for e in self.temiz_ents())
+            self.assertEqual(ent_adlar, ["MevcutKavram", "Uçak"])
+            ed = self.temiz_edges()
+            self.assertEqual(sorted(e["file"] for e in ed), ["acik-eser", "mevcut-eser"])
+            # kisisel/belirsiz ontology dışı satır da hiçbir çıktıya girmez
+            self.assertEqual(oku(self.logs / "graph_edges_ontoloji_disi.jsonl"), [])
+            self.assertEqual(rapor["kimlik_haric"], {"slug_sayisi": 2, "varlik_atlanan": 2, "iliski_atlanan": 2})
+            self.assertIn("kimlik: 2 eser paylasim disi", out)
+            # büyük/küçük harf + Türkçe diakritik duyarsız kullanım değeri
+            (self.space / "kimlikler.json").write_text(json.dumps({"eserler": {
+                "acik-eser": {"kullanim": "Kişisel"},
+            }}, ensure_ascii=False), encoding="utf-8")
+            rapor2, _ = self.calistir()
+            self.assertEqual(rapor2["kimlik_haric"]["slug_sayisi"], 1)
+            self.assertEqual(sorted(e["file"] for e in self.temiz_edges()), ["kisisel-eser", "mevcut-eser"])
+            self.assertEqual(sorted(e["name"] for e in self.temiz_ents()),
+                             ["BelirsizKavram", "GizliKavram", "MevcutKavram"])
+
+    def test_kimlikler_yoksa_tum_eserler_girer(self):
         self._kur()
         rapor, _ = self.calistir()
         self.assertEqual(len(self.temiz_ents()), 4)
@@ -473,12 +502,20 @@ class TestH18KimlikFiltresi(GrafTestBase):
         self.assertEqual(rapor["kimlik_haric"]["slug_sayisi"], 0)
         self.assertEqual(len(oku(self.logs / "graph_edges_ontoloji_disi.jsonl")), 1)
 
-    def test_bozuk_kimlikler_uyari_ve_kisit_yok(self):
+    def test_bozuk_kimlikler_uyari_yalniz_h18_1_eski_modda(self):
+        import os
+        from unittest import mock
         self._kur()
         (self.space / "kimlikler.json").write_text("{bozuk", encoding="utf-8")
+        # varsayılan: kimlikler.json okunmaz -> uyarı yok, tüm eserler girer
         rapor, out = self.calistir()
         self.assertEqual(len(self.temiz_ents()), 4)
-        self.assertIn("kimlikler.json okunamadi", out)
+        self.assertNotIn("kimlikler.json okunamadi", out)
+        # KOVAN_H18=1 eski mod: uyarı basılır, kısıt uygulanmaz
+        with mock.patch.dict(os.environ, {"KOVAN_H18": "1"}):
+            rapor2, out2 = self.calistir()
+            self.assertEqual(len(self.temiz_ents()), 4)
+            self.assertIn("kimlikler.json okunamadi", out2)
 
 
 class TestH7KartVeGezginGosterimi(GrafTestBase):
