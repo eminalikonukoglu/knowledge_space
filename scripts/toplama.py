@@ -48,6 +48,7 @@ EN_AZ_KELIME = 15
 EN_COK_SIRA = 20
 MAKS_BAYT = 200 * 1024 * 1024
 ADIMLAR = ("kapsam", "arama", "eleme", "indirme", "dogrulama", "teslim")
+YENI = "yeni"      # hedef: araştırma kendi korpusunu açar
 OTONOM_ADIMLAR = ("grind", "pack", "korpus")
 OTONOM_SURE = {"grind": 3600, "pack": 600, "korpus": 900}
 _YOK = object()
@@ -640,8 +641,9 @@ def indirme_basliklari(url: str):
 # --------------------------------------------------------------------------- iş
 class Toplama:
     def __init__(self, space, llm=None, getir=_getir, indir=None, kaynaklar=None,
-                 otomatik_isle=False, komut_calistir=None):
-        self.space = Path(space)
+                 otomatik_isle=False, komut_calistir=None, petek_acildi=None):
+        self.space = Path(space)              # araştırma kaydının yeri; eserler aktif işin korpusuna gider
+        self._petek_acildi = petek_acildi     # yeni korpus klasörü açılınca çağrılır: f(Path)
         self.dizin = self.space / "outputs" / "collecting"
         self.yol = self.dizin / "arastirma.json"
         self._llm, self._getir, self._indir_fn = llm, getir, indir or self._http_indir
@@ -803,15 +805,49 @@ class Toplama:
                 "anahtar_kelimeler": _tekle_kelime(_yon_kelimeleri(soru), EN_COK_KELIME),
                 "konular": _tekle_konu(_yon_konulari(soru), EN_COK_KONU), "basit": True}
 
+    # ---- hedef korpus
+    def _hedef(self):
+        """Aktif işin korpus klasörü; yeni korpus henüz açılmadıysa None. Eski kayıtta hedef yoksa self.space."""
+        a = self.v["aktif"] or {}
+        if a.get("petek"):
+            return self.space.parent / a["petek"]
+        return None if a.get("hedef") == YENI else self.space
+
+    def _hedef_ac(self) -> Path:
+        """Yeni korpusu ilk teslimde açar: eser çıkmayan araştırma boş korpus bırakmaz."""
+        h = self._hedef()
+        if h is not None:
+            return h
+        import yeni_petek
+        a = self.v["aktif"]
+        kok = km.slugify(a["konu"])[:50].strip("-") or "korpus"
+        slug, n = kok, 2
+        while (self.space.parent / slug).exists():
+            slug, n = f"{kok}-{n}", n + 1
+        h = yeni_petek.olustur(slug, self.space.parent, baslik=a["konu"])
+        a["petek"] = slug
+        self._olay(f"Yeni korpus açıldı: {a['konu']}")
+        if self._petek_acildi is not None:
+            try:
+                self._petek_acildi(h)
+            except Exception as e:
+                self._olay(f"Korpus işleyicisi başlatılamadı: {_kisalt(e, 100)}")
+        return h
+
     # ---- komutlar
-    def baslat(self, konu, konular, anahtar_kelimeler=None) -> dict:
+    def baslat(self, konu, konular, anahtar_kelimeler=None, hedef=None) -> dict:
+        """hedef: "yeni" → araştırma kendi korpusunu açar; korpus klasör adı → ona ekler; None → self.space."""
+        hedef = str(hedef or self.space.name)
+        if hedef not in (YENI, self.space.name) and (Path(hedef).name != hedef or not (self.space.parent / hedef / "cleaned").is_dir()):
+            raise ToplamaHatasi("korpus bulunamadı")
         ks = [{"ad": _temiz(k.get("ad"), 80), "sorgu": _temiz(k.get("sorgu"), 80)}
               for k in (konular if isinstance(konular, list) else []) if isinstance(k, dict)]
         ks = [k for k in ks if k["ad"] and k["sorgu"]][:EN_COK_KONU]
         if not ks:
             raise ToplamaHatasi("en az bir konu seçin")
         yeni = {"id": f"{time.time_ns():x}", "konu": _temiz(konu, 90) or ks[0]["ad"], "konular": ks,
-                "anahtar_kelimeler": _kelime_listesi(anahtar_kelimeler)}
+                "anahtar_kelimeler": _kelime_listesi(anahtar_kelimeler),
+                "hedef": hedef, "petek": None if hedef == YENI else hedef}
         with self._kilit:
             a = self.v["aktif"]
             if a and a["durum"] in ("suruyor", "onay"):
@@ -929,14 +965,17 @@ class Toplama:
         return bulunan
 
     def _kitaplik(self):
-        """Kitaplıktaki başlıklar ve SHA-256'lar."""
+        """Hedef korpustaki başlıklar ve SHA-256'lar (henüz açılmamış yeni korpusta boş)."""
+        kok = self._hedef()
+        if kok is None:
+            return set(), set()
         try:
-            es = json.loads((self.space / "kimlikler.json").read_text(encoding="utf-8")).get("eserler") or {}
+            es = json.loads((kok / "kimlikler.json").read_text(encoding="utf-8")).get("eserler") or {}
         except (OSError, ValueError, AttributeError):
             es = {}
         es = [e for e in es.values() if isinstance(e, dict)] if isinstance(es, dict) else []
         basliklar = {km.norm(e.get("baslik")) for e in es}
-        cd = self.space / "cleaned"
+        cd = kok / "cleaned"
         if cd.is_dir():
             basliklar |= {d.name.replace("-", " ") for d in cd.iterdir() if d.is_dir()}
         return basliklar - {""}, {str(e.get("sha256")).lower() for e in es if e.get("sha256")}
@@ -1078,12 +1117,12 @@ class Toplama:
         return r.returncode, r.stdout or "", r.stderr or ""
 
     def _otonom_komutlar(self) -> dict:
-        sd = Path(__file__).resolve().parent
+        sd, petek = Path(__file__).resolve().parent, self._hedef() or self.space
         return {
-            "grind": ([sys.executable, str(sd / "kovan_grind.py"), "--space", str(self.space),
-                       "--inbox", str(self.space / "inbox"), "--once"], OTONOM_SURE["grind"]),
-            "pack": ([sys.executable, str(sd / "space_pack.py"), str(self.space)], OTONOM_SURE["pack"]),
-            "korpus": ([sys.executable, str(sd / "korpus_paketi.py"), "--space", str(self.space), "--eksikleri-atla"],
+            "grind": ([sys.executable, str(sd / "kovan_grind.py"), "--space", str(petek),
+                       "--inbox", str(petek / "inbox"), "--once"], OTONOM_SURE["grind"]),
+            "pack": ([sys.executable, str(sd / "space_pack.py"), str(petek)], OTONOM_SURE["pack"]),
+            "korpus": ([sys.executable, str(sd / "korpus_paketi.py"), "--space", str(petek), "--eksikleri-atla"],
                        OTONOM_SURE["korpus"]),
         }
 
@@ -1292,13 +1331,14 @@ class Toplama:
         """Dosyayı inbox'a taşır (uzantısı korunur), kimlik ve lisansını kimlikler.json'a yazar."""
         with self._kilit:
             kok = km.slugify(c["eser"])[:70].strip("-") or c["id"]
-            inbox, slug, n = self.space / "inbox", kok, 2
+            petek = self._hedef_ac()
+            inbox, slug, n = petek / "inbox", kok, 2
             uzanti = Path(c["dosya"]).suffix.lower() or ".pdf"
-            while (any(inbox.glob(f"{slug}.*")) or (self.space / "cleaned" / slug).exists()
-                   or any((self.space / "sources" / "raw").glob(f"{slug}.*"))):
+            while (any(inbox.glob(f"{slug}.*")) or (petek / "cleaned" / slug).exists()
+                   or any((petek / "sources" / "raw").glob(f"{slug}.*"))):
                 slug, n = f"{kok}-{n}", n + 1
             inbox.mkdir(parents=True, exist_ok=True)
-            kim = self.space / "kimlikler.json"
+            kim = petek / "kimlikler.json"
             if kim.is_file():       # dosya yoksa oluşturulmaz: filtresiz petek yanlışlıkla filtreli olurdu
                 d = json.loads(kim.read_text(encoding="utf-8"))
                 d["eserler"][slug] = {"slug": slug, "baslik": c["eser"], "yazar": c["yazar"], "yil": c["yil"], "surum": None,

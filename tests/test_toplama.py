@@ -49,7 +49,8 @@ def _eser(no, baslik, yazar="Ann Smith", kullanim="acik"):
 class Temel(unittest.TestCase):
     def setUp(self):
         self._t = tempfile.TemporaryDirectory()
-        self.sp = Path(self._t.name)
+        self.sp = Path(self._t.name) / "petek"     # kardeş korpuslar da geçici klasörde kalsın
+        self.sp.mkdir()
         (self.sp / "kimlikler.json").write_text(json.dumps({"eserler": {
             "eski": {"slug": "eski", "baslik": "Old Yaw Damper Book", "sha256": "ff", "kullanim": "mevcut"}}}), encoding="utf-8")
         self.eserler = [_eser(1, "Yaw Damper Design"), _eser(2, "Bridge Damper"), _eser(3, "Old Yaw Damper Book"),
@@ -793,10 +794,62 @@ class AraArxivTest(unittest.TestCase):
         self.assertEqual(n["k"], 1)                                  # 400 kalıcı: tekrar yok
 
 
+class YeniKorpusTestleri(Temel):
+    """Araştırma kendi korpusunu açar; mevcut korpusa eser karışmaz."""
+
+    def _kos(self, hedef, konu="Uçuş Söndürme (Test)", **kw):
+        if self.icerik:
+            self.icerik["4"] = "Dutch Roll Analysis by Bob Jones"      # ikisi de doğrulansın
+        t = self._top('{"1": 2, "2": 2, "3": 2, "4": 2}')
+        for k, v in kw.items():
+            setattr(t, k, v)
+        t.baslat(konu, KONULAR, hedef=hedef)
+        t.bekle(20)
+        t.indir([c["id"] for c in t.durum()["bulunanlar"] if c["durum"] == "aday"])
+        t.bekle(20)
+        return t
+
+    def test_yeni_korpus_acilir_eskisine_karismaz(self):
+        acilan = []
+        t = self._kos("yeni", _petek_acildi=acilan.append)
+        y = self.sp.parent / "ucus-sondurme-test"
+        self.assertEqual(acilan, [y])
+        self.assertEqual(t.durum()["aktif"]["petek"], y.name)
+        self.assertEqual(sorted(p.name for p in (y / "inbox").iterdir()), ["dutch-roll-analysis.pdf", "yaw-damper-design.pdf"])
+        self.assertFalse((self.sp / "inbox").exists())
+        self.assertEqual(list(json.loads((self.sp / "kimlikler.json").read_text(encoding="utf-8"))["eserler"]), ["eski"])
+        kim = json.loads((y / "kimlikler.json").read_text(encoding="utf-8"))["eserler"]
+        self.assertEqual({k: v["kullanim"] for k, v in kim.items()},
+                         {"yaw-damper-design": "acik", "dutch-roll-analysis": "belirsiz"})
+        import korpus_paketi as kk
+        self.assertEqual(kk._slug_baslik(y), ("ucus-sondurme-test", "Uçuş Söndürme (Test)"))
+        self.assertIn(str(y), t._otonom_komutlar()["grind"][0])
+
+    def test_ayni_ad_ikinci_korpus_acar(self):
+        self._kos("yeni")
+        t = self._kos("yeni")
+        self.assertEqual(t.durum()["aktif"]["petek"], "ucus-sondurme-test-2")
+
+    def test_eser_inmezse_korpus_acilmaz(self):
+        self.icerik = {}
+        t = self._kos("yeni")
+        self.assertIsNone(t.durum()["aktif"]["petek"])
+        self.assertEqual([p.name for p in self.sp.parent.iterdir()], ["petek"])
+
+    def test_mevcut_korpusa_ekler_ve_gecersiz_hedef(self):
+        d = self.sp.parent / "diger"
+        (d / "cleaned" / "yaw-damper-design").mkdir(parents=True)
+        t = self._kos("diger")
+        self.assertEqual([p.name for p in (d / "inbox").iterdir()], ["dutch-roll-analysis.pdf"])   # var olan elendi
+        for kotu in ("yok", "..", "../petek", "diger/cleaned"):
+            with self.assertRaises(tp.ToplamaHatasi):
+                t.baslat("K", KONULAR, hedef=kotu)
+
+
 class HttpTestleri(Temel):
     def setUp(self):
         super().setUp()
-        self.srv = kp.sunucu_kur(self.sp, port=0)
+        self.srv = kp.sunucu_kur(self.sp, port=0, otomatik_isle=False)
         self.srv.toplama = self._top()
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
 
@@ -825,6 +878,24 @@ class HttpTestleri(Temel):
         self.assertEqual(self._post("/api/toplama", {"islem": "indir", "idler": "yok"})[0], 409)
         self.assertEqual(self._post("/api/toplama", {"islem": "sil"})[0], 409)
         self.assertEqual(self._post("/api/toplama", {"islem": "kapat"})[1]["toplama"]["aktif"], None)
+
+    def test_hedefsiz_istek_yeni_korpus_ister(self):
+        _, y = self._post("/api/toplama", {"islem": "baslat", "konu": "K", "konular": KONULAR})
+        self.assertEqual((y["toplama"]["aktif"]["hedef"], y["toplama"]["aktif"]["petek"]), ("yeni", None))
+        self.srv.toplama.bekle(20)
+
+    def test_korpus_secimi(self):
+        (self.sp / "cleaned" / "a").mkdir(parents=True)
+        (self.sp.parent / "diger" / "cleaned").mkdir(parents=True)
+        self.assertEqual({p["slug"]: p["eser"] for p in kp.petek_listesi(self.sp)}, {"petek": 1, "diger": 0})
+        self.assertEqual(self._post("/api/petek", {"slug": "yok"})[0], 404)
+        self.assertEqual(self._post("/api/petek", {"slug": "../diger"})[0], 404)
+        self.assertEqual(self._post("/api/petek", {"slug": "diger"}), (200, {"ok": True, "petek": "diger"}))
+        self.assertEqual((self.srv.space.name, self.srv.servis.space.name, self.srv.toplama.space.name),
+                         ("diger", "diger", "petek"))
+        self.srv.servis.kapat = lambda: False          # soru sürerken değişmez
+        self.assertEqual(self._post("/api/petek", {"slug": "petek"})[0], 409)
+        self.assertEqual(self.srv.space.name, "diger")
 
     def test_yabanci_site_reddedilir(self):
         kod, _ = self._post("/api/toplama", {"islem": "kapat"}, Origin="https://evil.example")

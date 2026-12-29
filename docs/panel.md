@@ -54,6 +54,8 @@ Kitaplık listesi `/api/durum → kitaplik` alanından gelir ve `cleaned/` altı
 
 Adımlar: Kapsam → Arama → Eleme → **kullanıcı onayı** → İndirme → Doğrulama → Kitaplığa (`inbox/`).
 
+- **Hedef korpus:** her araştırma varsayılan olarak **kendi korpusunu** açar (`<petekler>/<konu-slug>/`; ilk eser doğrulanınca).
+  Kartta "Ekle: …" seçilirse eserler var olan korpusa gider. "Zaten var" elemesi yalnız hedef korpusa bakar.
 - **Kaynaklar (anahtarsız, açık erişim):** NASA NTRS, arXiv, HAL, Zenodo, Internet Archive (yalnız açık lisansı yazılı metinler).
   Yalnız bu servislerin sunucularından, https ile indirilir; dosya başına üst sınır 200 MB.
 - **Eleme:** kitaplıkta olan başlıklar düşer; kalanları LLM puanlar (LLM yoksa sorgu kelimeleri). Açık lisanslı ve doğrudan
@@ -62,9 +64,16 @@ Adımlar: Kapsam → Arama → Eleme → **kullanıcı onayı** → İndirme →
   ve ancak "Yine de ekle" ile kitaplığa girer.
 - **Lisans:** `kimlikler.json`'a `acik` / `kisisel` / `belirsiz` yazılır; son ikisi yalnız yerel aramada kullanılır, cevaplara girmez.
   `kimlikler.json` olmayan petekte dosya oluşturulmaz.
-- **Kitaplığa giren dosya işlenmiş değildir:** kuyrukta bekler; öğütücüyü (`kovan_grind.py`) ayrıca çalıştırmak gerekir.
+- **İşleme otomatiktir:** panel her korpus için bir işleyici açar (`otonom_isleyici.py`); korpuslar sırayla işlenir.
 - Durum `outputs/collecting/arastirma.json`, biten araştırmalar `outputs/collecting/gecmis/`.
-- API: `POST /api/ayir {soru}`; `POST /api/toplama {islem: baslat|indir|al|durdur|kapat|cikar, …}`; durum `/api/durum → toplama`.
+- API: `POST /api/ayir {soru}`; `POST /api/toplama {islem: baslat|indir|al|durdur|kapat|cikar, …}` (`baslat` için `hedef`: `"yeni"`
+  (varsayılan) ya da korpus klasör adı); durum `/api/durum → toplama`.
+
+### Korpus seçici
+
+Üstteki açılır liste panelin baktığı korpusu değiştirir: Sor, Kitaplık ve yükleme seçili korpusla çalışır
+(`POST /api/petek {slug}`; soru cevaplanırken 409). Değişince modeller kapanır, ilk soruda yeniden açılır.
+Panel yeniden başlarsa `--space` ile verilen korpusa döner. Karışmış bir korpusu bölmek için: `scripts/korpus_ayir.py`.
 
 ## Veri bölümleri ve kaynakları
 

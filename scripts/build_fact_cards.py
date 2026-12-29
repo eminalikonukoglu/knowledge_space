@@ -230,10 +230,26 @@ def save_card_vectors(path, E):
     return E16
 
 
+def eski_vektorler(dizin):
+    """Önceki kartlar: ({metin: satır}, vektör dizisi). Eksik/uyumsuzsa ({}, None) → hepsi yeniden gömülür."""
+    js, npy = Path(dizin) / "cards.jsonl", Path(dizin) / "cards.npy"
+    try:
+        E = np.load(npy)
+        with open(js, encoding="utf-8") as f:
+            metinler = [json.loads(ln)["text"] for ln in f]
+    except (OSError, ValueError, KeyError):
+        return {}, None
+    if E.ndim != 2 or E.dtype != EMB_DTYPE or len(metinler) != E.shape[0] or not np.isfinite(E).all():
+        return {}, None
+    return {t: i for i, t in enumerate(metinler)}, E
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=0, help="sadece ilk N kart (test)")
     ap.add_argument("--batch-size", type=int, default=64)
+    ap.add_argument("--hepsini-gom", action="store_true",
+                    help="metni değişmeyen kartların eski vektörünü kullanma (embedding modeli değiştiyse)")
     args = ap.parse_args()
 
     OUT.mkdir(parents=True, exist_ok=True)
@@ -244,27 +260,44 @@ def main():
     print(f"kart: {len(cards)} | metin ort. {sum(len(c['text']) for c in cards)//max(1,len(cards))} kar "
           f"| hazirlik {time.time()-t0:.0f} sn", flush=True)
 
-    with open(OUT / "cards.jsonl", "w", encoding="utf-8") as f:
-        for c in cards:
-            f.write(json.dumps(c, ensure_ascii=False) + "\n")
+    def kartlari_yaz():
+        with open(OUT / "cards.jsonl", "w", encoding="utf-8") as f:
+            for c in cards:
+                f.write(json.dumps(c, ensure_ascii=False) + "\n")
+
     if args.limit:
+        kartlari_yaz()
         print("limit modu: embedding atlandi", flush=True)
         return
-
-    import torch
-    from sentence_transformers import SentenceTransformer
-    print("GPU:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "YOK",
-          "| cihaz:", kp.device(), flush=True)
-    uygun, bellek_mesaji = kp.agir_is_denetimi("bilgi kartlari")
-    if not uygun:
-        print(f"HATA: {bellek_mesaji}", file=sys.stderr, flush=True)
-        raise SystemExit(3)
-    m = SentenceTransformer(str(MODEL or kp.embedding_model_dir()), device=kp.device())
-    m.max_seq_length = 512
+    eski, E_eski = ({}, None) if args.hepsini_gom else eski_vektorler(OUT)
     texts = [c["text"] for c in cards]
+    yeni = [i for i, t in enumerate(texts) if t not in eski]
+    print(f"vektor: {len(texts) - len(yeni)} kart eskisinden, {len(yeni)} kart yeniden gomulecek", flush=True)
+
     t1 = time.time()
-    E = m.encode(texts, batch_size=args.batch_size, normalize_embeddings=True,
-                 show_progress_bar=False).astype(np.float32)
+    Y = None
+    if yeni:
+        import torch
+        from sentence_transformers import SentenceTransformer
+        print("GPU:", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "YOK",
+              "| cihaz:", kp.device(), flush=True)
+        uygun, bellek_mesaji = kp.agir_is_denetimi("bilgi kartlari")
+        if not uygun:
+            print(f"HATA: {bellek_mesaji}", file=sys.stderr, flush=True)
+            raise SystemExit(3)
+        m = SentenceTransformer(str(MODEL or kp.embedding_model_dir()), device=kp.device())
+        m.max_seq_length = 512
+        Y = m.encode([texts[i] for i in yeni], batch_size=args.batch_size, normalize_embeddings=True,
+                     show_progress_bar=False).astype(np.float32)
+    boyut = Y.shape[1] if Y is not None else E_eski.shape[1] if E_eski is not None else 1024
+    E = np.empty((len(texts), boyut), dtype=np.float32)
+    if Y is not None:
+        E[yeni] = Y
+    korunan = [i for i, t in enumerate(texts) if t in eski]
+    if korunan:
+        E[korunan] = E_eski[[eski[texts[i]] for i in korunan]]
+    # metin ve vektör art arda yazılır: gömme sırasında kesilirse eski çift bozulmadan kalır
+    kartlari_yaz()
     E16 = save_card_vectors(OUT / "cards.npy", E)
     npy_mb = (OUT / "cards.npy").stat().st_size / 1048576
     nan = int(np.isnan(E16).sum())

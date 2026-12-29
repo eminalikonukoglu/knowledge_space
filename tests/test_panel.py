@@ -451,7 +451,7 @@ class HttpTestleri(unittest.TestCase):
         cagri = {}
 
         class SahteToplama:
-            def baslat(self, konu, konular, anahtar_kelimeler=None):
+            def baslat(self, konu, konular, anahtar_kelimeler=None, hedef=None):
                 cagri.update(konu=konu, konular=konular, anahtar_kelimeler=anahtar_kelimeler)
                 return {"sirada": False}
 
@@ -469,35 +469,24 @@ class HttpTestleri(unittest.TestCase):
         self.assertEqual(cagri, {"konu": "Mikroplastikler", "konular": konular, "anahtar_kelimeler": kelimeler})
         self.assertEqual(y["toplama"]["aktif"]["id"], "is1")
 
-    def test_toplama_baslat_anahtar_kelimesiz_eski_cagri(self):
+    def test_toplama_baslat_hedef_ve_bozuk_kelime(self):
         cagri = []
 
-        class EskiToplama:
-            def baslat(self, konu, konular):
-                cagri.append((konu, konular))
+        class SahteToplama:
+            def baslat(self, konu, konular, anahtar_kelimeler=None, hedef=None):
+                cagri.append((konu, anahtar_kelimeler, hedef))
                 return {"sirada": True}
 
             def durum(self):
                 return {}
 
-        self.srv.toplama = EskiToplama()
+        self.srv.toplama = SahteToplama()
         konular = [{"ad": "a", "sorgu": "b"}]
-        # anahtar_kelimeler yok → 2 argümanlı çağrı
-        kod, govde = self._json_post("/api/toplama", {"islem": "baslat", "konu": "k", "konular": konular})
-        self.assertEqual(kod, 200, govde[:300])
-        self.assertEqual(cagri[-1], ("k", konular))
-        self.assertTrue(json.loads(govde.decode("utf-8")).get("sirada"))
-        # liste değilse (bozuk veri) yine 2 argümanlı çağrı
-        kod, govde = self._json_post("/api/toplama", {"islem": "baslat", "konu": "k2", "konular": konular,
-                                                      "anahtar_kelimeler": "microplastics"})
-        self.assertEqual(kod, 200, govde[:300])
-        self.assertEqual(cagri[-1], ("k2", konular))
-        # eski imza + anahtar_kelimeler listesi → TypeError yakalanır, 2 argümanlı çağrıya düşülür
-        kod, govde = self._json_post("/api/toplama", {"islem": "baslat", "konu": "k3", "konular": konular,
-                                                      "anahtar_kelimeler": ["x"]})
-        self.assertEqual(kod, 200, govde[:300])
-        self.assertEqual(cagri[-1], ("k3", konular))
-        self.assertEqual(len(cagri), 3)
+        for ek in ({}, {"anahtar_kelimeler": "liste değil"}, {"hedef": "aero", "anahtar_kelimeler": ["x"]}):
+            kod, govde = self._json_post("/api/toplama", {"islem": "baslat", "konu": "k", "konular": konular, **ek})
+            self.assertEqual(kod, 200, govde[:300])
+        # hedef verilmezse araştırma kendi korpusunu açar
+        self.assertEqual(cagri, [("k", None, "yeni"), ("k", None, "yeni"), ("k", ["x"], "aero")])
 
 
 class PanelGuvenlikTestleri(unittest.TestCase):
@@ -1217,10 +1206,10 @@ class PanelOtonomTestleri(unittest.TestCase):
                     self.assertEqual(kayit.get("basla"), 1)
                     self.assertEqual(kayit.get("otonom_space"), self.sp.resolve())
                     self.assertEqual(kayit.get("otonom_kw", {}).get("poll"), kp.OTONOM_POLL)
-                    # toplama.Toplama YALNIZ (space) ile kurulur; otomatik_isle kwarg'ı GÖNDERİLMEZ
+                    # toplama.Toplama'ya otomatik_isle GÖNDERİLMEZ (iki işleme hattı çakışmasın)
                     self.assertEqual(len(kayit.get("toplama", [])), 1)
                     a, kw = kayit["toplama"][0]
-                    self.assertEqual((len(a), kw), (1, {}))
+                    self.assertEqual((len(a), list(kw)), (1, ["petek_acildi"]))
                     self.assertEqual(Path(a[0]).resolve(), self.sp.resolve())
                     # panel kapanınca işleyici durdurulur (ikinci kapanışta tekrar çağrılmaz)
                     srv.server_close()
@@ -1286,6 +1275,27 @@ class PanelOtonomTestleri(unittest.TestCase):
         finally:
             srv.server_close()
         self.assertFalse(srv.otonom._is.is_alive())
+
+    def test_her_korpusun_isleyicisi_acilir(self):
+        import toplama
+        import otonom_isleyici
+        (self.sp.parent / "ikinci" / "cleaned").mkdir(parents=True)
+        SahteToplama, SahteOtonom = self._sahte_siniflar({})
+        p = self._env()
+        try:
+            with mock.patch.object(toplama, "Toplama", SahteToplama), \
+                    mock.patch.object(otonom_isleyici, "OtonomIsleyici", SahteOtonom):
+                srv = kp.sunucu_kur(self.sp, "127.0.0.1", 0)
+                try:
+                    self.assertEqual(set(srv.otonomlar), {"bos-petek", "ikinci"})
+                    srv._otonom_ekle(self.sp.parent / "ucuncu")
+                    self.assertIn("ucuncu", srv.otonomlar)
+                    srv.otonomlar["ikinci"].v = {"aktif": True}      # çalışan işleyici gösterilir
+                    self.assertIs(srv.otonom, srv.otonomlar["ikinci"])
+                finally:
+                    srv.server_close()
+        finally:
+            p.stop()
 
     def test_durum_ucu_otonom_isleyiciyi_dondurur(self):
         import toplama

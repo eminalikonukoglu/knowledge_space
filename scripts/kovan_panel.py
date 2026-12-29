@@ -972,6 +972,20 @@ def _korpuslar(space) -> list:
         return []
 
 
+def petek_listesi(space) -> list:
+    """Korpus seçicinin seçenekleri: [{"slug" (klasör adı), "baslik", "eser"}], ada göre."""
+    try:
+        import korpus_paketi as kk
+        out = []
+        for p in kk.korpus_petekleri(space):
+            c = p / "cleaned"
+            out.append({"slug": p.name, "baslik": kk._slug_baslik(p)[1] or p.name,
+                        "eser": sum(1 for x in c.iterdir() if x.is_dir()) if c.is_dir() else 0})
+        return sorted(out, key=lambda x: x["baslik"].lower())
+    except Exception:
+        return []
+
+
 def durum_topla(space) -> dict:
     """Panelin tek JSON yanıtı: space + kuyruk + çıktılar + kaynaklar + korpuslar."""
     space = Path(space)
@@ -1348,15 +1362,9 @@ class PanelHandler(BaseHTTPRequestHandler):
             islem, ek = veri.get("islem"), {}
             if islem == "baslat":
                 anahtar_kelimeler = veri.get("anahtar_kelimeler")
-                if isinstance(anahtar_kelimeler, list):
-                    try:
-                        ek = t.baslat(veri.get("konu"), veri.get("konular"), anahtar_kelimeler=anahtar_kelimeler)
-                    except TypeError as e:   # eski toplama.Toplama imzası (anahtar_kelimeler parametresi yok)
-                        if "anahtar_kelimeler" not in str(e):
-                            raise
-                        ek = t.baslat(veri.get("konu"), veri.get("konular"))
-                else:
-                    ek = t.baslat(veri.get("konu"), veri.get("konular"))
+                # hedef verilmezse araştırma kendi korpusunu açar: konular birbirine karışmasın
+                ek = t.baslat(veri.get("konu"), veri.get("konular"), hedef=str(veri.get("hedef") or tp.YENI),
+                              anahtar_kelimeler=anahtar_kelimeler if isinstance(anahtar_kelimeler, list) else None)
             elif islem == "indir":
                 idler = veri.get("idler")
                 t.indir([str(i) for i in idler] if isinstance(idler, list) else [])
@@ -1375,6 +1383,19 @@ class PanelHandler(BaseHTTPRequestHandler):
             self._json_gonder(409, {"ok": False, "hata": str(e)})
         except OSError as e:
             self._json_gonder(500, {"ok": False, "hata": f"{type(e).__name__}: {e}"})
+
+    def _petek(self) -> None:
+        """POST /api/petek {"slug"} — panelin baktığı korpusu değiştirir."""
+        veri = self._json_govde()
+        if veri is None:
+            return
+        try:
+            self.server.petek_sec(str(veri.get("slug") or ""))
+            self._json_gonder(200, {"ok": True, "petek": self.server.space.name})
+        except KeyError:
+            self._json_gonder(404, {"ok": False, "hata": "korpus bulunamadı"})
+        except RuntimeError as e:
+            self._json_gonder(409, {"ok": False, "hata": str(e)})
 
     def _sor(self) -> None:
         """POST /api/sor {"soru": "..."} — cevap servisine sorar (ilk soruda modeller yüklenir)."""
@@ -1418,6 +1439,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             if u.path == "/api/durum":
                 try:
                     d = durum_topla(self.server.space)
+                    d["petek"], d["petekler"] = self.server.space.name, petek_listesi(self.server.space)
                     d["servis"] = self.server.servis.durum()
                     d["toplama"] = self.server.toplama.durum()
                     otonom = getattr(self.server, "otonom", None)
@@ -1438,6 +1460,10 @@ class PanelHandler(BaseHTTPRequestHandler):
             if not self._anahtar_denetimi():
                 return
             self._korpus_uret(u)
+            return
+        if u.path == "/api/petek":
+            if self._anahtar_denetimi():
+                self._petek()
             return
         if u.path in ("/api/ayir", "/api/toplama"):
             if self._anahtar_denetimi():
@@ -1580,28 +1606,60 @@ class PanelSunucu(ThreadingHTTPServer):
         import toplama
         # toplama'nın kendi otomatik hattı KAPALI kalır (varsayılan): otonom işlemeyi sunucu düzeyindeki
         # OtonomIsleyici yürütür; iki hat çakışmasın.
-        self.toplama = toplama.Toplama(self.space)             # komut gelene kadar ağa çıkmaz
-        self.otonom = None
+        # Araştırma kaydı açılış korpusunda durur (seçim değişse de sürer); eserler işin kendi korpusuna gider.
+        self.toplama = toplama.Toplama(self.space, petek_acildi=self._otonom_ekle)
+        self.otonomlar = {}                    # korpus klasör adı → OtonomIsleyici
         self.otonom_hata = None
+        self._petek_kilidi = threading.Lock()
+        self._otonom_sirasi = threading.Lock()  # iki korpus aynı anda işlenip ekran kartını paylaşmasın
         super().__init__(adres, handler)
         if self.otomatik_isle:
-            try:
-                import otonom_isleyici
-                otonom = otonom_isleyici.OtonomIsleyici(self.space, poll=OTONOM_POLL)
-                otonom.basla()
-                self.otonom = otonom
-            except Exception as e:   # işleyici kurulamazsa panel yine açık kalsın
-                self.otonom = None
-                self.otonom_hata = f"{type(e).__name__}: {e}"
+            self._otonom_ekle(self.space)
+            for p in petek_listesi(self.space):
+                self._otonom_ekle(self.space.parent / p["slug"])
+
+    def _otonom_ekle(self, space):
+        """Korpusun işleyicisini başlatır (varsa dokunmaz); kurulamazsa panel yine açık kalır."""
+        space = Path(space)
+        if not self.otomatik_isle or space.name in self.otonomlar:
+            return
+        try:
+            import otonom_isleyici
+            o = otonom_isleyici.OtonomIsleyici(space, poll=OTONOM_POLL, sira=self._otonom_sirasi)
+            o.basla()
+            self.otonomlar[space.name] = o
+        except Exception as e:
+            self.otonom_hata = f"{type(e).__name__}: {e}"
+
+    @property
+    def otonom(self):
+        """Gösterilecek işleyici: o an çalışan, yoksa seçili korpusunki."""
+        for o in list(self.otonomlar.values()):
+            if (getattr(o, "v", None) or {}).get("aktif"):
+                return o
+        return self.otonomlar.get(self.space.name)
+
+    def petek_sec(self, slug: str) -> None:
+        """Panelin korpusunu değiştirir. Bulunamazsa KeyError; o an cevap yazılıyorsa RuntimeError."""
+        import cevap_servisi
+        with self._petek_kilidi:
+            if slug not in {p["slug"] for p in petek_listesi(self.space)}:
+                raise KeyError(slug)
+            if slug == self.space.name:
+                return
+            if not self.servis.kapat():
+                raise RuntimeError("bir soru cevaplanıyor, bitince değiştirin")
+            self.space = self.space.parent / slug
+            self.servis = cevap_servisi.CevapServisi(self.space)
 
     def server_close(self):
-        otonom = getattr(self, "otonom", None)
-        if otonom is not None and not getattr(self, "_otonom_durdu", False):
+        if not getattr(self, "_otonom_durdu", False):
             self._otonom_durdu = True
-            try:
-                otonom.durdur()
-            except Exception:
-                pass
+            for o in list(getattr(self, "otonomlar", {}).values()):
+                try:
+                    o.durdur()
+                except Exception:
+                    pass
         super().server_close()
 
 
@@ -1713,6 +1771,9 @@ SAYFA_HTML = r"""<!doctype html>
   .ust{background:#fff;border-bottom:1px solid var(--cizgi)}
   .ust-ic{max-width:1160px;margin:0 auto;padding:12px 20px;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:16px}
   .marka{display:flex;align-items:center;gap:10px;min-width:0}
+  .petek-sec,.ay-hedef select{font:inherit;font-size:14px;color:var(--yazi);background:#fff;border:1px solid var(--cizgi);border-radius:10px;padding:8px 10px;cursor:pointer}
+  .petek-sec{max-width:200px;min-width:0;text-overflow:ellipsis;font-weight:600}
+  .ay-hedef{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px} .ay-hedef select,.ay-hedef input{width:100%;min-width:0} .ay-hedef input[hidden]{display:none}
   .marka b{font:700 22px/1 "Segoe UI Variable Display","Segoe UI",sans-serif;letter-spacing:.04em}
   .hex{display:grid;place-items:center;width:38px;height:44px;clip-path:polygon(50% 0,100% 25%,100% 75%,50% 100%,0 75%,0 25%);background:var(--gri);color:var(--soluk);flex:none}
   .akis{display:flex}
@@ -1848,7 +1909,7 @@ SAYFA_HTML = r"""<!doctype html>
 </svg>
 
 <header class="ust"><div class="ust-ic">
-  <div class="marka"><span class="hex" style="background:var(--yazi);color:var(--bal)"><svg class="i"><use href="#i-hedef"/></svg></span><b>BAL</b></div>
+  <div class="marka"><span class="hex" style="background:var(--yazi);color:var(--bal)"><svg class="i"><use href="#i-hedef"/></svg></span><b>BAL</b><select id="petekSec" class="petek-sec" aria-label="Korpus" title="Korpus" hidden></select></div>
   <nav class="akis" aria-label="Ana menü">
     <a class="ist" href="#sor" data-sekme="sor"><span class="hex"><svg class="i"><use href="#i-sor"/></svg></span><b>Sor</b><small id="nSor"></small></a>
     <a class="ist" href="#collecting" data-sekme="collecting"><span class="hex"><svg class="i"><use href="#i-topla"/></svg></span><b>Collecting</b><small id="nCollecting"></small></a>
@@ -1868,6 +1929,7 @@ SAYFA_HTML = r"""<!doctype html>
     <div class="kart ayrim" id="ayrim" aria-live="polite" hidden>
       <div class="ay-sat"><svg class="i"><use href="#i-ara"/></svg><b>Anahtar kelimeler</b><div class="ay-govde"><div id="ayKelime" class="cipler"></div><div class="ay-ekle"><input id="ayKelimeGirdi" type="text" maxlength="60" placeholder="Yeni anahtar kelime" aria-label="Yeni anahtar kelime" autocomplete="off"><button id="ayKelimeEkle" type="button">Ekle</button></div></div></div>
       <div class="ay-sat"><svg class="i"><use href="#i-hedef"/></svg><b>Araştırma konuları</b><div class="ay-govde"><div id="ayKonu" class="cipler"></div><div class="ay-ekle"><input id="ayKonuAd" type="text" maxlength="80" placeholder="Konu adı" aria-label="Yeni konu adı" autocomplete="off"><input id="ayKonuSorgu" type="text" maxlength="160" placeholder="Sorgu: microplastics review; microplastics methods" aria-label="Yeni konu sorgusu" autocomplete="off"><button id="ayKonuEkle" type="button">Ekle</button></div></div></div>
+      <div class="ay-sat"><svg class="i"><use href="#i-kitap"/></svg><b>Korpus</b><div class="ay-govde ay-hedef"><select id="ayHedef" aria-label="Eserler hangi korpusa eklensin"></select><input id="ayAd" type="text" maxlength="90" placeholder="Korpus adı" aria-label="Yeni korpusun adı" autocomplete="off"></div></div>
       <div class="ay-alt"><span class="kucuk soluk" id="aySayac"></span><span class="kucuk soluk" id="ayDurum" role="status"></span><button id="btnTopla" class="ana"><svg class="i"><use href="#i-topla"/></svg><span>Kaynak topla</span></button></div>
     </div>
     <div class="cevap-duzen" id="cevapDuzen" hidden>
@@ -1974,11 +2036,30 @@ function ciz(d){
   $('nPaylas').textContent = kp.length + ' korpus';
   $('nSistem').textContent = r.ram ? 'RAM ' + yz(r.ram.yuzde) : '';
   servisCiz((d.servis || {}).durum);
+  if (degisti('petek', [d.petek, d.petekler])) petekCiz(d.petek, d.petekler || []);
   if (degisti('kuyruk', [k, oi])) kuyrukCiz(k, oi);
   if (degisti('kitaplik', kt)) kitaplikCiz();
   if (degisti('korpus', kp)) korpuslariCiz(kp);
   sistemCiz(d); toplamaCiz(d.toplama, oi);
 }
+
+// ---- korpus seçici ----
+function petekCiz(secili, l){
+  const s = $('petekSec'), h = $('ayHedef'), eski = h.value; s.textContent = ''; h.textContent = '';
+  const sec = (kutu, deger, yazi) => { const o = el('option', '', yazi); o.value = deger; kutu.appendChild(o); };
+  sec(h, 'yeni', 'Yeni korpus aç');
+  l.forEach(p => { sec(s, p.slug, p.baslik + ' · ' + bicim(p.eser)); sec(h, p.slug, 'Ekle: ' + p.baslik); });
+  s.value = secili; s.title = (l.find(p => p.slug === secili) || {}).baslik || ''; s.hidden = l.length < 2;
+  h.value = l.some(p => p.slug === eski) ? eski : 'yeni'; hedefCiz();
+}
+function hedefCiz(){ $('ayAd').hidden = $('ayHedef').value !== 'yeni'; }
+$('ayHedef').onchange = hedefCiz;
+$('petekSec').onchange = async () => {
+  const s = $('petekSec'); s.disabled = true;
+  try { await postJson('/api/petek', {slug: s.value}); $('cevapDuzen').hidden = true; delete $('hazirlik').dataset.sabit; }
+  catch(e){ s.value = (sonVeri || {}).petek || ''; $('soruDurum').textContent = e.message; $('hazirlik').dataset.sabit = '1'; location.hash = '#sor'; }
+  s.disabled = false; await yenile();
+};
 
 // ---- cevap servisi durumu ----
 let soruyor = false;
@@ -2384,7 +2465,8 @@ function toplamaCiz(gelen, sunucuOtonom){
 function aktifCiz(){
   const a = tVeri.aktif, hepsi = tVeri.bulunanlar || [], kutu = $('tArastirma'), bas = el('div', 'baslik'), sol = el('div'), dg = el('div', 'dugmeler'); kutu.textContent = ''; bas.style.margin = '0';
   const suruyor = a && a.durum === 'suruyor', ad = {suruyor:'Sürüyor', onay:'İndirmek için onayınızı bekliyor', bitti:'Bitti', durdu:'Durdu'};
-  sol.append(el('h1', '', a ? a.konu : 'Araştırma yok'), el('span', 'soluk', a ? ad[a.durum] || '' : 'Bir soru sorun, konularını burada toplayın'));
+  const pk = a && ((sonVeri || {}).petekler || []).find(p => p.slug === a.petek), nereye = !a ? '' : a.petek ? ' · Korpus: ' + (pk ? pk.baslik : a.petek) : a.hedef === 'yeni' ? ' · Yeni korpus açılacak' : '';
+  sol.append(el('h1', '', a ? a.konu : 'Araştırma yok'), el('span', 'soluk', a ? (ad[a.durum] || '') + nereye : 'Bir soru sorun, konularını burada toplayın'));
   if (!a) dg.append(dugme('Soru sor', 'ana', () => { location.hash = '#sor'; $('soru').focus(); }, 'sor'));
   else if (suruyor) dg.append(dugme('Durdur', '', () => toplaKomut({islem:'durdur'})));
   else {
@@ -2491,12 +2573,12 @@ async function soruAyir(soru){
   const konular = Array.isArray(a.konular) ? a.konular : [];
   ayrim = {konu: a.konu || '', anahtar_kelimeler: kel.filter(k => typeof k === 'string' && k.trim()).map(k => k.trim()).slice(0, AY_KELIME_EN_COK),
     konular: konular.filter(k => k && k.ad).map(k => ({ad: String(k.ad), sorgu: String(k.sorgu || k.ad), sec: true})).slice(0, AY_KONU_EN_COK)};
-  ayKelimeCiz(); ayKonuCiz();
+  ayKelimeCiz(); ayKonuCiz(); $('ayAd').value = ayrim.konu; $('ayHedef').value = 'yeni'; hedefCiz();
   $('ayDurum').textContent = a.basit ? 'LLM bağlı değil, konular sorudan alındı' : ''; $('btnTopla').hidden = false; aySayacCiz();
 }
 $('btnTopla').onclick = async () => {
   if (!ayrim) return; const b = $('btnTopla'); b.disabled = true;
-  const j = await toplaKomut({islem:'baslat', konu: ayrim.konu, konular: ayrim.konular.filter(k => k.sec).map(k => ({ad: k.ad, sorgu: k.sorgu})), anahtar_kelimeler: ayrim.anahtar_kelimeler.slice()});
+  const j = await toplaKomut({islem:'baslat', hedef: $('ayHedef').value, konu: ($('ayHedef').value === 'yeni' && $('ayAd').value.trim()) || ayrim.konu, konular: ayrim.konular.filter(k => k.sec).map(k => ({ad: k.ad, sorgu: k.sorgu})), anahtar_kelimeler: ayrim.anahtar_kelimeler.slice()});
   if (ayrim) aySayacCiz(); else b.disabled = false;
   location.hash = j && j.sirada ? '#collecting/sira' : '#collecting';
 };

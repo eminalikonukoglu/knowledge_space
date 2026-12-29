@@ -258,7 +258,7 @@ class OtonomIsleyici:
 
     def __init__(self, space, *, poll: float = VARSAYILAN_POLL, otomatik_korpus: bool = True,
                  komut_calistir=None, python: str | None = None, scripts_dir=None,
-                 kilitle: bool = True, uyku=time.sleep):
+                 kilitle: bool = True, uyku=time.sleep, sira=None):
         self.space = Path(space)
         self.scripts_dir = Path(scripts_dir) if scripts_dir else Path(__file__).resolve().parent
         self.runtime = self.scripts_dir.parent
@@ -273,6 +273,7 @@ class OtonomIsleyici:
         self.kilitle = bool(kilitle)
         self._uyku = uyku
         self._dur = threading.Event()
+        self._sira = sira       # ortak kilit: birden çok korpusun işleyicisi ekran kartını sırayla kullanır
         self._is = None
         self._kilit = threading.RLock()
         self._kilit_benim = False
@@ -532,6 +533,18 @@ class OtonomIsleyici:
         else:
             self._guncelle(aktif=False, son_durum=durum, son_tur=son, adimlar=adimlar)
 
+    def _sirayla(self, fn) -> dict:
+        """fn'i ortak kilitle çalıştırır; beklerken durdurulursa çalıştırmaz."""
+        if self._sira is None:
+            return fn()
+        while not self._sira.acquire(timeout=0.5):
+            if self._dur.is_set():
+                return {"tamam": False, "atlandi": "durduruldu"}
+        try:
+            return {"tamam": False, "atlandi": "durduruldu"} if self._dur.is_set() else fn()
+        finally:
+            self._sira.release()
+
     # ---- döngü
     def _dongu(self) -> None:
         self._olay("dongu_basladi", poll=self.poll)
@@ -553,7 +566,7 @@ class OtonomIsleyici:
                         bekle = max(bekle, float(self.v.get("bekleme_sn") or 30))
                     # geri çekilme süresi dolduysa dene
                     if not self._ardisik_hata or (self.v.get("bekleme_sn") or 0) <= 0:
-                        r = self.tek_tur()
+                        r = self._sirayla(self.tek_tur)
                         if not r.get("tamam") and not r.get("atlandi"):
                             bekle = max(self.poll, float(self.v.get("bekleme_sn") or 30))
                         elif r.get("tamam") and not r.get("atlandi"):
@@ -568,7 +581,7 @@ class OtonomIsleyici:
                         self._guncelle(bekleme_sn=max(0, float(self.v.get("bekleme_sn") or 0) - self.poll))
                     else:
                         self._guncelle(bekleyen=0)
-                        r = self.tek_tur(zorla=True, sebep="yarim")
+                        r = self._sirayla(lambda: self.tek_tur(zorla=True, sebep="yarim"))
                         bekle = max(self.poll, 2.0) if r.get("tamam") else max(self.poll, float(self.v.get("bekleme_sn") or 30))
                 elif (n <= 0 and not grinder_calisiyor(self.space) and not yarim_kalmis_mi(self.space)
                       and self.v.get("son_durum") in ("kismi", "hata")
@@ -578,7 +591,7 @@ class OtonomIsleyici:
                     if float(self.v.get("bekleme_sn") or 0) > 0:
                         self._guncelle(bekleme_sn=max(0, float(self.v.get("bekleme_sn") or 0) - self.poll))
                     else:
-                        r = self._yeniden_pack_korpus()
+                        r = self._sirayla(self._yeniden_pack_korpus)
                         bekle = max(self.poll, 2.0) if r.get("tamam") else max(self.poll, float(self.v.get("bekleme_sn") or 30))
                 elif self.v.get("son_durum") in ("suruyor",):
                     self._guncelle(aktif=False, son_durum="bekliyor", asama=None)

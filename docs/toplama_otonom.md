@@ -40,7 +40,10 @@ Soru → `{"konu", "anahtar_kelimeler", "konular"}`.
 - **Önbellek:** LLM'den en az bir geçerli konu gelen sonuç `self._ayrim[soru]` içinde tutulur (aynı soru için LLM
   yeniden çağrılmaz; 200 kaydı aşınca temizlenir). Eski davranış korunur.
 
-## 2. `baslat(konu, konular, anahtar_kelimeler=None)`
+## 2. `baslat(konu, konular, anahtar_kelimeler=None, hedef=None)`
+
+- `hedef`: `"yeni"` → iş kendi korpusunu açar (`aktif.petek` ilk teslimde dolar); korpus klasör adı → ona ekler;
+  `None` → `Toplama`'nın kendi peteği. Panel hedef verilmeyen isteği `"yeni"` sayar.
 
 - `konular`: `[{"ad", "sorgu"}]`, boş ad/sorgu atılır, en çok 20 konu (kullanıcı arayüzde düzenleyebilir,
   silebilir, ekleyebilir; son hâli buraya gelir).
