@@ -805,6 +805,20 @@ class TestPaketleyici(unittest.TestCase):
         self.assertIn("service.json-parola", k('{"url": "http://127.0.0.1:1234", "password": "abc12345"}', []))
         self.assertIn("yerel-sir:service.json", k("içinde gizli-token-987654 var", [("service.json", "gizli-token-987654")]))
 
+    def test_baska_kullanici_yolu_belge_icerigi_olarak_muaf(self):
+        # LNIO makalesindeki 'C:\Users\2060x\...' gibi başka kullanıcı yolu belge içeriğidir, sızıntı değildir
+        # (korpus_paketi ile aynı kural); BU makinenin kullanıcı klasörü ise yakalanır.
+        d = self.tmp / "iz_baska"
+        d.mkdir()
+        (d / "a.md").write_text("runs: C:\\Users\\2060x\\Desktop\\runs\\lnio_v6", encoding="utf-8")
+        self.assertEqual(tp._sifre_iz_tara(d, ek_sirlar=[]), [])
+        if not tp._EV_KULLANICI:
+            self.skipTest("home adı boş")
+        (d / "b.md").write_text("C:\\Users\\" + tp._EV_KULLANICI + "\\Desktop\\not.txt", encoding="utf-8")
+        sorunlar = tp._sifre_iz_tara(d, ek_sirlar=[])
+        self.assertTrue(any("b.md" in s for s in sorunlar), sorunlar)
+        self.assertFalse(any(s.startswith("a.md") for s in sorunlar), sorunlar)
+
     def test_sifre_ve_yerel_iz_sizinti_taramasi(self):
         hedef, rapor = self._uret("paket_iz", dogrula=True)
         self.assertTrue(rapor["tamam"], rapor.get("dogrulama", {}).get("hatalar"))

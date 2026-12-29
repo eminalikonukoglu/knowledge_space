@@ -139,6 +139,18 @@ SIFRE_IZ_DESENLERI = (
                                        re.IGNORECASE)),
 )
 KOVAN_LLM_ANAHTAR_RX = re.compile(r"KOVAN_LLM_API_KEY\s*=([^\r\n#]*)")
+
+# 'C:\Users\' deseni: yalniz BU makinenin kullanici klasoru (home.name) sizintidir; baska kullanici adlari
+# (ör. yayimlanmis bir makalenin kod ciktisindaki 'C:\Users\2060x\...') belge icerigidir (korpus_paketi ile ayni kural).
+_EV_KULLANICI = Path.home().name or ""
+_EV_KULLANICI_RX = (re.compile(r"C:(?:\\{1,2}|/)Users(?:\\{1,2}|/)" + re.escape(_EV_KULLANICI) + r"(?![\w.-])",
+                               re.IGNORECASE)
+                    if _EV_KULLANICI else None)
+
+
+def _ev_kullanici_yolu_var(metin: str) -> bool:
+    """Metinde BU makinenin kullanıcı klasörü (kullanıcı adı home.name; düz ya da ters bölüyle) geçiyor mu?"""
+    return bool(_EV_KULLANICI_RX and _EV_KULLANICI_RX.search(metin))
 _METIN_UZANTILARI = frozenset((
     ".py", ".txt", ".bat", ".env", ".json", ".jsonl", ".md", ".yaml", ".yml", ".tsv", ".csv",
     ".cfg", ".ini", ".toml", ".xml", ".html", ".js", ".css", ".rst", ".tex", ".log", ".cmd",
@@ -452,6 +464,10 @@ def _sifre_iz_tara(hedef: Path, ek_sirlar=None) -> list:
         except OSError:
             return
         bulunan = _metin_sizinti_desenleri(metin, sirlar)
+        if "C:\\Users\\" in bulunan and not _ev_kullanici_yolu_var(metin):
+            # Baska kullanici adlari belge icerigidir (ör. LNIO makalesindeki 'C:\Users\2060x\Desktop\runs');
+            # bu makinenin kullanici adi zaten ayri '108097' deseniyle yakalanir.
+            bulunan = [b for b in bulunan if b != "C:\\Users\\"]
         if bulunan:
             sorunlar.append(f"{_goreli(p)}: {', '.join(bulunan)}")
 
