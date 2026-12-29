@@ -401,7 +401,7 @@ class HttpTestleri(unittest.TestCase):
         kod, html_b = self._istek("/", anahtar=False)
         html = html_b.decode("utf-8")
         self.assertEqual(kod, 200)
-        self.assertIn("<title>BAL</title>", html)
+        self.assertIn("<title>UZAY</title>", html)
         self.assertIn("Kuyruğa ekle", html)
         self.assertIn("/api/durum", html)
         self.assertIn("Çıktılar", html)

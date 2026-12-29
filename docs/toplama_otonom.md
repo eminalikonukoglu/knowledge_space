@@ -399,7 +399,6 @@ Paylaş'ta "Yeniden üret" hata veriyordu (aşağıda 6).
 - Testler: toplama/köprü/otonom hedefli 298 test + panel 57 test OK (13 yeni test). Panelde etkili olması için
   panelin yeniden başlatılması gerekir.
 
-
 ---
 
 ## 11. Her Şeyi Çek güncellemesi (29 Ara 2026)
@@ -436,3 +435,25 @@ amaçlıdır → [lisans_bilgi_karari.md](lisans_bilgi_karari.md).
   CLI'dadır (`docs/kaynak_toplama.md` §17.4); panel ucu varsa aynı fonksiyonlara bağlanır.
 - **Not:** panelin yeni kaynakları ve bayrakları görmesi için panelin yeniden başlatılması gerekir.
   Veri göçü (kapsam `tum`) Dalga C'de `scripts/goc_kapsam_tum.py` ile yapılır.
+
+---
+
+## 12. Toplu araştırma kuyruğu (`adimlama.py`, `toplu_arastirma.py`)
+
+Sor'a uzun, maddeli ya da çok satırlı metin yazılınca metin adımlara bölünür; kullanıcı listeyi düzenleyip başlatır.
+
+1. **Bölme** (`POST /api/adimla {"metin"}`, iş başlatmaz): numara/madde/başlık/satır listeleri kurallarla, düz metin
+   LLM ile (yoksa paragraflarla) bölünür. En çok 60.000 karakter ve 100 adım; aşarsa hata verir, sessizce kırpmaz.
+2. **Terim ayıklama ve genişletme** (`genislet`): kurallar metinde yazılı kısaltma, tırnak, parantez ve özel adları
+   bulur; LLM Türkçe/İngilizce karşılık, eş anlamlı ve alt konu sorguları üretir. LLM'in atladığı yazılı terim geri
+   eklenir. Sorgular konulara dönüşümlü dizilir (kaynak süresi dolarsa hiçbir konu aranmamış kalmaz).
+3. **Adım**: en çok 40 sorgu → eleme → bulunan başlıklardan en çok 12 yeni sorgu (ikinci tur) → `kullanim: acik`
+   eserlerden en çok 60'ı kendiliğinden iner (`KOVAN_TOPLU_ADIM_ESER`). Bütün adımlar aynı korpusa yazar.
+4. **Onay**: ötekiler (lisansı belirsiz, inmeyen, doğrulanamayan, 60 sınırını aşan) `toplu_bekleyen.json`'da birikir,
+   kuyruk bitince Bulunanlar'da onaya sunulur.
+5. **Dayanıklılık**: adım hatası kuyruğu durdurmaz; panel kapanırsa kuyruk `durdu` olur, `toplu_devam` süren adımı
+   baştan koşar ve hatalıları yeniden dener. Diskte 10 GB'tan az yer kalırsa durur. LLM yokken yazılı terimi de olmayan
+   adım uydurma sorgu yerine hata verir.
+
+Komutlar (`POST /api/toplama`): `toplu_baslat {baslik, adimlar, baglam, hedef}`, `toplu_devam`, `toplu_cikar {id}`.
+Başka araştırma varsa toplu iş sıraya girer; `durum().plan` adım adım sayıları verir. Testler: `test_toplu_arastirma.py`.

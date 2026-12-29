@@ -35,6 +35,7 @@ from pathlib import Path
 import kaynak_veri as kv
 import kimlik as km
 import pdf_bul_ve_indir as pbi
+from toplu_arastirma import TopluArastirma
 
 UA = "bal-toplama/1.0"
 
@@ -681,13 +682,14 @@ def indirme_basliklari(url: str):
 
 
 # --------------------------------------------------------------------------- iş
-class Toplama:
+class Toplama(TopluArastirma):
     def __init__(self, space, llm=None, getir=_getir, indir=None, kaynaklar=None,
                  otomatik_isle=False, komut_calistir=None, petek_acildi=None):
         self.space = Path(space)              # araştırma kaydının yeri; eserler aktif işin korpusuna gider
         self._petek_acildi = petek_acildi     # yeni korpus klasörü açılınca çağrılır: f(Path)
         self.dizin = self.space / "outputs" / "collecting"
         self.yol = self.dizin / "arastirma.json"
+        self.bekleyen_yol = self.dizin / "toplu_bekleyen.json"     # kuyruk bitince onaya sunulacak eserler
         self._llm, self._getir, self._indir_fn = llm, getir, indir or self._http_indir
         self.kaynaklar = KAYNAKLAR if kaynaklar is None else kaynaklar
         self.otomatik_isle = bool(otomatik_isle)
@@ -706,11 +708,13 @@ class Toplama:
         o = d.get("otonom")
         self.v = {"aktif": d.get("aktif"), "sira": d.get("sira") or [], "adaylar": d.get("adaylar") or [],
                   "gunluk": d.get("gunluk") or [], "bulunan": d.get("bulunan") or {},
-                  "otonom": o if isinstance(o, dict) else None}
+                  "otonom": o if isinstance(o, dict) else None,
+                  "plan": d["plan"] if isinstance(d.get("plan"), dict) else None}
+        self._bekleyen = self._bekleyen_oku() if self.v["plan"] else []
         a = self.v["aktif"]
         if isinstance(a, dict) and "anahtar_kelimeler" not in a:      # eski kayıt: alanı boş listeyle tamamla
             a["anahtar_kelimeler"] = []
-        if isinstance(a, dict) and a.get("durum") == "suruyor":       # panel iş sürerken kapanmış
+        if isinstance(a, dict) and (a.get("durum") == "suruyor" or self._plan_suruyor()):   # panel iş sürerken kapanmış
             self._yarim_birak("Panel kapandığı için durdu")
         o = self.v.get("otonom")
         if isinstance(o, dict) and o.get("durum") == "suruyor":       # otomatik hat panel kapanırken yarıda kalmış
@@ -726,12 +730,15 @@ class Toplama:
     def durum(self) -> dict:
         with self._kilit:
             a = self.v["aktif"]
+            if a and self._plan_suruyor():      # adımlar arasında "bitti" görünüp düğmeleri açmasın
+                a = {**a, "durum": "suruyor"}
             yon = []
             for k in self.kaynaklar:
                 b = self.v["bulunan"].get(k[0]) or {}
                 yon.append({"ad": k[0], "aciklama": k[1], "durum": b.get("durum"), "bulunan": b.get("sayi")})
             return json.loads(json.dumps({
                 "aktif": a, "sira": [{"id": s["id"], "konu": s["konu"], "alt": [k["ad"] for k in s["konular"]]} for s in self.v["sira"]],
+                "plan": self._plan_ozet(),
                 "yontemler": yon, "gunluk": self.v["gunluk"][:60],
                 "bulunanlar": [{**{k: c.get(k) for k in ("id", "eser", "yazar", "yil", "site", "sayfa_url", "lisans",
                                                          "kullanim", "durum", "not", "puan")},
@@ -797,6 +804,7 @@ class Toplama:
             if c["durum"] == "indiriliyor":
                 c["durum"] = "aday"
         a["durum"] = "durdu"
+        self._plan_durdu()
         self._olay(neden)
 
     # ---- kapsam: soru → anahtar kelimeler + konular
@@ -862,13 +870,16 @@ class Toplama:
             return h
         import yeni_petek
         a = self.v["aktif"]
-        kok = km.slugify(a["konu"])[:50].strip("-") or "korpus"
+        baslik = a.get("korpus_adi") or a["konu"]
+        kok = km.slugify(baslik)[:50].strip("-") or "korpus"
         slug, n = kok, 2
         while (self.space.parent / slug).exists():
             slug, n = f"{kok}-{n}", n + 1
-        h = yeni_petek.olustur(slug, self.space.parent, baslik=a["konu"])
+        h = yeni_petek.olustur(slug, self.space.parent, baslik=baslik)
         a["petek"] = slug
-        self._olay(f"Yeni korpus açıldı: {a['konu']}")
+        if self.v.get("plan"):          # sonraki adımlar aynı korpusa eklesin
+            self.v["plan"]["petek"] = slug
+        self._olay(f"Yeni korpus açıldı: {baslik}")
         if self._petek_acildi is not None:
             try:
                 self._petek_acildi(h)
@@ -877,11 +888,23 @@ class Toplama:
         return h
 
     # ---- komutlar
-    def baslat(self, konu, konular, anahtar_kelimeler=None, hedef=None) -> dict:
-        """hedef: "yeni" → araştırma kendi korpusunu açar; korpus klasör adı → ona ekler; None → self.space."""
+    def _hedef_denetle(self, hedef) -> str:
         hedef = str(hedef or self.space.name)
         if hedef not in (YENI, self.space.name) and (Path(hedef).name != hedef or not (self.space.parent / hedef / "cleaned").is_dir()):
             raise ToplamaHatasi("korpus bulunamadı")
+        return hedef
+
+    def _plan_suruyor(self) -> bool:
+        return (self.v.get("plan") or {}).get("durum") == "suruyor"
+
+    def _mesgul_mu(self) -> bool:
+        """Yeni araştırma beklemeli mi? Duran kuyruk da yer tutar: üzerine başlamak kalan adımları silerdi."""
+        a, p = self.v["aktif"], self.v.get("plan")
+        return bool(a and (a["durum"] in ("suruyor", "onay") or (p and p["durum"] != "bitti")))
+
+    def baslat(self, konu, konular, anahtar_kelimeler=None, hedef=None) -> dict:
+        """hedef: "yeni" → araştırma kendi korpusunu açar; korpus klasör adı → ona ekler; None → self.space."""
+        hedef = self._hedef_denetle(hedef)
         ks = [{"ad": _temiz(k.get("ad"), 80), "sorgu": _temiz(k.get("sorgu"), 80)}
               for k in (konular if isinstance(konular, list) else []) if isinstance(k, dict)]
         ks = [k for k in ks if k["ad"] and k["sorgu"]][:EN_COK_KONU]
@@ -891,8 +914,7 @@ class Toplama:
                 "anahtar_kelimeler": _kelime_listesi(anahtar_kelimeler),
                 "hedef": hedef, "petek": None if hedef == YENI else hedef}
         with self._kilit:
-            a = self.v["aktif"]
-            if a and a["durum"] in ("suruyor", "onay"):
+            if self._mesgul_mu():
                 if len(self.v["sira"]) >= EN_COK_SIRA:
                     raise ToplamaHatasi("sıra dolu")
                 self.v["sira"].append(yeni)
@@ -902,8 +924,11 @@ class Toplama:
         return {"sirada": False}
 
     def _basla(self, yeni):
+        if yeni.get("plan"):
+            self._plan_basla(yeni["plan"])
+            return
         self._arsivle()
-        self.v.update(adaylar=[], gunluk=[], bulunan={}, otonom=None, aktif={
+        self.v.update(plan=None, adaylar=[], gunluk=[], bulunan={}, otonom=None, aktif={
             **yeni, "durum": "suruyor", "baslangic": datetime.now().strftime("%Y-%m-%d %H:%M"),
             "adimlar": {a: {"durum": "bekliyor"} for a in ADIMLAR}})
         self._adim("kapsam", "bitti", f"{len(yeni['konular'])} konu")
@@ -948,7 +973,7 @@ class Toplama:
                 self._basla(self.v["sira"].pop(0))
                 return
             self._arsivle()
-            self.v.update(aktif=None, adaylar=[], gunluk=[], bulunan={})
+            self.v.update(aktif=None, adaylar=[], gunluk=[], bulunan={}, plan=None)
             self._yaz()
 
     def siradan_cikar(self, idd) -> None:
@@ -960,7 +985,7 @@ class Toplama:
         a = self.v["aktif"]
         if not a:
             raise ToplamaHatasi("araştırma yok")
-        if a["durum"] == "suruyor":
+        if a["durum"] == "suruyor" or self._plan_suruyor():
             raise ToplamaHatasi("araştırma sürüyor")
 
     def _calistir(self, is_fn):
@@ -992,7 +1017,8 @@ class Toplama:
         except ValueError:
             sure_siniri = KAYNAK_SURE
         with self._kilit:
-            self.v["bulunan"][ad] = {"durum": "suruyor", "sayi": 0}
+            onceki = (self.v["bulunan"].get(ad) or {}).get("sayi") or 0       # ikinci sorgu turunda birikir
+            self.v["bulunan"][ad] = {"durum": "suruyor", "sayi": onceki}
         t0 = time.monotonic()
         for i, (sorgu, konu) in enumerate(sorgular(konular)):
             if self._dur.is_set() or time.monotonic() - t0 > sure_siniri or (i and self._dur.wait(ara_sn)):
@@ -1007,7 +1033,7 @@ class Toplama:
             if time.monotonic() - t0 > sure_siniri:   # yavaş tek istek sınırı aşabilir; sonraki sorguya geçme
                 break
         with self._kilit:
-            self.v["bulunan"][ad] = {"durum": "hata" if hata and not bulunan else "bitti", "sayi": len(bulunan)}
+            self.v["bulunan"][ad] = {"durum": "hata" if hata and not bulunan else "bitti", "sayi": onceki + len(bulunan)}
             biten = sum(b["durum"] != "suruyor" for b in self.v["bulunan"].values())
             self._adim("arama", "suruyor", f"{biten} / {len(self.kaynaklar)} kaynak")
         self._olay(f"{ad}: {len(bulunan)} sonuç" + (f" ({hata}, bazı aramalar cevapsız)" if hata else ""))
@@ -1030,14 +1056,28 @@ class Toplama:
         return basliklar - {""}, {str(e.get("sha256")).lower() for e in es if e.get("sha256")}
 
     def _ara_ve_ele(self):
-        konular = self.v["aktif"]["konular"]
+        tek = self._tara_ele(self.v["aktif"]["konular"])
+        if tek is None:
+            return
+        kalan = [c for c in tek if c["durum"] == "aday"]
+        with self._kilit:
+            self.v["adaylar"] = tek
+            self.v["aktif"]["durum"] = "onay" if kalan else "bitti"
+        self._adim("eleme", "bitti", f"{len(kalan)} uygun")
+
+    @staticmethod
+    def _sirala(eserler) -> list:
+        return sorted(eserler, key=lambda c: (c["durum"] == "elendi", -c.get("puan", 0), c["kullanim"] != "acik"))
+
+    def _tara_ele(self, konular, haric=(), lisans_sinir=10):
+        """Kaynakları tarar ve eler → puan sıralı eserler; durdurulduysa None. `haric`: atlanacak başlıklar (norm)."""
         self._adim("arama", "suruyor")
         with cf.ThreadPoolExecutor(max(1, len(self.kaynaklar))) as ex:
             hepsi = [c for l in ex.map(lambda k: self._kaynak_tara(k, konular), self.kaynaklar) for c in l]
         if self._dur.is_set():
-            return
+            return None
         var, _ = self._kitaplik()
-        tek, gorulen = [], set()
+        tek, gorulen = [], set(haric)
         for c in hepsi:
             n = km.norm(c["eser"])
             if not n or n in gorulen or not adres_izinli(c["site"], c["url"], c.get("izinli_hostlar")):
@@ -1051,23 +1091,20 @@ class Toplama:
         bak = [c for c in tek if c["durum"] == "aday"]
         self._puanla(bak)
         if self._dur.is_set():
-            return
-        tek.sort(key=lambda c: (c["durum"] == "elendi", -c.get("puan", 0), c["kullanim"] != "acik"))
+            return None
+        tek = self._sirala(tek)
         kalan = [c for c in tek if c["durum"] == "aday"]
-        # arXiv lisansı yalnız elemeyi geçen ilk 10 eser için okunur (servis istek aralığı istiyor);
+        # arXiv lisansı yalnız elemeyi geçen ilk `lisans_sinir` eser için okunur (servis istek aralığı istiyor);
         # HuggingFace Papers kayıtları da arXiv makalesidir (sayfa_url .../papers/<id>), aynı OAI kaydı.
-        for i, c in enumerate([c for c in kalan if c["site"] in ("arXiv", "HuggingFace")][:10]):
+        for i, c in enumerate([c for c in kalan if c["site"] in ("arXiv", "HuggingFace")][:lisans_sinir]):
             if i and self._dur.wait(1.5):
-                return
+                return None
             try:
                 c["lisans"], c["kullanim"] = lisans_arxiv(c["sayfa_url"], self._getir)
             except Exception:
                 pass
-        with self._kilit:
-            self.v["adaylar"] = tek
-            self.v["aktif"]["durum"] = "onay" if kalan else "bitti"
-        self._adim("eleme", "bitti", f"{len(kalan)} uygun")
         self._olay(f"Eleme bitti: {len(tek)} eserden {len(kalan)} uygun")
+        return tek
 
     def _puanla(self, adaylar):
         a = self.v["aktif"]
@@ -1144,7 +1181,7 @@ class Toplama:
             self.v["aktif"]["durum"] = "bitti"
             self._olay(f"Bitti: {d.count('teslim')} eser kitaplık kuyruğunda")
         # otomatik işleme: yalnız teslim edilmiş eser varsa ve kullanıcı açıkça istediyse (varsayılan kapalı)
-        if self.otomatik_isle and not self._dur.is_set() and d.count("teslim") > 0:
+        if self.otomatik_isle and not self._plan_suruyor() and not self._dur.is_set() and d.count("teslim") > 0:
             try:
                 self._otonom_baslat()
             except Exception as e:      # hat başlatılamasa bile araştırma tamamlanmış sayılır
