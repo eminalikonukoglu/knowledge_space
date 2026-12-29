@@ -240,8 +240,25 @@ def state_load():
               + (f" (yedek: {bad.name})" if bad else ""), flush=True)
         return {}
 
+def _dayanikli_replace(kaynak, hedef):
+    """os.replace; Windows'ta gecici PermissionError (baska surec dosyayi okuyor) icin kisa araliklarla dener.
+
+    Panel/otonom extract_state.json'i okurken os.replace [WinError 5] verebiliyor (29 Ara 12:24 goc hatasi).
+    """
+    son = None
+    for bekle in (0.0, 0.3, 0.6, 1.2, 2.0, 3.0, 4.0):
+        try:
+            os.replace(kaynak, hedef)
+            return
+        except PermissionError as e:
+            son = e
+            if bekle:
+                time.sleep(bekle)
+    raise son
+
+
 def state_save(st):
-    """Atomik kaydet: ayni dizine tmp yaz + os.replace."""
+    """Atomik kaydet: ayni dizine tmp yaz + dayanikli os.replace (gecici PermissionError'da retry)."""
     p = state_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix="extract_state.", suffix=".tmp", dir=str(p.parent))
@@ -250,7 +267,7 @@ def state_save(st):
             json.dump(st, f, ensure_ascii=False, indent=1)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, p)
+        _dayanikli_replace(tmp, p)
     except Exception:
         try:
             os.unlink(tmp)
@@ -289,7 +306,7 @@ def _jsonl_kitap_suz(yol, slug):
             f.writelines(kalan)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, p)
+        _dayanikli_replace(tmp, p)
     except Exception:
         try:
             os.unlink(tmp)
