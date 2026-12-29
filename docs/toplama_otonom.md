@@ -367,4 +367,8 @@ Paylaş'ta "Yeniden üret" hata veriyordu (aşağıda 6).
   ile görsel tasviri ~24 sn → ~7 sn'ye indiğinden sonraki turlarda convert belirgin hızlıdır.
 - **Testler:** `tests/test_otonom_isleyici.py` **31 test** (+4: kısmi turda pack+korpus, zorla turda yeni öğe,
   korpus hatası sonrası grind'siz yeniden deneme, açılışta durum devralma / pasif devralınmama),
-  `tests/test_korpus_paketi.py` **10 test** (+1: başka kullanıcı yolu muafiyeti).
+  `tests/test_korpus_paketi.py` **10 test** (+1: başka kullanıcı yolu muafiyeti). Tam paket (lead,
+  29 Ara 08:37–08:48): **`Ran 1378 tests in 619.294s — 1 hata, skipped=2`** (Ofis COM testleri bu kez
+  yavaştı: 6 test × ~17–21 sn). Tek hata `test_portability.TestNoHardcodedPaths`: yeni
+  `_ev_kullanici_yolu_var` docstring'indeki `C:/Users/` literalini yakaladı → docstring düzeltildi;
+  `test_portability.TestNoHardcodedPaths` + `test_korpus_paketi` 12 test OK (kalan tüm testler yeşil).

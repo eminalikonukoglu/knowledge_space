@@ -404,7 +404,7 @@ _EV_KULLANICI_RX = (re.compile(r"C:(?:\\{1,2}|/)Users(?:\\{1,2}|/)" + re.escape(
 
 
 def _ev_kullanici_yolu_var(metin: str) -> bool:
-    """Metinde BU makinenin kullanıcı klasörü (C:\\Users\\<home> ya da C:/Users/<home>) geçiyor mu?"""
+    """Metinde BU makinenin kullanıcı klasörü (kullanıcı adı home.name; düz ya da ters bölüyle) geçiyor mu?"""
     return bool(_EV_KULLANICI_RX and _EV_KULLANICI_RX.search(metin))
 
 
