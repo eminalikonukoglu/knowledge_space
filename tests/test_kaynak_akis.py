@@ -906,6 +906,23 @@ class AraTest(AkisTemel):
         self.assertTrue(pdf_adaylari >= {"https://example.org/pdf/1003-gold.pdf",
                                          "https://repository.example.org/1003.pdf"}, pdf_adaylari)
 
+    def test_eposta_parametresi_unpaywalla_ulasir(self):
+        """--eposta / eposta= parametresi Ayarlar'a yansımalı: Unpaywall çağrısı yapılır ve uyarı basılmaz."""
+        from unittest import mock
+        ay = Ayarlar(gelen_dir=self.tmp / "gelen_ep", kaynak_dir=self.tmp / "kt_ep", onbellek=False)
+        kayit = Kayit(baslik="Gold open access article", yil=2024, doi="10.1000/kovan.2024.003",
+                      acik_erisim=None, url="https://doi.org/10.1000/kovan.2024.003", kaynaklar=["sahte"])
+        govde = (FIX / "unpaywall_doi.json").read_bytes()
+        tasima = SahteTasima([("api.unpaywall.org/v2/", (200, {"content-type": "application/json"}, govde))])
+        ist = HttpIstemci(ay, transport=tasima, uyku=lambda s: None)
+        with mock.patch.dict(os.environ, {"ILETISIM_EPOSTASI": "", "CROSSREF_MAILTO": ""}, clear=False):
+            res = akis.ara("microplastics", adaptorler=[SahteAdaptor(kayitlar=[kayit])], ayarlar=ay,
+                           istemci=ist, zenginlestir_et=True, eposta="t@example.org", onbellek=False)
+        self.assertEqual(res["zenginlestirilen"], 1)
+        self.assertEqual(len(tasima.cagrilar), 1)
+        self.assertIn("email=t%40example.org", tasima.cagrilar[0]["url"])
+        self.assertFalse(any("ILETISIM_EPOSTASI" in u for u in res["uyarilar"]), res["uyarilar"])
+
     def test_ara_filtreler(self):
         r1 = Kayit(baslik="Filter record one", yil=2018, tur="article", dil="en", acik_erisim=True, atif_sayisi=50,
                    lisans={"ifade": "CC BY 4.0"}, url="https://example.org/f1", kaynaklar=["sahte"])

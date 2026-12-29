@@ -27,10 +27,25 @@ _INMESIZ_HUKUKI = {"lisans_kisitli", "onizleme", "odunc_kisitli", "abonelik_gere
 
 _PD_RE = re.compile(r"(publicdomain/(zero|mark)|creativecommons\.org/publicdomain|\bcc0\b|cc[-_ ]?zero|cc[-_ ]?0\b|"
                     r"public\s+domain|kamu\s+mal[ıi]|\bpdm\b)", re.I)
-_CC_RE = re.compile(r"(?:licenses/|cc[\s_-]*)(by(?:[\s_-]*(?:nc|nd|sa)){0,3})\b", re.I)
+_CC_RE = re.compile(r"(?:licenses/|cc[\s_-]*)(by(?:[\s_-]*(?:nc|nd|sa)){0,3})\b"
+                    r"(?:[\s_/.-]*v?(\.?\d\.\d))?", re.I)
+
+# SPDX/OSI açık lisansları (CC/PD dışında): MIT, Apache-2.0, BSD, MPL-2.0, OGL-3.0, Etalab-2.0, GPL ailesi.
+# Bu lisanslar "acik" sayılır (paylaşılabilir; atıf gerekli). Yalnız lisans alanı metnine uygulanır.
+_SPDX_RELER = [
+    ("MIT", re.compile(r"(?<![a-z0-9])(?:mit(?![a-z0-9])|expat)(?![a-z0-9])", re.I)),
+    ("Apache-2.0", re.compile(r"(?<![a-z0-9])apache(?:[\s_-]*(?:license|licence|lisans))?(?:[\s_,/.-]*(?:v(?:ersion)?[\s_-]*)?2(?:\.0)?)?(?![a-z0-9])", re.I)),
+    ("MPL-2.0", re.compile(r"(?<![a-z0-9])(?:mpl[\s_-]?2(?:\.0)?|mozilla\s+public\s+licen[cs]e)(?![a-z0-9])", re.I)),
+    ("OGL-3.0", re.compile(r"(?<![a-z0-9])(?:ogl[\s_-]?(?:v)?3(?:\.0)?|open\s+government\s+licen[cs]e)(?![a-z0-9])", re.I)),
+    ("Etalab-2.0", re.compile(r"(?<![a-z0-9])etalab(?![a-z0-9])", re.I)),
+    ("AGPL-3.0", re.compile(r"(?<![a-z0-9])(?:agpl[\s_-]?(?:v)?3(?:\.0)?|gnu\s+affero\s+general\s+public\s+licen[cs]e)(?![a-z0-9])", re.I)),
+    ("LGPL-3.0", re.compile(r"(?<![a-z0-9])(?:lgpl[\s_-]?(?:v)?3(?:\.0)?|gnu\s+lesser\s+general\s+public\s+licen[cs]e)(?![a-z0-9])", re.I)),
+    ("GPL-3.0", re.compile(r"(?<![a-z0-9])(?:gpl[\s_-]?(?:v)?3(?:\.0)?|gnu\s+general\s+public\s+licen[cs]e)(?![a-z0-9])", re.I)),
+]
+_BSD_RE = re.compile(r"(?<![a-z0-9])bsd(?:[\s_-]*(?:licen[cs]e))?(?:[\s_-]*([23])[\s_-]*(?:clause)?|[\s_-]*([23])[\s_-]*clause)?(?![a-z0-9])", re.I)
 
 
-def _cc_coz(govde: str) -> dict | None:
+def _cc_coz(govde: str, surum: str | None = None) -> dict | None:
     parcalar = [p for p in re.split(r"[^a-z]+", govde.lower()) if p]
     if not parcalar or parcalar[0] != "by":
         return None
@@ -45,7 +60,9 @@ def _cc_coz(govde: str) -> dict | None:
         return None
     spdx = "CC-" + "-".join(p.upper() for p in parcalar)
     ifade = ("CC BY" + ("-NC" if nc else "") + ("-SA" if sa else "") + ("-ND" if nd else "")).strip()
-    return {"tur": "cc", "spdx": spdx + "-4.0", "ifade": ifade, "nc": nc, "nd": nd, "sa": sa}
+    s = (surum or "").lstrip(".").strip()
+    s = s if re.fullmatch(r"\d\.\d", s) else "4.0"
+    return {"tur": "cc", "spdx": f"{spdx}-{s}", "ifade": ifade, "nc": nc, "nd": nd, "sa": sa}
 
 
 def lisans_analizleri(metin: str) -> list[dict]:
@@ -58,9 +75,18 @@ def lisans_analizleri(metin: str) -> list[dict]:
              "ifade": "CC0 1.0" if zero else "Kamu malı (Public Domain)", "nc": False, "nd": False, "sa": False}
         out[d["spdx"]] = d
     for m in _CC_RE.finditer(s):
-        d = _cc_coz(m.group(1))
+        d = _cc_coz(m.group(1), m.group(2))
         if d:
             out[d["spdx"]] = d
+    # SPDX/OSI ailesi (CC/PD ile çakışırsa çakışma olarak kalır: ikisi de listelenir)
+    for spdx, rx in _SPDX_RELER:
+        if rx.search(s):
+            out.setdefault(spdx, {"tur": "spdx", "spdx": spdx, "ifade": spdx, "nc": False, "nd": False, "sa": False})
+    mb = _BSD_RE.search(s)
+    if mb:
+        no = mb.group(1) or mb.group(2)
+        spdx = f"BSD-{no}-Clause" if no in ("2", "3") else "BSD"
+        out.setdefault(spdx, {"tur": "spdx", "spdx": spdx, "ifade": spdx, "nc": False, "nd": False, "sa": False})
     return list(out.values())
 
 
@@ -88,6 +114,14 @@ def _lisans_uygula(kayit: Kayit, analiz: dict) -> None:
     mevcut = dict(kayit.lisans or {})
     url = mevcut.get("url")
     kaynak = mevcut.get("kaynak")
+    if analiz["tur"] == "spdx":
+        # MIT / Apache-2.0 / BSD / MPL-2.0 / OGL-3.0 / Etalab-2.0 / GPL ailesi: OSI/SPDX açık lisans → acik
+        mevcut.update({"ifade": analiz["ifade"], "spdx": analiz["spdx"], "url": url, "kaynak": kaynak,
+                       "ticari_izni": True, "turev_izni": True, "atif_gerekli": True})
+        kayit.lisans = mevcut
+        kayit.kosul = "acik"
+        kayit.hukuki_durum = "acik_erisim"
+        return
     if analiz["tur"] == "pd":
         mevcut.update({"ifade": analiz["ifade"], "spdx": analiz["spdx"], "url": url, "kaynak": kaynak,
                        "ticari_izni": True, "turev_izni": True, "atif_gerekli": False})

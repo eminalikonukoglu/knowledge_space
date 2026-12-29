@@ -76,6 +76,32 @@ class AyarTest(unittest.TestCase):
         a = ayarlari_yukle(olmayan_alan=5, isci=2)
         self.assertEqual(a.isci, 2)
 
+    def test_dotenv_yuklenir_ve_ortami_ezmez(self):
+        import kaynak_toplama.ayarlar as ay_mod
+        eski = {k: os.environ.get(k) for k in ("KOVAN_ENV_FILE", "OPENALEX_API_KEY", "ILETISIM_EPOSTASI",
+                                                "CROSSREF_MAILTO")}
+        try:
+            with tempfile.TemporaryDirectory() as t:
+                envp = Path(t) / ".env"
+                envp.write_text("OPENALEX_API_KEY=dotenv_anahtar\nILETISIM_EPOSTASI=dotenv@example.org\n"
+                                "CROSSREF_MAILTO=x@example.org\n", encoding="utf-8")
+                os.environ["KOVAN_ENV_FILE"] = str(envp)
+                os.environ["OPENALEX_API_KEY"] = "ortam_anahtari"
+                os.environ.pop("ILETISIM_EPOSTASI", None)
+                os.environ.pop("CROSSREF_MAILTO", None)
+                ay_mod._DOTENV_DENENDI = False
+                a = ayarlari_yukle()
+                self.assertEqual(a.openalex_key, "ortam_anahtari")        # mevcut ortam ezilmez
+                self.assertEqual(a.eposta_etkin(), "dotenv@example.org")  # .env'den gelir
+                self.assertEqual(os.environ.get("CROSSREF_MAILTO"), "x@example.org")
+        finally:
+            ay_mod._DOTENV_DENENDI = False
+            for k, v in eski.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
 
 def _yasak_host(onek: str, uzanti: str = "bz") -> str:
     """kara_liste.YASAK_DESENLER içindeki '<onek>.*' desenini somut bir alan adına çevirir.

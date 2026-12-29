@@ -179,7 +179,7 @@ class AkisTestleri(Temel):
         self.assertGreater(s["disk_bos_gb"], 0)
         self.assertIs(s["inbox_yazilabilir"], True)
         self.assertIsInstance(s["llm_harici"], bool)
-        self.assertEqual(s["llm_harici"], bool(os.environ.get("KOVAN_LLM_API_KEY", "").strip()))
+        self.assertEqual(s["llm_harici"], tp._llm_harici_mi())   # ortam veya runtime/.env (panel .env yüklemez)
         self.assertIsNone(s["son_otonom"])
         self.assertFalse((self.sp / "inbox").exists())        # saglik() inbox klasörünü oluşturmaz
         # teslim edilen / kontrole düşen eser artık "uygun" değil
@@ -531,11 +531,18 @@ class OtonomTestleri(Temel):
 
 class KaynakTestleri(unittest.TestCase):
     def test_lisans(self):
+        # Plan L1–L14 ile uyum: NC/SA acik (L4), ND belirsiz (L5), arXiv dağıtım lisansı acik (L6)
         for s, b in (("http://creativecommons.org/licenses/by/4.0/", "acik"), ("cc-by-4.0", "acik"), ("cc-by-sa-4.0", "acik"),
-                     ("https://creativecommons.org/licenses/by-nc-nd/4.0/", "kisisel"),
+                     ("https://creativecommons.org/licenses/by-nc-nd/4.0/", "belirsiz"),
+                     ("https://creativecommons.org/licenses/by-nc/4.0/", "acik"),
+                     ("https://creativecommons.org/licenses/by-nd/4.0/", "belirsiz"),
                      ("http://creativecommons.org/licenses/publicdomain/", "acik"), ("cc-zero", "acik"),
-                     ("http://arxiv.org/licenses/nonexclusive-distrib/1.0/", "belirsiz"), (None, "belirsiz")):
+                     ("http://arxiv.org/licenses/nonexclusive-distrib/1.0/", "acik"), (None, "belirsiz"),
+                     ("MIT", "acik"), ("Apache License 2.0", "acik"), ("BSD-3-Clause", "acik"),
+                     ("All rights reserved", "belirsiz")):
             self.assertEqual(tp.lisans_coz(s)[1], b, s)
+        self.assertEqual(tp.lisans_coz("http://arxiv.org/licenses/nonexclusive-distrib/1.0/")[0],
+                         "arXiv non-exclusive license")
 
     def test_adres_izinli(self):
         self.assertTrue(tp.adres_izinli("HAL", "https://theses.hal.science/x/document"))

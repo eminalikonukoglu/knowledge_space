@@ -372,3 +372,26 @@ Paylaş'ta "Yeniden üret" hata veriyordu (aşağıda 6).
   yavaştı: 6 test × ~17–21 sn). Tek hata `test_portability.TestNoHardcodedPaths`: yeni
   `_ev_kullanici_yolu_var` docstring'indeki `C:/Users/` literalini yakaladı → docstring düzeltildi;
   `test_portability.TestNoHardcodedPaths` + `test_korpus_paketi` 12 test OK (kalan tüm testler yeşil).
+
+
+---
+
+## 10. Lead güncellemesi — 29 Aralık 2026: 5 ajanlı analiz sonrası Collecting düzeltmeleri
+
+**Rapor:** `knowledge_space/analiz_5ajan/00_MASTER_RAPOR.md`.
+
+- `lisans_coz` (`toplama.py` + `toplama_kopru.py`) plan L1–L14'e eşitlendi: arXiv nonexclusive → acik (L6);
+  CC BY-NC / BY-NC-SA → acik (L4); CC BY-ND / CC BY-NC-ND → belirsiz (L5); MIT/Apache-2.0/BSD/MPL-2.0/OGL-3.0/
+  Etalab/GPL ailesi SPDX açık lisanslar → acik; bilinmeyen → belirsiz. Mevcut veriye uygulanmadı; adaylar
+  `analiz_5ajan/ek_lisans_yeniden_siniflandirma_adaylari.csv` (14 kayıt; 18 arXiv OAI'den yeniden okunmalı).
+- `toplama_kopru`: `adaptor_arama()` genel köprüsü + `_KopruAyarlar`; Collecting'e 4 anahtarsız adaptör eklendi →
+  KAYNAKLAR 7 → **11** (NASA NTRS, arXiv, HAL, Zenodo, Internet Archive, DOAJ, HuggingFace, Crossref, Europe PMC,
+  DataCite, Gutendex; + `OPENALEX_API_KEY` varsa OpenAlex = 12). Yeni kaynaklar: yalnız açık dosya adayı olan kayıtlar
+  aday olur (PDF > JATS/TEI > EPUB > TXT); lisans `lisans_coz` ile etiketlenir; `izinli_hostlar` aday bazlıdır.
+- `KAYNAK_SURE` 45 → 180 sn (`KOVAN_TOPLAMA_KAYNAK_SURE`); `_kaynak_tara`: art arda 3 hata eşiği + sorgu sonrası süre
+  kontrolü (son işte sorguların ~%78'i 45 sn'de kesiliyordu).
+- `otonom_isleyici`: grind komutuna `--stage-timeout <KOVAN_OTONOM_GRIND_TIMEOUT veya 10800>` eklendi (içerideki
+  convert 3 saat sınırı da env ile uzatılabilir).
+- `saglik.llm_harici`: `.env`'den `KOVAN_LLM_API_KEY` okunur (`toplama._llm_harici_mi`) → panelde yanlış negatif bitti.
+- Testler: toplama/köprü/otonom hedefli 298 test + panel 57 test OK (13 yeni test). Panelde etkili olması için
+  panelin yeniden başlatılması gerekir.

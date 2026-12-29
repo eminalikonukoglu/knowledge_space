@@ -26,7 +26,8 @@ class GutendexAdaptor(Adaptor):
         if sorgu.turler and "book" not in {str(t).strip().lower() for t in sorgu.turler}:
             return [], 0
         url = "https://gutendex.com/books/?" + urllib.parse.urlencode({"search": ifade})
-        data = istemci.json(url, cache_ttl=6 * 3600, kaynak="gutendex", timeout=12, deneme=2)
+        data = istemci.json(url, cache_ttl=6 * 3600, kaynak="gutendex", timeout=max(12, min(sorgu.timeout_s, 20)),
+                            deneme=2)
         kayitlar = []
         for b in data.get("results") or []:
             if not isinstance(b, dict):

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Collecting için ek yasal kaynak köprüsü (DOAJ + HuggingFace Papers + anahtar varsa OpenAlex).
+"""Collecting için ek yasal kaynak köprüsü (DOAJ, HuggingFace Papers, Crossref, Europe PMC, DataCite,
+Gutendex + anahtar varsa OpenAlex).
 
 Yeni kaynak toplama motorunun adaptörlerini (kaynak_toplama) Collecting'in kaynak
 sözleşmesine uyarlar:  (ad, açıklama, ara_fn, izinli_sunucular, bekleme)
@@ -10,6 +11,8 @@ Kaynaklar:
     sunucusunda olabilir → aday bazlı `izinli_hostlar`.
   - HuggingFace Papers (anahtarsız): https://huggingface.co/api/papers/search ile
     topluluk oylamalı arXiv makaleleri; PDF arxiv.org'dan indirilir (lisans arXiv OAI).
+  - Crossref, Europe PMC, DataCite, Gutendex (anahtarsız; `adaptor_arama` genel köprüsü):
+    CLI motorunun adaptörleri Collecting'e bağlanır; açık dosya adayı yoksa aday üretilmez.
   - OpenAlex (yalnız OPENALEX_API_KEY ortamda doluysa): content.openalex.org PDF'leri
     ve best_oa_location PDF'leri. İndirme sırasında content.openalex.org için api_key
     toplama.py tarafından eklenir (aday URL'sinde anahtar tutulmaz).
@@ -22,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import importlib
 import ipaddress
 import json
 import os
@@ -31,6 +35,9 @@ import urllib.parse
 from pathlib import Path
 
 from kaynak_toplama import kara_liste as _kara
+
+# İndirme adayı seçim sırası (kaynak_toplama.indir.BICIM_ONCELIK ile aynı mantık)
+_BICIM_SIRA = {"pdf": 0, "xml-jats": 1, "xml-tei": 1, "epub": 2, "txt": 3}
 
 
 # --------------------------------------------------------------------------- yardımcılar
@@ -48,15 +55,28 @@ def _yil(deger):
 
 
 def lisans_coz(lisans) -> tuple[str, str]:
-    """Lisans metni/adresi → (etiket, kullanim). toplama.lisans_coz ile aynı kural."""
+    """Lisans metni/adresi → (etiket, kullanim). toplama.lisans_coz (plan L1–L14) ile aynı kural."""
     s = str(lisans or "").lower()
     if ("publicdomain" in s or "public domain" in s or re.search(r"\bcc0|cc-zero|zero/1", s)
             or "kamu mal" in s):
         return "Kamu malı", "acik"
+    if "nonexclusive" in s or "non-exclusive" in s:
+        return "arXiv non-exclusive license", "acik"
     m = re.search(r"(?:licenses/|cc[- ])(by(?:-(?:nc|nd|sa))*)", s)
     if m:
         tur = m.group(1)
-        return "CC " + tur.upper(), "kisisel" if "nc" in tur or "nd" in tur else "acik"
+        return "CC " + tur.upper(), "belirsiz" if "nd" in tur else "acik"
+    for etiket, rx in (("MIT", r"(?<![a-z0-9])mit(?![a-z0-9])"),
+                       ("Apache-2.0", r"apache"),
+                       ("MPL-2.0", r"(?<![a-z0-9])mpl(?:[\s_-]?2)?(?![a-z0-9])|mozilla public licen[cs]e"),
+                       ("OGL-3.0", r"(?<![a-z0-9])ogl(?![a-z0-9])|open government licen[cs]e"),
+                       ("Etalab-2.0", r"etalab"),
+                       ("LGPL-3.0", r"(?<![a-z0-9])lgpl(?:[\s_-]?3)?(?![a-z0-9])|gnu lesser general public licen[cs]e"),
+                       ("AGPL-3.0", r"(?<![a-z0-9])agpl(?:[\s_-]?3)?(?![a-z0-9])|gnu affero general public licen[cs]e"),
+                       ("GPL-3.0", r"(?<![a-z0-9])gpl(?:[\s_-]?3)?(?![a-z0-9])|gnu general public licen[cs]e"),
+                       ("BSD", r"(?<![a-z0-9])bsd(?![a-z0-9])")):
+        if re.search(rx, s):
+            return etiket, "acik"
     return "Belirsiz", "belirsiz"
 
 
@@ -123,14 +143,99 @@ def aday_uret(site, url, eser, yazar, yil, lisans, kullanim, sayfa_url, ozet="",
             "izinli_hostlar": sorted({str(h).lower() for h in (izinli_hostlar or []) if h})}
 
 
+class _KopruAyarlar:
+    """Adaptörlerin `istemci.ayarlar` üzerinden okuduğu alanlar (Collecting köprüsü için ince sarmalayıcı).
+
+    Anahtarlar ortamdan, yoksa runtime/.env'den okunur (toplama_kopru._env_deger).
+    """
+
+    @staticmethod
+    def eposta_etkin() -> str:
+        return (_env_deger("ILETISIM_EPOSTASI") or _env_deger("CROSSREF_MAILTO") or "").strip()
+
+    @property
+    def openalex_key(self) -> str:
+        return _env_deger("OPENALEX_API_KEY")
+
+    @property
+    def s2_key(self) -> str:
+        return _env_deger("S2_API_KEY") or _env_deger("SEMANTIC_SCHOLAR_API_KEY")
+
+    @property
+    def core_key(self) -> str:
+        return _env_deger("CORE_API_KEY")
+
+    @property
+    def googlebooks_key(self) -> str:
+        return _env_deger("GOOGLE_BOOKS_API_KEY")
+
+    @property
+    def ncbi_key(self) -> str:
+        return _env_deger("NCBI_API_KEY")
+
+
 class _GetirIstemci:
     """Kaynak toplama adaptörlerine Collecting'in getir(url) fonksiyonunu json istemcisi gibi sunar."""
 
     def __init__(self, getir):
         self._getir = getir
+        self.ayarlar = _KopruAyarlar()
 
     def json(self, url, **_kw):
         return json.loads(self._getir(url))
+
+
+def adaptor_arama(adaptor_sinifi, site: str):
+    """kaynak_toplama adaptörünü Collecting `ara(sorgu, getir)` sözleşmesine uyarlar.
+
+    Adaptörün döndürdüğü Kayit'lardan açık (acik=True) ve HTTPS + güvenli hosttaki ilk dosya adayı seçilir
+    (PDF > JATS/TEI XML > EPUB > TXT); lisans metni `lisans_coz` ile (etiket, kullanim) çiftine çevrilir.
+    Adaptör hatası Collecting'in tek kaynağını düşürür (diğer kaynaklar çalışmaya devam eder).
+    """
+
+    def ara(sorgu: str, getir):
+        try:
+            from kaynak_toplama.kayit import Sorgu
+            sonuc = adaptor_sinifi().arama(Sorgu(q=sorgu, limit=10), _GetirIstemci(getir))
+        except Exception:
+            return
+        for k in (sonuc.kayitlar or []):
+            try:
+                dosyalar = [f for f in (k.dosyalar or []) if f.get("acik") and f.get("url")]
+                dosyalar.sort(key=lambda f: _BICIM_SIRA.get(f.get("bicim"), 9))
+                secilen = None
+                for f in dosyalar:
+                    sema, host = _url_parca(f["url"])
+                    if sema == "https" and host and host_guvenli_mi(host):
+                        secilen = (f["url"], host)
+                        break
+                if not secilen:
+                    continue
+                lisans_metni = " ; ".join(str((k.lisans or {}).get(a) or "") for a in ("ifade", "spdx", "url"))
+                et, kul = lisans_coz(lisans_metni)
+                yield aday_uret(site, secilen[0], k.baslik, "; ".join(k.yazarlar or []), k.yil, et, kul,
+                                k.url or secilen[0], k.ozet or "", [secilen[1]])
+            except Exception:
+                continue
+
+    return ara
+
+
+def _ek_adaptor_kaynaklari() -> list[tuple]:
+    """CLI motorunun anahtarsız çalışan P0/P1 adaptörlerini Collecting'e ekler (Crossref, Europe PMC, DataCite, Gutendex)."""
+    out = []
+    for modul, sinif_adi, site, aciklama in (
+            ("crossref", "CrossrefAdaptor", "Crossref", "DOI metadata + açık lisanslı yayıncı PDF bağlantıları"),
+            ("europepmc", "EuropePmcAdaptor", "Europe PMC", "Biyomedikal/yaşam bilimi makaleleri (JATS tam metin / OA PDF)"),
+            ("datacite", "DataCiteAdaptor", "DataCite", "Veri seti/yazılım/rapor DOI metadata'sı (PDF bağlantısı)"),
+            ("gutendex", "GutendexAdaptor", "Gutendex", "Kamu malı klasik kitaplar (TXT/EPUB/PDF)")):
+        try:
+            mod = importlib.import_module(f"kaynak_toplama.adaptorler.{modul}")
+            sinif = getattr(mod, sinif_adi)
+        except Exception:
+            continue
+        out.append((site, aciklama, adaptor_arama(sinif, site), (), 0.3))
+    return out
 
 
 # --------------------------------------------------------------------------- DOAJ
@@ -242,9 +347,16 @@ def ara_huggingface(sorgu: str, getir):
 # --------------------------------------------------------------------------- kaynak listesi
 
 def kaynaklar() -> list[tuple]:
-    """Collecting KAYNAKLAR listesine eklenecek ek kaynak demetleri."""
+    """Collecting KAYNAKLAR listesine eklenecek ek kaynak demetleri.
+
+    DOAJ + HuggingFace (özel köprü) + CLI motorunun anahtarsız adaptörleri (Crossref, Europe PMC, DataCite,
+    Gutendex) + OPENALEX_API_KEY varsa OpenAlex. Böylece panel Collecting, CLI motorunun 16 adaptöründen
+    anahtarsız çalışabilen P0/P1 kaynaklarını da tarar (29 Aralık 2026 analizi: 15 adaptör panelden hiç
+    kullanılamıyordu).
+    """
     out = [("DOAJ", "Hakemli açık erişim dergi makaleleri (PDF)", ara_doaj, (), 0.3),
            ("HuggingFace", "HuggingFace Papers: topluluk oylamalı arXiv makaleleri (PDF)", ara_huggingface, (), 0.3)]
+    out += _ek_adaptor_kaynaklari()
     if _env_deger("OPENALEX_API_KEY"):
         out.append(("OpenAlex", "Açık erişimli çalışmalar (OpenAlex; API anahtarı)", ara_openalex,
                     ("content.openalex.org",), 0.3))

@@ -954,3 +954,25 @@ Get-Content D:\kovan\kaynak_toplama\isler\<job-id>\rapor.md -Encoding UTF8
 - `tests/test_kaynak_*.py` + `tests/fixtures/kaynak_toplama/` — 22 fixture ve çevrimdışı testler.
 - Plan: `docs/kaynak_toplama_entegrasyon_plani.md` · Kapanış kaydı: `docs/kaynak_toplama_kaydi.md` ·
   Onaylı liste indiricisi: `docs/indirici.md` · Collecting: `docs/toplama_otonom.md`.
+
+
+---
+
+## 16. Lead güncellemesi — 29 Aralık 2026: 5 ajanlı analiz sonrası motor düzeltmeleri
+
+**Rapor:** `knowledge_space/analiz_5ajan/00_MASTER_RAPOR.md` (+ 5 ajan raporu). Bu turda:
+
+- `ayarlar._dotenv_yukle()`: `.env` (`kovan_paths.env_files` sırası) süreç ortamına eklenir; CLI/MCP artık `.env`'deki
+  anahtarları görür (mevcut ortam ezilmez; `KOVAN_KAYNAK_DOTENV=0` kapatır).
+- `akis.ara`: `--eposta`/`eposta=` parametresi `Ayarlar.eposta`'ya uygulanır → Unpaywall, UA `mailto` ve uyarılar aynı
+  değeri görür. `_uyarilar`: OpenAlex anahtar uyarısı yalnız OpenAlex başarısızsa/o yoksa çıkar.
+- `hathitrust`: `aday_onekler()` ile öneksiz 8–10 haneli sayı önce `oclc:` sonra `lccn:` denenir (canlı: `62009520` →
+  "Infinite series"); `ipucu()` 400 → önek listesi, 429/503 → tekrar dene.
+- `biorxiv`: `--biorxiv-maks-sayfa` / ek `biorxiv_maks_sayfa` / `KOVAN_BIORXIV_MAKS_SAYFA` (1–50, varsayılan 5);
+  sayfa sınırına ulaşılıp limit dolmadıysa `ipucu` (taranan/toplam kayıt).
+- Retry/timeout: openalex/S2/GoogleBooks anahtarsız 2 deneme; datacite 2 deneme; zenodo 20–30 sn; gutendex 12–20 sn.
+- `politika.lisans_analizleri`: SPDX/OSI açık lisanslar (MIT, Apache-2.0, BSD, MPL-2.0, OGL-3.0, Etalab-2.0,
+  GPL/LGPL/AGPL-3.0) → `acik`; CC sürümü korunur (`CC-BY-3.0`).
+- `kaynak_katalog.json`: plan P2 kaynakları (`oapen_doab`, `wikisource`, `figshare`, `dryad`, `osf`) `durum: "planned"`
+  ile eklendi (16 → 21 kayıt).
+- Testler: 13 yeni test; hedefli paket 298 + panel 57 test OK. Ayrıntı master rapor §6.

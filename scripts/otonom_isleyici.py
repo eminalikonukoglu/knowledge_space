@@ -469,8 +469,11 @@ class OtonomIsleyici:
             while tur < 3:
                 tur += 1
                 self._guncelle(asama="grind")
+                # --stage-timeout: KOVAN_OTONOM_GRIND_TIMEOUT içerideki aşama (özellikle convert) sınırını da
+                # uzatsın; aksi halde dış süreç beklemesi artırılsa bile grind 10800 sn'de kesiliyordu.
                 komut = [self.python, str(self.scripts_dir / "kovan_grind.py"), "--space", str(self.space),
-                         "--inbox", str(inbox), "--once"]
+                         "--inbox", str(inbox), "--once",
+                         "--stage-timeout", str(int(_zaman_asimi("grind")))]
                 rc, out, err = self._calistir(komut, _zaman_asimi("grind"))
                 grind_rc = int(rc)
                 adimlar["grind"] = {"durum": "bitti" if rc == 0 else "hata", "rc": int(rc), "tur": tur,

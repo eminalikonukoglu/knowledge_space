@@ -13,9 +13,63 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 _HASSAS_QS = frozenset({"api_key", "apikey", "key", "token", "secret", "password", "pass", "code", "auth"})
+_DOTENV_DENENDI = False
+
+
+def _dotenv_yukle() -> None:
+    """Runtime .env dosyasını süreç ortamına ekler (mevcut ortam değişkenlerini ezmez).
+
+    `kovan_paths.env_files()` sırasını izler (KOVAN_ENV_FILE → <runtime>/.env → eski ev .env).
+    python-dotenv varsa onu kullanır; yoksa basit KEY=VALUE ayrıştırıcısı devreye girer.
+    `KOVAN_KAYNAK_DOTENV=0` ile kapatılabilir. Testlerde .env'de anahtar olmadığından davranış değişmez.
+    """
+    global _DOTENV_DENENDI
+    if _DOTENV_DENENDI:
+        return
+    _DOTENV_DENENDI = True
+    if (os.environ.get("KOVAN_KAYNAK_DOTENV") or "").strip().lower() in ("0", "false", "hayir", "hayır", "no", "off"):
+        return
+    adaylar = []
+    try:
+        import kovan_paths as kp
+        adaylar = list(kp.env_files())
+    except Exception:
+        p = Path(__file__).resolve().parents[2] / ".env"  # runtime/.env
+        if p.is_file():
+            adaylar = [p]
+    for cand in adaylar:
+        try:
+            if not Path(cand).is_file():
+                continue
+        except OSError:
+            continue
+        try:
+            from dotenv import load_dotenv
+            load_dotenv(cand, override=False)
+            break
+        except Exception:
+            pass
+        try:
+            for satir in Path(cand).read_text(encoding="utf-8", errors="ignore").splitlines():
+                s = satir.strip()
+                if not s or s.startswith("#") or "=" not in s:
+                    continue
+                k, _, d = s.partition("=")
+                k = k.strip()
+                if k.startswith("export "):
+                    k = k[7:].strip()
+                if not k or k in os.environ:
+                    continue
+                v = d.split(" #", 1)[0].strip().strip('"').strip("'")
+                if v:
+                    os.environ[k] = v
+        except OSError:
+            pass
+        break
 
 
 def _env(ad: str, varsayilan: str | None = None) -> str | None:
+    _dotenv_yukle()
     v = (os.environ.get(ad) or "").strip()
     return v if v else varsayilan
 

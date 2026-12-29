@@ -39,7 +39,8 @@ def _istemci_kur(ay: Ayarlar, istemci=None, onbellek: bool = True):
 def _uyarilar(adaptorler, ay: Ayarlar, ham: list[dict], eposta=None) -> list[str]:
     u: list[str] = []
     adlar = {a.ad for a in (adaptorler or [])}
-    if "openalex" in adlar and not ay.openalex_key:
+    oa_satir = next((r for r in (ham or []) if r.get("anahtar") == "openalex"), None)
+    if "openalex" in adlar and not ay.openalex_key and (oa_satir is None or not oa_satir.get("tamam")):
         u.append("OpenAlex anahtarı yok: paylaşımlı günlük kota nedeniyle 429 alınabilir (OPENALEX_API_KEY önerilir).")
     ep = (eposta or ay.eposta_etkin() or "").strip()
     if not ep:
@@ -84,6 +85,9 @@ def ara(sorgu_metni, *, kaynaklar=None, limit=10, yil_min=None, yil_max=None, di
     """Arama + tekilleştirme + zenginleştirme + politika + sıralama (dosya yazmaz)."""
     t0 = time.monotonic()
     ay = ayarlar or ayarlari_yukle()
+    if eposta and str(eposta).strip():
+        # --eposta / eposta parametresi Ayarlar'a da yansır: Unpaywall, UA mailto ve uyarılar aynı değeri görür.
+        ay = ay.ile(eposta=str(eposta).strip())
     ist, onb = _istemci_kur(ay, istemci, onbellek=onbellek)
     try:
         adlar = list(adaptorler) if adaptorler is not None else adp.adaptor_sec(kaynaklar)

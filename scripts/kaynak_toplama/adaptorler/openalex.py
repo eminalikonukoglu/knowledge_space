@@ -67,7 +67,7 @@ class OpenAlexAdaptor(Adaptor):
         ay = istemci.ayarlar
         basliklar = {"Authorization": "Bearer " + ay.openalex_key} if ay.openalex_key else {}
         data = istemci.json(url, headers=basliklar, cache_ttl=6 * 3600, kaynak="openalex", kota_usd=0.001,
-                            deneme=3 if ay.openalex_key else 1, timeout=sorgu.timeout_s)
+                            deneme=3 if ay.openalex_key else 2, timeout=sorgu.timeout_s)
         kayitlar = [self._kayit(w) for w in (data.get("results") or []) if isinstance(w, dict)]
         kayitlar = yil_filtrele([k for k in kayitlar if k], sorgu)
         if sorgu.oa_only:

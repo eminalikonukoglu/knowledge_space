@@ -484,6 +484,53 @@ class P1AdaptorTest(unittest.TestCase):
         self.assertIn("invalid", s2.hata or "")
         self.assertIn("oclc:", s2.ipucu or "")
 
+    def test_hathitrust_oneksiz_lccn_geri_donus(self):
+        # 8-10 haneli öneksiz sayı: önce oclc: denenir (0 kayıt), sonra lccn: ile bulunur
+        from kaynak_toplama.adaptorler.hathitrust import aday_onekler
+        self.assertEqual(aday_onekler("62009520"), ["oclc:62009520", "lccn:62009520"])
+        self.assertEqual(aday_onekler("lccn:62009520"), ["lccn:62009520"])
+        self.assertEqual(aday_onekler("424023"), ["oclc:424023"])
+        bos = b'{"oclc:62009520": {"records": {}, "items": []}}'
+        dolu = _icerik("hathitrust_brief.json")
+        sirali = [("json/oclc:62009520", (200, {"content-type": "application/json"}, bos)),
+                  ("json/lccn:62009520", (200, {"content-type": "application/json"}, dolu))]
+        ist, tasima = _istemci(sirali)
+        s = HathiTrustAdaptor().arama(Sorgu(q="x", limit=5, ek={"hathi_identifier": "62009520"}), ist)
+        self.assertEqual(len(s.kayitlar), 2)
+        self.assertEqual(len(tasima.cagrilar), 2)
+        self.assertIn("json/lccn:62009520", tasima.cagrilar[1]["url"])
+
+    def test_hathitrust_http400_onek_ipucu(self):
+        ist, _ = _istemci([("catalog.hathitrust.org/api/volumes/brief/json/",
+                            (400, {"content-type": "application/json"}, b'{"message":"query \'abc\' is invalid"}'))])
+        sonuc = adp.hepsini_ara(Sorgu(q="x", limit=5, ek={"hathi_identifier": "lccn:abc"}), [HathiTrustAdaptor()], ist, isci=1)
+        self.assertFalse(sonuc[0]["tamam"])
+        self.assertIn("400", sonuc[0]["hata"])
+        self.assertIn("oclc:", sonuc[0]["ipucu"] or "")
+
+    def test_biorxiv_maks_sayfa_ipucu(self):
+        def _sayfa(no):
+            return (200, {"content-type": "application/json"}, json.dumps({
+                "messages": [{"status": "ok", "total": "6415", "cursor": str(no * 100)}],
+                "collection": [{"doi": f"10.1101/2026.12.{no:02d}.{i:04d}", "title": f"Study {no}-{i}",
+                                "abstract": "plant biology", "authors": "A, B", "date": "2026-12-01",
+                                "version": "1"} for i in range(5)]}).encode())
+        sirali = [(f"/details/biorxiv/2026-12-01/2026-12-28/{i * 5}", _sayfa(i)) for i in range(5)]
+        ist, tasima = _istemci(sirali)
+        s = BiorxivAdaptor().arama(Sorgu(q="microplastics", limit=5, ek={"biorxiv_baslangic": "2026-12-01",
+                                                                    "biorxiv_bitis": "2026-12-28"}), ist)
+        self.assertEqual(s.kayitlar, [])
+        self.assertEqual(len(tasima.cagrilar), 5)
+        self.assertIn("500 / 6415", s.ipucu or "")
+        self.assertIn("KOVAN_BIORXIV_MAKS_SAYFA", s.ipucu or "")
+        ist2, tasima2 = _istemci([("/details/biorxiv/2026-12-01/2026-12-28/0", _sayfa(0))])
+        s2 = BiorxivAdaptor().arama(Sorgu(q="plant biology", limit=5, ek={"biorxiv_baslangic": "2026-12-01",
+                                                                      "biorxiv_bitis": "2026-12-28",
+                                                                      "biorxiv_maks_sayfa": 1}), ist2)
+        self.assertEqual(len(tasima2.cagrilar), 1)
+        self.assertEqual(len(s2.kayitlar), 5)  # limit doldu → ipucu yok
+        self.assertIsNone(s2.ipucu)
+
 
 class RegistryTest(unittest.TestCase):
     def test_varsayilan_ve_hepsi(self):
@@ -529,6 +576,17 @@ class RegistryTest(unittest.TestCase):
         for a in adp.ADAPTORLER.values():
             yasak, _ = kl.url_yasakli_mi(a.kaynak_url)
             self.assertFalse(yasak, f"{a.ad}: {a.kaynak_url}")
+
+    def test_katalog_planli_kaynaklar_tutarli(self):
+        # Katalogdaki her gerçek adaptör ADAPTORLER'de olmalı; planda olup kodda olmayanlar 'planned' işaretli
+        kok = Path(__file__).resolve().parents[1]
+        d = json.loads((kok / "kaynak_katalog.json").read_text(encoding="utf-8"))
+        idler = {k["id"]: k for k in d["kaynaklar"]}
+        for ad in adp.ADAPTORLER:
+            self.assertIn(ad, idler)
+            self.assertNotEqual(idler[ad].get("durum"), "planned", ad)
+        planli = {k for k, v in idler.items() if v.get("durum") == "planned"}
+        self.assertEqual(planli, {"oapen_doab", "wikisource", "figshare", "dryad", "osf"})
 
 
 if __name__ == "__main__":

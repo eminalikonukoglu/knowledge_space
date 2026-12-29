@@ -20,11 +20,17 @@ def _icerik(ad):
 
 class LisansHostTest(unittest.TestCase):
     def test_lisans_coz_toplamayla_uyumlu(self):
+        # Plan L1–L14: CC BY-NC / SA → acik (L4); ND → belirsiz (L5); arXiv → acik (L6); SPDX açık lisanslar → acik
         self.assertEqual(kopru.lisans_coz("cc-by"), ("CC BY", "acik"))
         self.assertEqual(kopru.lisans_coz("CC BY 4.0"), ("CC BY", "acik"))
         self.assertEqual(kopru.lisans_coz("CC BY-SA 4.0"), ("CC BY-SA", "acik"))
-        self.assertEqual(kopru.lisans_coz("cc-by-nc"), ("CC BY-NC", "kisisel"))
-        self.assertEqual(kopru.lisans_coz("cc by-nc-nd"), ("CC BY-NC-ND", "kisisel"))
+        self.assertEqual(kopru.lisans_coz("cc-by-nc"), ("CC BY-NC", "acik"))
+        self.assertEqual(kopru.lisans_coz("cc by-nc-nd"), ("CC BY-NC-ND", "belirsiz"))
+        self.assertEqual(kopru.lisans_coz("CC BY-ND 4.0"), ("CC BY-ND", "belirsiz"))
+        self.assertEqual(kopru.lisans_coz("http://arxiv.org/licenses/nonexclusive-distrib/1.0/"),
+                         ("arXiv non-exclusive license", "acik"))
+        self.assertEqual(kopru.lisans_coz("MIT"), ("MIT", "acik"))
+        self.assertEqual(kopru.lisans_coz("Apache-2.0"), ("Apache-2.0", "acik"))
         self.assertEqual(kopru.lisans_coz("https://creativecommons.org/publicdomain/zero/1.0/"), ("Kamu malı", "acik"))
         self.assertEqual(kopru.lisans_coz("Kamu malı (ABD)"), ("Kamu malı", "acik"))
         self.assertEqual(kopru.lisans_coz(None), ("Belirsiz", "belirsiz"))
@@ -122,7 +128,7 @@ class OpenAlexTest(unittest.TestCase):
         self.assertIn("Ayşe Yılmaz", w1["yazar"])
         w3 = [a for a in adaylar if "1003" in a["url"]][0]
         self.assertEqual(w3["url"], "https://repository.example.org/bitstream/1003.pdf")
-        self.assertEqual((w3["lisans"], w3["kullanim"]), ("CC BY-NC", "kisisel"))
+        self.assertEqual((w3["lisans"], w3["kullanim"]), ("CC BY-NC", "acik"))
         self.assertEqual(w3["izinli_hostlar"], ["repository.example.org"])
         # istek URL'si anahtarı taşır; aday URL'lerinde anahtar YOKTUR
         self.assertIn("api_key=GIZLI123", cagrilar[0])
@@ -184,19 +190,77 @@ class KaynakListesiTest(unittest.TestCase):
     def test_kaynaklar_anahtarsiz(self):
         with mock.patch.dict(os.environ, {"OPENALEX_API_KEY": ""}, clear=False):
             k = kopru.kaynaklar()
-        self.assertEqual([x[0] for x in k], ["DOAJ", "HuggingFace"])
+        self.assertEqual([x[0] for x in k],
+                         ["DOAJ", "HuggingFace", "Crossref", "Europe PMC", "DataCite", "Gutendex"])
         self.assertEqual(len(k[0]), 5)
         self.assertIs(k[0][2], kopru.ara_doaj)
         self.assertIsInstance(k[0][3], tuple)
         self.assertIs(k[1][2], kopru.ara_huggingface)
         self.assertEqual(len(k[1]), 5)
+        for demet in k:
+            self.assertEqual(len(demet), 5)
+            self.assertTrue(callable(demet[2]), demet[0])
+            self.assertIsInstance(demet[3], tuple)
+            self.assertIsInstance(demet[4], float)
 
     def test_kaynaklar_anahtarli(self):
         with mock.patch.dict(os.environ, {"OPENALEX_API_KEY": "k"}, clear=False):
             k = kopru.kaynaklar()
-        self.assertEqual([x[0] for x in k], ["DOAJ", "HuggingFace", "OpenAlex"])
-        self.assertIn("content.openalex.org", k[2][3])
-        self.assertIs(k[2][2], kopru.ara_openalex)
+        self.assertEqual([x[0] for x in k],
+                         ["DOAJ", "HuggingFace", "Crossref", "Europe PMC", "DataCite", "Gutendex", "OpenAlex"])
+        oa = [x for x in k if x[0] == "OpenAlex"][0]
+        self.assertIn("content.openalex.org", oa[3])
+        self.assertIs(oa[2], kopru.ara_openalex)
+
+
+class AdaptorKoprusuTest(unittest.TestCase):
+    """CLI kaynak adaptörlerinin Collecting'e genel köprüsü (Crossref, Europe PMC, DataCite, Gutendex)."""
+
+    def _adaylar(self, site, fixture):
+        kaynak = [x for x in kopru.kaynaklar() if x[0] == site][0]
+        with mock.patch.object(kopru, "host_guvenli_mi", lambda h: True):
+            return list(kaynak[2]("microplastics", lambda u: _icerik(fixture)))
+
+    def test_crossref_acik_lisansli_pdf_adayi(self):
+        adaylar = self._adaylar("Crossref", "crossref_works.json")
+        self.assertEqual(len(adaylar), 1)
+        a = adaylar[0]
+        self.assertEqual(a["url"], "https://example.org/pdf/1001.pdf")
+        self.assertEqual((a["lisans"], a["kullanim"]), ("CC BY", "acik"))
+        self.assertEqual(a["izinli_hostlar"], ["example.org"])
+        self.assertEqual(a["sayfa_url"], "https://doi.org/10.1000/kovan.2022.001")
+        self.assertEqual(a["site"], "Crossref")
+
+    def test_europepmc_oa_pdf_adayi(self):
+        adaylar = self._adaylar("Europe PMC", "europepmc_search.json")
+        self.assertEqual(len(adaylar), 1)
+        a = adaylar[0]
+        self.assertEqual(a["url"], "https://europepmc.org/articles/PMC9000001?pdf=render")
+        self.assertEqual((a["lisans"], a["kullanim"]), ("CC BY", "acik"))
+        self.assertEqual(a["izinli_hostlar"], ["europepmc.org"])
+
+    def test_datacite_cc0_pdf_adayi(self):
+        adaylar = self._adaylar("DataCite", "datacite_dois.json")
+        self.assertEqual(len(adaylar), 1)
+        a = adaylar[0]
+        self.assertEqual(a["url"], "https://example.org/datasets/6001/data.pdf")
+        self.assertEqual((a["lisans"], a["kullanim"]), ("Kamu malı", "acik"))
+
+    def test_gutendex_kamu_mali_metin_epub(self):
+        adaylar = self._adaylar("Gutendex", "gutendex_books.json")
+        self.assertEqual(len(adaylar), 2)
+        self.assertEqual(adaylar[0]["url"], "https://www.gutenberg.org/ebooks/11.epub.images")
+        self.assertEqual(adaylar[0]["kullanim"], "acik")
+        self.assertEqual(adaylar[1]["url"], "https://www.gutenberg.org/files/12/12.txt")
+
+    def test_guvensiz_host_ve_bozuk_yanit_aday_uretmez(self):
+        kaynak = [x for x in kopru.kaynaklar() if x[0] == "Crossref"][0]
+        with mock.patch.object(kopru, "host_guvenli_mi", lambda h: False):
+            self.assertEqual(list(kaynak[2]("x", lambda u: _icerik("crossref_works.json"))), [])
+
+        def patla(_u):
+            raise RuntimeError("ağ yok")
+        self.assertEqual(list(kaynak[2]("x", patla)), [])
 
 
 if __name__ == "__main__":

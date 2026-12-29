@@ -26,7 +26,7 @@ class ZenodoAdaptor(Adaptor):
         n = max(1, min(int(kalan), 50))
         url = "https://zenodo.org/api/records?" + urllib.parse.urlencode({"q": ifade, "size": str(n), "sort": "bestmatch"})
         data = istemci.json(url, headers={"Accept": "application/json"}, cache_ttl=6 * 3600, kaynak="zenodo",
-                            timeout=min(sorgu.timeout_s, 15), deneme=2)
+                            timeout=max(20, min(sorgu.timeout_s, 30)), deneme=2)
         hits = data.get("hits") or {}
         kayitlar = [self._kayit(r) for r in (hits.get("hits") or []) if isinstance(r, dict)]
         kayitlar = [k for k in kayitlar if k]

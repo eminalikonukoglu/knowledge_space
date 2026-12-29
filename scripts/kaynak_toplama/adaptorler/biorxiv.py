@@ -6,6 +6,7 @@ ile tarih aralığındaki tüm ön baskılar çekilir, başlık+özet üzerinde 
 """
 from __future__ import annotations
 
+import os
 import re
 import urllib.parse
 
@@ -47,10 +48,15 @@ class BiorxivAdaptor(Adaptor):
         istek_kelime = set()
         for ifade in sorgu.ifade_listesi():
             istek_kelime |= _kelimeler(ifade)
+        try:
+            maks_sayfa = int(ek.get("biorxiv_maks_sayfa") or os.environ.get("KOVAN_BIORXIV_MAKS_SAYFA") or 5)
+        except (TypeError, ValueError):
+            maks_sayfa = 5
+        maks_sayfa = max(1, min(maks_sayfa, 50))
         kayitlar: list[Kayit] = []
         gorulen: set[str] = set()
         cursor, sayfa, toplam = 0, 0, None
-        while sayfa < 5 and len(kayitlar) < sorgu.limit:
+        while sayfa < maks_sayfa and len(kayitlar) < sorgu.limit:
             url = f"https://api.biorxiv.org/details/{sunucu}/{bas}/{bit}/{cursor}"
             data = istemci.json(url, cache_ttl=6 * 3600, kaynak="biorxiv", timeout=min(sorgu.timeout_s, 30), deneme=2)
             mesajlar = data.get("messages") or []
@@ -87,7 +93,12 @@ class BiorxivAdaptor(Adaptor):
         kayitlar = kayitlar[: int(sorgu.limit)]
         if sorgu.oa_only:
             kayitlar = [k for k in kayitlar if k.acik_erisim is True]
-        return AdaptorSonucu(kayitlar=kayitlar, toplam=toplam)
+        ipucu = None
+        if (sayfa >= maks_sayfa and len(kayitlar) < int(sorgu.limit)
+                and (toplam is None or cursor < toplam)):
+            ipucu = (f"bioRxiv yerel süzgeci yalnız ilk {sayfa * 100} / {toplam or '?'} kaydı taradı "
+                     f"(maks {maks_sayfa} sayfa); aralığı daraltın veya KOVAN_BIORXIV_MAKS_SAYFA artırın.")
+        return AdaptorSonucu(kayitlar=kayitlar, toplam=toplam, ipucu=ipucu)
 
     def _kayit(self, it: dict, doi: str, sunucu: str) -> Kayit | None:
         baslik = it.get("title")
