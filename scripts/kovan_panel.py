@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""BAL (KOVAN paneli) — hafif, stdlib tabanlı yerel arayüz (tarayıcıdan durum + kuyruk + yükleme).
+"""UZAY (KOVAN paneli) — hafif, stdlib tabanlı yerel arayüz (tarayıcıdan durum + kuyruk + yükleme).
 
 Ne yapar
 --------
@@ -1695,7 +1695,7 @@ def main(argv=None) -> int:
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
-    ap = argparse.ArgumentParser(description="BAL — hafif yerel arayüz (kuyruk + çıktılar + kaynaklar)")
+    ap = argparse.ArgumentParser(description="UZAY — hafif yerel arayüz (kuyruk + çıktılar + kaynaklar)")
     ap.add_argument("--space", default=None, help="petek kökü (boş: KOVAN_SPACE / KOVAN_SPACES_DIR)")
     ap.add_argument("--host", default="127.0.0.1", help="dinlenecek adres (varsayılan 127.0.0.1)")
     ap.add_argument("--port", type=int, default=8090, help="port (varsayılan 8090)")
@@ -1718,7 +1718,7 @@ def main(argv=None) -> int:
         max_boyut = max(1, int(args.max_boyut * 1048576))
     srv = sunucu_kur(space, args.host, args.port, anahtar=args.anahtar, max_boyut=max_boyut,
                      izinli_hostlar=args.izinli_host)
-    print(f"BAL: http://{args.host}:{args.port}/  ·  space: {space}", flush=True)
+    print(f"UZAY: http://{args.host}:{args.port}/  ·  space: {space}", flush=True)
     if srv.sifre_gerekli:
         print(f"Oturum anahtarı: {srv.anahtar}  (HTML sayfasına gömülü; API istekleri {ANAHTAR_BASLIK} "
               f"başlığı ya da ?anahtar= ister)", flush=True)
@@ -1759,7 +1759,7 @@ SAYFA_HTML = r"""<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="kovan-anahtar" content="__KOVAN_ANAHTAR__">
-<title>BAL</title>
+<title>UZAY</title>
 <style>
   :root{color-scheme:light;--zemin:#f4f5f8;--kart:#fff;--yazi:#1b2230;--soluk:#5b6677;--cizgi:#e2e6ec;--gri:#e6e9ef;
     --bal:#f7b521;--bal-acik:#fff2cf;--bal-koyu:#7d5200;--yesil:#1c7f53;--yesil-acik:#dff3e9;--kirmizi:#b93232;--kirmizi-acik:#fbe5e5;}
@@ -1928,7 +1928,7 @@ SAYFA_HTML = r"""<!doctype html>
 </svg>
 
 <header class="ust"><div class="ust-ic">
-  <div class="marka"><span class="hex" style="background:var(--yazi);color:var(--bal)"><svg class="i"><use href="#i-hedef"/></svg></span><b>BAL</b><select id="petekSec" class="petek-sec" aria-label="Korpus" title="Korpus" hidden></select></div>
+  <div class="marka"><span class="hex" style="background:var(--yazi);color:var(--bal)"><svg class="i"><use href="#i-hedef"/></svg></span><b>UZAY</b><select id="petekSec" class="petek-sec" aria-label="Korpus" title="Korpus" hidden></select></div>
   <nav class="akis" aria-label="Ana menü">
     <a class="ist" href="#sor" data-sekme="sor"><span class="hex"><svg class="i"><use href="#i-sor"/></svg></span><b>Sor</b><small id="nSor"></small></a>
     <a class="ist" href="#collecting" data-sekme="collecting"><span class="hex"><svg class="i"><use href="#i-topla"/></svg></span><b>Collecting</b><small id="nCollecting"></small></a>

@@ -1,4 +1,4 @@
-# BAL (KOVAN paneli) — hafif yerel arayüz (`scripts/kovan_panel.py`)
+# UZAY (KOVAN paneli) — hafif yerel arayüz (`scripts/kovan_panel.py`)
 
 **Ne:** Tek dosyalık, stdlib tabanlı, çevrimdışı bir yerel web paneli: kuyruk (inbox), öğütücü durumu,
 kaynak kullanımı (CPU/RAM/sanal bellek/GPU/disk/süreçler + **kaynak geçmişi**), çıktı sayaçları
