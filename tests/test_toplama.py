@@ -980,11 +980,9 @@ class HttpTestleri(Temel):
         self.assertEqual(self._post("/api/petek", {"slug": "yok"})[0], 404)
         self.assertEqual(self._post("/api/petek", {"slug": "../diger"})[0], 404)
         self.assertEqual(self._post("/api/petek", {"slug": "diger"}), (200, {"ok": True, "petek": "diger"}))
+        # raf değişince soru korpusu ve araştırma kaydı yerinde kalır
         self.assertEqual((self.srv.space.name, self.srv.servis.space.name, self.srv.toplama.space.name),
-                         ("diger", "diger", "petek"))
-        self.srv.servis.kapat = lambda: False          # soru sürerken değişmez
-        self.assertEqual(self._post("/api/petek", {"slug": "petek"})[0], 409)
-        self.assertEqual(self.srv.space.name, "diger")
+                         ("diger", "petek", "petek"))
 
     def test_yabanci_site_reddedilir(self):
         kod, _ = self._post("/api/toplama", {"islem": "kapat"}, Origin="https://evil.example")

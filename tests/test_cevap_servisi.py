@@ -113,8 +113,11 @@ class TestPanelSor(Taban):
         super().setUp()
         import kovan_panel as kpnl
         self.kpnl = kpnl
-        self.srv = kpnl.sunucu_kur(self.tmp, port=0, anahtar="gizli")
+        petek = Path(self.tmp) / "petek"        # %TEMP%'teki komşu klasörler korpus sanılmasın
+        petek.mkdir()
+        self.srv = kpnl.sunucu_kur(petek, port=0, anahtar="gizli", otomatik_isle=False)
         self.srv.servis = self.servis()
+        self.srv.servis.space = petek
         threading.Thread(target=self.srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         self.addCleanup(self.srv.server_close)
         self.addCleanup(self.srv.shutdown)

@@ -1571,7 +1571,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             self._json_gonder(500, {"ok": False, "hata": f"{type(e).__name__}: {e}"})
 
     def _petek(self) -> None:
-        """POST /api/petek {"slug"} — panelin baktığı korpusu değiştirir."""
+        """POST /api/petek {"slug"} — Kitaplık'ta açık rafı (ve yüklemelerin gideceği korpusu) değiştirir."""
         veri = self._json_govde()
         if veri is None:
             return
@@ -1580,8 +1580,6 @@ class PanelHandler(BaseHTTPRequestHandler):
             self._json_gonder(200, {"ok": True, "petek": self.server.space.name})
         except KeyError:
             self._json_gonder(404, {"ok": False, "hata": "korpus bulunamadı"})
-        except RuntimeError as e:
-            self._json_gonder(409, {"ok": False, "hata": str(e)})
 
     def _sor(self) -> None:
         """POST /api/sor {"soru": "..."} — cevap servisine sorar (ilk soruda modeller yüklenir)."""
@@ -1593,7 +1591,15 @@ class PanelHandler(BaseHTTPRequestHandler):
             soru = veri.get("soru")
             if not isinstance(soru, str):
                 raise ValueError("soru alanı gerekli")
-            self._json_gonder(200, {"ok": True, "sonuc": self.server.servis.sor(soru)})
+            servis = self.server.soru_servisi(soru)
+            sonuc = servis.sor(soru)
+            petek, l = servis.space, petek_listesi(servis.space)
+            # kaynak adları cevabın korpusundan gelir (Kitaplık'ta başka raf açık olabilir)
+            slugler = {re.sub(r"( s\.\d+-\d+)?( \(rr=[\d.]+\))?$", "", str(x)) for x in (sonuc.get("sources") or [])}
+            eserler = {e["slug"]: {"baslik": e["baslik"], "yazar": e["yazar"]}
+                       for e in _kitaplik(petek)["eserler"] if e["slug"] in slugler}
+            self._json_gonder(200, {"ok": True, "sonuc": sonuc, "petek": petek.name, "eserler": eserler,
+                                    "korpus": next((p["baslik"] for p in l if p["slug"] == petek.name), petek.name)})
         except cs.ServisMesgul as e:
             self._json_gonder(409, {"ok": False, "hata": str(e)})
         except cs.ServisHatasi as e:
@@ -2012,17 +2018,31 @@ class PanelSunucu(ThreadingHTTPServer):
         return self.otonomlar.get(self.space.name)
 
     def petek_sec(self, slug: str) -> None:
-        """Panelin korpusunu değiştirir. Bulunamazsa KeyError; o an cevap yazılıyorsa RuntimeError."""
-        import cevap_servisi
+        """Kitaplık'ta açık rafı değiştirir (soru korpusunu etkilemez). Bulunamazsa KeyError."""
         with self._petek_kilidi:
             if slug not in {p["slug"] for p in petek_listesi(self.space)}:
                 raise KeyError(slug)
-            if slug == self.space.name:
-                return
-            if not self.servis.kapat():
-                raise RuntimeError("bir soru cevaplanıyor, bitince değiştirin")
             self.space = self.space.parent / slug
-            self.servis = cevap_servisi.CevapServisi(self.space)
+
+    def _korpus_llm(self, istem):
+        from kovan_llm import KovanLLM
+        r = KovanLLM(poll_timeout=25).ask(istem) or {}
+        return "" if r.get("error") else r.get("text")
+
+    def soru_servisi(self, soru: str):
+        """Sorunun korpusunu bulur ve o korpusun cevap servisini döndürür (korpus değişirse modeller yeniden açılır)."""
+        import cevap_servisi
+        import korpus_bul
+        if not soru.strip() or len(soru) > cevap_servisi.SORU_MAX_KAR or self.servis.durum().get("durum") in ("mesgul", "yukleniyor"):
+            return self.servis                      # hatayı ya da "meşgul" yanıtını servis verir
+        slug = korpus_bul.bul(soru, petek_listesi(self.servis.space), self.servis.space.parent,
+                              simdiki=self.servis.space.name, sor=self._korpus_llm)
+        with self._petek_kilidi:
+            if slug and slug != self.servis.space.name:
+                if not self.servis.kapat():
+                    raise cevap_servisi.ServisMesgul("başka bir soru cevaplanıyor")
+                self.servis = cevap_servisi.CevapServisi(self.servis.space.parent / slug)
+            return self.servis
 
     def server_close(self):
         if not getattr(self, "_otonom_durdu", False):
@@ -2143,8 +2163,9 @@ SAYFA_HTML = r"""<!doctype html>
   .ust{background:#fff;border-bottom:1px solid var(--cizgi)}
   .ust-ic{max-width:1160px;margin:0 auto;padding:12px 20px;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:16px}
   .marka{display:flex;align-items:center;gap:10px;min-width:0}
-  .petek-sec,.tp-bas select,.ay-hedef select{font:inherit;font-size:14px;color:var(--yazi);background:#fff;border:1px solid var(--cizgi);border-radius:10px;padding:8px 10px;cursor:pointer}
-  .petek-sec{max-width:200px;min-width:0;text-overflow:ellipsis;font-weight:600}
+  .tp-bas select,.ay-hedef select{font:inherit;font-size:14px;color:var(--yazi);background:#fff;border:1px solid var(--cizgi);border-radius:10px;padding:8px 10px;cursor:pointer}
+  .raflar{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:20px} .raflar button{display:grid;justify-items:start;gap:0;text-align:left;padding:10px 16px;min-height:0;max-width:300px;border-radius:14px}
+  .raflar button b{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} .raflar button[aria-pressed="true"]{border-color:var(--bal);background:var(--bal-acik)}
   .ay-hedef{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px} .ay-hedef select,.ay-hedef input{width:100%;min-width:0} .ay-hedef input[hidden]{display:none}
   .marka b{font:700 22px/1 "Segoe UI Variable Display","Segoe UI",sans-serif;letter-spacing:.04em}
   .hex{display:grid;place-items:center;width:38px;height:44px;clip-path:polygon(50% 0,100% 25%,100% 75%,50% 100%,0 75%,0 25%);background:var(--gri);color:var(--soluk);flex:none}
@@ -2289,7 +2310,7 @@ SAYFA_HTML = r"""<!doctype html>
 </svg>
 
 <header class="ust"><div class="ust-ic">
-  <div class="marka"><span class="hex" style="background:var(--yazi);color:var(--bal)"><svg class="i"><use href="#i-hedef"/></svg></span><b>UZAY</b><select id="petekSec" class="petek-sec" aria-label="Korpus" title="Korpus" hidden></select></div>
+  <div class="marka"><span class="hex" style="background:var(--yazi);color:var(--bal)"><svg class="i"><use href="#i-hedef"/></svg></span><b>UZAY</b></div>
   <nav class="akis" aria-label="Ana menü">
     <a class="ist" href="#sor" data-sekme="sor"><span class="hex"><svg class="i"><use href="#i-sor"/></svg></span><b>Sor</b><small id="nSor"></small></a>
     <a class="ist" href="#collecting" data-sekme="collecting"><span class="hex"><svg class="i"><use href="#i-topla"/></svg></span><b>Collecting</b><small id="nCollecting"></small></a>
@@ -2318,15 +2339,16 @@ SAYFA_HTML = r"""<!doctype html>
       <div class="ay-alt"><span class="kucuk soluk" id="aySayac"></span><span class="kucuk soluk" id="ayDurum" role="status"></span><button id="btnTopla" class="ana"><svg class="i"><use href="#i-topla"/></svg><span>Kaynak topla</span></button></div>
     </div>
     <div class="cevap-duzen" id="cevapDuzen" hidden>
-      <article class="kart cevap"><div class="soru" id="cevapSoru"></div><div id="cevapUyari"></div><div id="cevap"></div></article>
+      <article class="kart cevap"><div class="soluk kucuk" id="cevapKorpus"></div><div class="soru" id="cevapSoru"></div><div id="cevapUyari"></div><div id="cevap"></div></article>
       <aside class="kaynaklar" id="cevapKaynak" aria-label="Kaynaklar"></aside>
     </div>
   </section>
 
   <section id="s-kitaplik" hidden>
+    <div class="raflar" id="raflar" role="group" aria-label="Raflar" hidden></div>
     <div class="iki">
       <div>
-        <div id="drop" class="drop" role="button" tabindex="0" aria-label="Kuyruğa ekle: dosya seç veya bırak"><span class="hex"><svg class="i"><use href="#i-ekle"/></svg></span><b>Dosya bırak</b><span class="soluk kucuk">PDF, Office, metin, kod, görsel, zip</span></div>
+        <div id="drop" class="drop" role="button" tabindex="0" aria-label="Kuyruğa ekle: dosya seç veya bırak"><span class="hex"><svg class="i"><use href="#i-ekle"/></svg></span><b id="dropAd">Dosya bırak</b><span class="soluk kucuk">PDF, Office, metin, kod, görsel, zip</span></div>
         <input type="file" id="dosyaSec" multiple hidden><input type="file" id="klasorSec" webkitdirectory directory multiple hidden>
         <div class="uclu"><button id="btnDosya">Dosya</button><button id="btnKlasor">Klasör</button><button id="btnMetinAc" aria-expanded="false" aria-controls="metinKutu">Metin</button></div>
         <div class="metinkutu" id="metinKutu" hidden><textarea id="metin" rows="4" placeholder="Metni yapıştırın" aria-label="Eklenecek metin"></textarea><button id="btnMetin" class="ana">Ekle</button></div>
@@ -2418,7 +2440,7 @@ window.addEventListener('hashchange', sekmeAc);
 function ciz(d){
   sonVeri = d;
   const k = d.kuyruk, r = d.kaynaklar, kt = d.kitaplik || {}, kp = d.korpuslar || [], oi = d.otonom_isleyici || null;
-  $('nKitaplik').textContent = k.grinder_calisiyor ? 'işleniyor' : k.inbox_bekleyen ? k.inbox_bekleyen + ' bekliyor' : bicim((kt.eserler || []).length) + ' eser';
+  $('nKitaplik').textContent = k.grinder_calisiyor ? 'işleniyor' : k.inbox_bekleyen ? k.inbox_bekleyen + ' bekliyor' : bicim((d.petekler || []).reduce((t, p) => t + p.eser, 0) || (kt.eserler || []).length) + ' eser';
   $('nPaylas').textContent = kp.length + ' korpus';
   $('nSistem').textContent = r.ram ? 'RAM ' + yz(r.ram.yuzde) : '';
   servisCiz((d.servis || {}).durum);
@@ -2429,24 +2451,20 @@ function ciz(d){
   sistemCiz(d); toplamaCiz(d.toplama, oi);
 }
 
-// ---- korpus seçici ----
+// ---- korpuslar: Kitaplık'ta raf, araştırmada hedef (soruda korpusu sunucu bulur) ----
 function petekCiz(secili, l){
-  const s = $('petekSec'), h = $('ayHedef'), eski = h.value; s.textContent = ''; h.textContent = '';
+  const r = $('raflar'), h = $('ayHedef'), eski = h.value; r.textContent = ''; h.textContent = '';
   const sec = (kutu, deger, yazi) => { const o = el('option', '', yazi); o.value = deger; kutu.appendChild(o); };
   sec(h, 'yeni', 'Yeni korpus aç');
-  l.forEach(p => { sec(s, p.slug, p.baslik + ' · ' + bicim(p.eser)); sec(h, p.slug, 'Ekle: ' + p.baslik); });
-  s.value = secili; s.title = (l.find(p => p.slug === secili) || {}).baslik || ''; s.hidden = l.length < 2;
+  l.forEach(p => {
+    const b = dugme('', '', async () => { try { await postJson('/api/petek', {slug: p.slug}); } catch(e){ $('yukleDurum').textContent = e.message; } await yenile(); });
+    b.replaceChildren(el('b', '', p.baslik), el('span', 'soluk kucuk', bicim(p.eser) + ' eser')); b.title = p.baslik; b.setAttribute('aria-pressed', String(p.slug === secili)); r.appendChild(b); sec(h, p.slug, 'Ekle: ' + p.baslik); });
+  r.hidden = l.length < 2; $('dropAd').textContent = l.length < 2 ? 'Dosya bırak' : 'Bu rafa dosya bırak';
   const t = $('tpHedef'), te = t.value; t.replaceChildren(...[...h.options].map(o => o.cloneNode(true))); t.value = l.some(p => p.slug === te) ? te : 'yeni';
   h.value = l.some(p => p.slug === eski) ? eski : 'yeni'; hedefCiz();
 }
 function hedefCiz(){ $('ayAd').hidden = $('ayHedef').value !== 'yeni'; }
 $('ayHedef').onchange = hedefCiz;
-$('petekSec').onchange = async () => {
-  const s = $('petekSec'); s.disabled = true;
-  try { await postJson('/api/petek', {slug: s.value}); $('cevapDuzen').hidden = true; delete $('hazirlik').dataset.sabit; }
-  catch(e){ s.value = (sonVeri || {}).petek || ''; $('soruDurum').textContent = e.message; $('hazirlik').dataset.sabit = '1'; location.hash = '#sor'; }
-  s.disabled = false; await yenile();
-};
 
 // ---- cevap servisi durumu ----
 let soruyor = false;
@@ -2535,7 +2553,6 @@ function kuyrukCiz(k, oi){
 }
 let eserSuz = '';
 const slugAd = (s) => { const t = String(s).replace(/-/g, ' '); return t.charAt(0).toLocaleUpperCase('tr-TR') + t.slice(1); };
-const eserBul = (slug) => (((sonVeri || {}).kitaplik || {}).eserler || []).find(e => e.slug === slug);
 function sayiCiz(kutu, liste){ kutu.textContent = ''; liste.forEach(([ad, n]) => { const x = el('div'); x.append(el('b', '', bicim(n)), el('span', 'soluk kucuk', ad)); kutu.appendChild(x); }); }
 function kitaplikCiz(){
   const kt = (sonVeri || {}).kitaplik || {}, s = kt.sayilar || {}, hepsi = kt.eserler || [];
@@ -2732,9 +2749,9 @@ function cevapCiz(kutu, metin){
   }
 }
 function kaynakVurgula(ad){ document.querySelectorAll('.kaynak').forEach(k => k.classList.toggle('vurgu', k.dataset.k === ad)); const k = document.querySelector('.kaynak[data-k="' + ad + '"]'); if (k) k.scrollIntoView({block:'nearest', behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth'}); }
-function kaynakCiz(kaynaklar, not){
+function kaynakCiz(kaynaklar, not, eserler){
   const kutu = $('cevapKaynak'); kutu.textContent = '';
-  (kaynaklar || []).forEach((s, i) => { const m = String(s).match(/^(.*?)(?: s\.(\d+)-(\d+))?(?: \(rr=([\d.]+)\))?$/), e = eserBul(m[1]), x = el('div', 'kaynak'), a = el('div'); x.dataset.k = 'K' + (i + 1); x.title = s;
+  (kaynaklar || []).forEach((s, i) => { const m = String(s).match(/^(.*?)(?: s\.(\d+)-(\d+))?(?: \(rr=([\d.]+)\))?$/), e = (eserler || {})[m[1]], x = el('div', 'kaynak'), a = el('div'); x.dataset.k = 'K' + (i + 1); x.title = s;
     a.append(el('b', '', (e && e.baslik) || slugAd(m[1])), el('span', 'soluk', [e && e.yazar, m[2] && ('s. ' + (m[2] === m[3] ? m[2] : m[2] + '–' + m[3]))].filter(Boolean).join(' · '))); x.append(hex('K' + (i + 1)), a); kutu.appendChild(x); });
   if (!(kaynaklar || []).length && not) kutu.appendChild(el('p', 'soluk kucuk', not));
 }
@@ -2757,10 +2774,10 @@ async function soruSor(tek){
   try {
     const r = await fetch('/api/sor', {method:'POST', headers: apiBaslik({'Content-Type':'application/json'}), body: JSON.stringify({soru})}), j = await r.json();
     if (!r.ok) throw new Error(j.hata || ('HTTP ' + r.status));
-    const s = j.sonuc || {}; $('cevapSoru').textContent = soru;
+    const s = j.sonuc || {}; $('cevapSoru').textContent = soru; $('cevapKorpus').textContent = j.korpus || '';
     if (s.hata) uyar('Cevap alınamadı: ' + s.hata, true); else if (s.ret) uyar('Kitaplıkta yeterli kaynak bulunamadı'); uyar(s.uyari);
-    cevapCiz($('cevap'), s.text || ''); kaynakCiz(s.sources, s.sources_note); h.title = s.etiket || ''; son = sn() + ' saniyede cevaplandı';
-  } catch(e){ $('cevapSoru').textContent = soru; $('cevap').textContent = ''; kaynakCiz([]); uyar('Cevap alınamadı: ' + e.message, true); }
+    cevapCiz($('cevap'), s.text || ''); kaynakCiz(s.sources, s.sources_note, j.eserler); h.title = s.etiket || ''; son = sn() + ' saniyede cevaplandı';
+  } catch(e){ $('cevapKorpus').textContent = ''; $('cevapSoru').textContent = soru; $('cevap').textContent = ''; kaynakCiz([]); uyar('Cevap alınamadı: ' + e.message, true); }
   finally { clearInterval(say); soruyor = b.disabled = false; h.classList.remove('ariyor'); h.dataset.sabit = '1'; $('soruDurum').textContent = son; $('s-sor').classList.remove('bos-hal'); $('cevapDuzen').hidden = false; yenile(); }
 }
 $('btnSor').onclick = () => soruSor(); $('btnTekSoru').onclick = () => soruSor(true);

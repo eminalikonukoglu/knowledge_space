@@ -74,11 +74,13 @@ Adımlar: Kapsam → Arama → Eleme → **kullanıcı onayı** → İndirme →
 - API: `POST /api/ayir {soru}`; `POST /api/toplama {islem: baslat|indir|al|durdur|kapat|cikar, …}` (`baslat` için `hedef`: `"yeni"`
   (varsayılan) ya da korpus klasör adı); durum `/api/durum → toplama`.
 
-### Korpus seçici
+### Korpus seçimi yok, raflar var
 
-Üstteki açılır liste panelin baktığı korpusu değiştirir: Sor, Kitaplık ve yükleme seçili korpusla çalışır
-(`POST /api/petek {slug}`; soru cevaplanırken 409). Değişince modeller kapanır, ilk soruda yeniden açılır.
-Panel yeniden başlarsa `--space` ile verilen korpusa döner. Karışmış bir korpusu bölmek için: `scripts/korpus_ayir.py`.
+Soruda korpus seçilmez: `korpus_bul.py` soruyu korpus adları ve örnek eserlerle LLM'e gösterip en uygun korpusu bulur
+(LLM yoksa kelime eşleşmesi, o da ayırt etmezse son kullanılan korpus). Korpus değişirse modeller yeniden açılır.
+`/api/sor` cevabı `petek`, `korpus` (başlık) ve kaynakların `eserler` {slug: baslik, yazar} bilgisini taşır.
+Kitaplık'ta korpuslar raf olarak durur (`POST /api/petek {slug}`); yüklenen dosya açık rafa gider. Soru, açık rafı
+değiştirmez. Karışmış bir korpusu bölmek için: `scripts/korpus_ayir.py`.
 
 ## Veri bölümleri ve kaynakları
 
