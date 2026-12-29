@@ -854,7 +854,9 @@ class TestPaketleyici(unittest.TestCase):
         man_p = petek / "manifest.json"
         man_oz = man_p.read_text(encoding="utf-8")
         man_p.write_text(man_oz.replace('"mini-petek"',
-                                        '"mini-petek C:\\\\Users\\\\108097\\\\x D:\\\\kovan"', 1),
+                                        # klasör yolu yalnız BU makinenin kullanıcısı için sızıntıdır (CI'da ad farklı)
+                                        '"mini-petek C:\\\\Users\\\\' + tp._EV_KULLANICI
+                                        + '\\\\x 108097 D:\\\\kovan"', 1),
                          encoding="utf-8")
         dog = tp.paketi_dogrula(hedef, kaynak=self.kaynak)
         self.assertFalse(dog["tamam"])
