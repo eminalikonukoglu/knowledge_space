@@ -424,6 +424,22 @@ class KuyrukTestleri(tt.Temel):
         self.assertEqual(set(map(tl.sorgu_anahtari, sorulan2)), set(map(tl.sorgu_anahtari, ilk)))
         self.assertEqual([c["durum"] for c in t.toplu_eserler(ara="late find")["kayitlar"]], ["teslim"])
 
+    def test_yazilamayan_sonuc_kaybolmaz_kuyruk_kilitlenmez(self):
+        t, asil, say = self._kur(), tl.Liste.sonuc_yaz, {"n": 0}
+
+        def bozuk(l, *a, **k):
+            say["n"] += 1
+            if say["n"] in (1, 4, 5):
+                raise OSError("disk kilitli")
+            return asil(l, *a, **k)
+        with mock.patch.object(tl.Liste, "sonuc_yaz", bozuk):
+            t.toplu_baslat("K", self.ADIMLAR, hedef="yeni")
+            t.bekle(30)
+        d = t.durum()["plan"]
+        self.assertEqual((d["durum"], d["eksik"]), ("bitti", 0))
+        hepsi = {tl.sorgu_anahtari(s) for x in t.toplu_terimler()["kayitlar"] for s in x["sorgular"]}
+        self.assertEqual(t._liste().sorulan("NASA NTRS"), hepsi)
+
     def test_aramayi_reddeden_kaynak_atlanir(self):
         def ikinci(s, g):
             raise urllib.error.HTTPError("u", 404, "Not Found", None, None)

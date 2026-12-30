@@ -150,7 +150,8 @@ class _Serit:
         self.kuyruk = deque((s, a) for s, a in sorgular if tl.sorgu_anahtari(s) not in yapilan)
         self.toplam, self.sayi = len(sorgular), l.kaynak_sayilari().get(self.ad) or 0
         self.hiz, self.mola, self.ust_uste, self.eksik, self.basari, self.kapali = self.taban, 0, 0, 0, 0, False
-        self.kalici, self.reddetti, self.deneme, self._kilit = 0, False, Counter(), threading.Lock()
+        self.kalici, self.reddetti, self.bildirildi = 0, False, False
+        self.deneme, self._kilit = Counter(), threading.Lock()
 
     def bas(self):
         with self._kilit:
@@ -164,7 +165,7 @@ class _Serit:
     def ekle(self, isler):
         with self._kilit:
             self.toplam += len(isler)
-            if self.mola or (self.kuyruk and self.eksik + self.ust_uste):
+            if self.mola:
                 self.kuyruk.extend(isler)
             else:
                 self.kuyruk.extendleft(reversed(isler))
@@ -431,7 +432,10 @@ class TopluArastirma:
             self.v["aktif"]["adimlar"][ad].update(durum=durum, **{"not": notu})
             if time.monotonic() - getattr(self, "_son_yazim", 0) > 2:
                 self._son_yazim = time.monotonic()
-                self._yaz()
+                try:
+                    self._yaz()
+                except OSError:            # dosya bir an kilitliyse sonraki not yazar; iş bu yüzden durmaz
+                    pass
 
     def _plan_kos(self):
         p, l = self.v["plan"], self._liste()
@@ -673,45 +677,57 @@ class TopluArastirma:
 
     def _serit_kos(self, x, l, var):
         yerel.ayarla(PLAN_SORGU_BASINA, kati=True)
-        while not self._dur.is_set():
-            is_ = x.bas()
-            if is_ is None:
-                if self._serit_bitti.is_set():
-                    break
-                self._dur.wait(0.1)             # bulunanlardan yeni sorgu türetilebilir
-                continue
-            sorgu, adim = is_
-            try:
-                bulunan = [c for c in x.ara(sorgu, self._getir) if self._izinli(c) and _deginiyor(c, sorgu)]
-            except Exception as e:
-                mola = x.hata(is_, e)
-                if mola is None:
-                    self._olay(f"{x.ad} aramaları kabul etmiyor ({_neden(e)}); bu kaynak atlandı")
-                    x.reddetti = True
-                    break
-                if mola:
-                    if x.mola == 1:
-                        self._olay(f"{x.ad} hız sınırı koydu; daha seyrek soruluyor" if getattr(e, "code", None) == 429
-                                   else f"{x.ad} cevap vermiyor ({_neden(e)}); arada yeniden denenecek")
-                    self._arama_yaz()
-                    if self._serit_bitti.is_set() and x.mola >= EN_COK_MOLA:
-                        break
-                    if self._dur.wait(MOLA[min(x.mola, len(MOLA)) - 1]):
-                        break
-                    continue
-            else:
-                if x.mola:
-                    self._olay(f"{x.ad} yeniden cevap veriyor")
-                x.tamam(is_, len(bulunan))
-                l.sonuc_yaz(x.ad, sorgu, adim, bulunan, var)
+        try:
+            while not self._dur.is_set() and self._serit_is_gor(x, l, var):
+                pass
+        finally:
+            x.kapali = True                     # işçi ne olursa olsun kapanır: kuyruk ölü kaynağı beklemez
             self._arama_yaz()
-            if self._dur.wait(x.hiz):
-                break
-        x.kapali = True
         eksik = x.eksik + len(x.kuyruk)
         if eksik and not x.reddetti and not self._dur.is_set():
-            self._olay(f"{x.ad}: {eksik} sorgu cevapsız kaldı")
+            self._bildir(f"{x.ad}: {eksik} sorgu cevapsız kaldı")
+
+    def _bildir(self, metin):
+        try:
+            self._olay(metin)
+        except OSError:
+            pass
+
+    def _serit_is_gor(self, x, l, var) -> bool:
+        """Kuyruğun başındaki sorguyu arar ve sonucunu yazar → sürdürülsün mü."""
+        is_ = x.bas()
+        if is_ is None:
+            if self._serit_bitti.is_set():
+                return False
+            self._dur.wait(0.1)                 # bulunanlardan yeni sorgu türetilebilir
+            return True
+        sorgu, adim = is_
+        try:
+            if x.ad == "arXiv":                 # arXiv tek bağlantı ister: indirmelerle aynı sırayı bekler
+                self._arxiv_sira()
+            bulunan = [c for c in x.ara(sorgu, self._getir) if self._izinli(c) and _deginiyor(c, sorgu)]
+            l.sonuc_yaz(x.ad, sorgu, adim, bulunan, var)
+        except Exception as e:                  # yazılamayan sonuç da sorulmamış sayılır, yeniden aranır
+            mola = x.hata(is_, e)
+            if mola is None:
+                x.reddetti = True
+                self._bildir(f"{x.ad} aramaları kabul etmiyor ({_neden(e)}); bu kaynak atlandı")
+                return False
+            if mola:
+                if not x.bildirildi:            # saatler süren taramada günlük aynı uyarıyla dolmasın
+                    x.bildirildi = True
+                    self._bildir(f"{x.ad} hız sınırı koydu; daha seyrek soruluyor" if getattr(e, "code", None) == 429
+                                 else f"{x.ad} cevap vermiyor ({_neden(e)}); arada yeniden denenecek")
+                self._arama_yaz()
+                if self._serit_bitti.is_set() and x.mola >= EN_COK_MOLA:
+                    return False
+                self._dur.wait(MOLA[min(x.mola, len(MOLA)) - 1])
+                return True
+        else:
+            x.tamam(is_, len(bulunan))
         self._arama_yaz()
+        self._dur.wait(x.hiz)
+        return True
 
     def _arama_yaz(self):
         with self._kilit:
