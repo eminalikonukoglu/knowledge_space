@@ -55,6 +55,9 @@ class YonlendirmeTestleri(tt.HttpTestleri):
             d = self.sp.parent / k / "cleaned" / e
             d.mkdir(parents=True)
             (d / f"{e}.md").write_text("x", encoding="utf-8")
+            v = self.sp.parent / k / "index" / "vector"                            # dizini olmayan eser aranamaz, soru almaz
+            v.mkdir(parents=True)
+            (v / f"{e}.npy").write_bytes(b"")
         (self.sp.parent / "diger" / "kimlikler.json").write_text(
             json.dumps({"eserler": {"denoising": {"baslik": "Denoising Paper", "yazar": "Ho"}}}), encoding="utf-8")
         self.srv._korpus_llm = lambda m: ""

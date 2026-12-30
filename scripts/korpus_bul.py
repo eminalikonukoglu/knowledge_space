@@ -69,7 +69,7 @@ def _kelimeyle(soru, adaylar, adlar):
 
 
 def bul(soru, petekler, kok, simdiki=None, sor=None) -> str:
-    """Korpus klasör adı. `petekler`: [{"slug","baslik","eser"}]; `sor(istem) -> metin`: LLM (yoksa None)."""
+    """Korpus klasör adı. `petekler`: [{"slug","baslik","eser" (aranabilen)}]; `sor(istem) -> metin`: LLM (yoksa None)."""
     adaylar = [p for p in petekler if p.get("eser")]
     if len(adaylar) < 2:
         return adaylar[0]["slug"] if adaylar else simdiki

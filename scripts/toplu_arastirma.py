@@ -21,6 +21,7 @@ from collections import Counter, deque
 from datetime import datetime
 
 import adimlama
+import toplama_acik
 import toplama_yerel as yerel
 import toplu_liste as tl
 
@@ -32,7 +33,9 @@ EN_AZ_YENI = 5               # bir ek tur bundan az doğrudan ilgili eser getird
 MOLA = (30, 60, 120, 300, 600)   # kaynak cevap vermedikçe uzayan aralar (sn); düzelince baştan başlar
 EN_COK_MOLA = 5              # başka iş kalmadıysa cevap vermeyen kaynaktan bu kadar aradan sonra vazgeçilir
 EN_AZ_ARA = 1.0              # binlerce sorguda bir kaynağa en sık istek aralığı (sn)
-BOS_SORGU = 100              # bu kadar sorguda hiç eser vermeyen kaynak bu listenin konusunu tutmuyordur, bırakılır
+BOS_SORGU = 100              # bu kadar sorguda hiç eser vermeyen kaynak bırakılır
+YALNIZ_ANA = ("DataCite",)   # her cevabı 15-20 sn süren kaynak: yalnız terimlerin kendisi aranır, genişletmeler aranmaz
+ELEME = 2                    # eleme kuralının sürümü: eserler bütün araştırma konularına göre puanlanır
 EN_COK_HIZ = 60.0            # hız sınırı koyan kaynağa en seyrek istek aralığı (sn)
 ARXIV_ARA = 3.0              # arXiv'in istediği istek aralığı (sn)
 LLM_MOLA = (5, 30, 120, 300) # yapay zekâ cevap vermezse beklenen süreler (sn); sonra kuyruk durur, hiçbir şey kaybolmaz
@@ -163,26 +166,53 @@ def _deginiyor(c, sorgu) -> bool:
 class _Serit:
     """Bir kaynağın kendi kuyruğu ve hızı. Cevabı alınmış sorgular listeden okunur, yeniden sorulmaz."""
 
-    def __init__(self, kaynak, l, sorgular):
+    def __init__(self, kaynak, l, sorgular, ana=None):
         self.ad, _, self.ara, _, ara_sn = kaynak
-        self.taban = max(ara_sn, EN_AZ_ARA)
-        yapilan = l.sorulan(self.ad)
-        self.kuyruk = deque((s, a) for s, a in sorgular if tl.sorgu_anahtari(s) not in yapilan)
+        self.taban, self.ana = max(ara_sn, EN_AZ_ARA), ana or {}
+        self.cevap = dict(l.sorulan(self.ad))
+        self.bos = sum(not n for n in self.cevap.values())
+        if self.ad in YALNIZ_ANA and self.ana:
+            sorgular = [x for x in sorgular if self._ana_mi(tl.sorgu_anahtari(x[0]))]
+        self.kuyruk = deque((s, a) for s, a in sorgular if tl.sorgu_anahtari(s) not in self.cevap)
+        self.son, self.son_bos, self.birakti = deque(), 0, 0
         self.toplam, self.sayi = len(sorgular), l.kaynak_sayilari().get(self.ad) or 0
         self.hiz, self.mola, self.ust_uste, self.eksik, self.basari, self.kapali = self.taban, 0, 0, 0, 0, False
         self.kalici, self.reddetti, self.bildirildi = 0, False, False
         self.deneme, self._kilit = Counter(), threading.Lock()
 
+    def _ana_mi(self, k) -> bool:
+        return k in self.ana.get(k, ())
+
+    def _ertelenir(self, sorgu) -> bool:
+        """Çoğu araması boş dönen kaynakta, terimin kendisi de boş döndüyse genişletmeleri en sona bırakılır."""
+        if len(self.cevap) < BOS_SORGU or self.bos * 5 < len(self.cevap) * 4:
+            return False
+        k = tl.sorgu_anahtari(sorgu)
+        ana = self.ana.get(k)
+        return bool(ana) and k not in ana and all(self.cevap.get(x) == 0 for x in ana)
+
     def bas(self):
         with self._kilit:
-            return self.kuyruk[0] if self.kuyruk else None
+            while self.kuyruk and self._ertelenir(self.kuyruk[0][0]):
+                self.son.append(self.kuyruk.popleft())
+            if self.son and self.son_bos >= BOS_SORGU:       # ertelenenler de art arda boş: kalanı aranmaz
+                self.birakti += len(self.son)
+                self.toplam -= len(self.son)
+                self.son.clear()
+            return self.kuyruk[0] if self.kuyruk else self.son[0] if self.son else None
+
+    @property
+    def kalan(self) -> int:
+        return len(self.kuyruk) + len(self.son)
 
     def bekletir(self, adim) -> bool:
-        """Adım bu kaynağı beklemeli mi: geride kalmış ya da hız sınırıyla yavaşlamış kaynak beklenmez."""
+        """Adım bu kaynağı beklemeli mi: geride kalmış, yavaşlamış ya da ertelediklerini arayan kaynak beklenmez."""
         x = self.bas()
-        return x is not None and x[1] == adim and self.hiz <= max(5.0, 2 * self.taban)
+        return x is not None and bool(self.kuyruk) and x[1] == adim and self.hiz <= max(5.0, 2 * self.taban)
 
     def ekle(self, isler):
+        if self.ad in YALNIZ_ANA:
+            return
         with self._kilit:
             self.toplam += len(isler)
             if self.mola:
@@ -191,11 +221,17 @@ class _Serit:
                 self.kuyruk.extendleft(reversed(isler))
 
     def _cikar(self, is_):
+        """→ ertelenenlerden miydi."""
         with self._kilit:
-            self.kuyruk.remove(is_)
+            son = is_ not in self.kuyruk
+            (self.son if son else self.kuyruk).remove(is_)
+        return son
 
     def tamam(self, is_, n):
-        self._cikar(is_)
+        son = self._cikar(is_)
+        self.son_bos = self.son_bos if not son else 0 if n else self.son_bos + 1
+        self.cevap[tl.sorgu_anahtari(is_[0])] = n
+        self.bos += not n
         self.sayi += n
         self.basari += 1
         self.mola = self.ust_uste = self.kalici = 0
@@ -516,6 +552,7 @@ class TopluArastirma:
         try:
             self._disk_bak()
             l.sifirla(self._kitaplik()[0])
+            self._eleme_yenile(p, l)
             while not self._dur.is_set():
                 self._plan_algila(p, l)
                 self._plan_genislet(p, l)
@@ -541,6 +578,20 @@ class TopluArastirma:
             l.kapat()
         if p["durum"] == "bitti" and self.otomatik_isle and p.get("petek"):
             self._otonom_baslat()
+
+    def _eleme_yenile(self, p, l):
+        """Eserleri yalnız bulundukları adıma göre eleyen sürümden kalan liste bir kez yeniden puanlanır."""
+        if p.get("eleme") == ELEME:
+            return
+        n = l.yeniden_ele([k[0] for k in toplama_acik.KAYNAKLAR], p["id"])
+        with self._kilit:
+            p["eleme"] = ELEME
+            for a in p["adimlar"]:              # taranmış adımın yeni eserleri de inmeli, düzelen kaynaklar yeniden aranmalı
+                if a["durum"] in ("tarandi", "bitti"):
+                    a.update(durum="bekliyor", tarandi=False, tur=0)
+            if n:
+                self._olay(f"{n} eser bütün araştırma konularına göre yeniden puanlanıyor")
+            self._yaz()
 
     def _her_adim(self, p, durum, asama, is_fn):
         """`durum`daki adımları sırayla koşar; bir adımın hatası kuyruğu durdurmaz."""
@@ -740,7 +791,8 @@ class TopluArastirma:
                 tek.setdefault(tl.sorgu_anahtari(s), (s, a["id"]))
         sorgular = list(tek.values())
         self._serit_bitti = threading.Event()
-        self._seritler = [_Serit(k, l, sorgular) for k in self.kaynaklar]
+        ana = l.ana_sorgular()
+        self._seritler = [_Serit(k, l, sorgular, ana) for k in self.kaynaklar]
         self._serit_is = [threading.Thread(target=self._serit_kos, args=(x, l, var), daemon=True, name=f"bal-ara-{x.ad}")
                           for x in self._seritler]
         self._arama_yaz()
@@ -759,7 +811,9 @@ class TopluArastirma:
         finally:
             x.kapali = True                     # işçi ne olursa olsun kapanır: kuyruk ölü kaynağı beklemez
             self._arama_yaz()
-        eksik = x.eksik + len(x.kuyruk)
+        if x.birakti:
+            self._bildir(f"{x.ad}: art arda boş dönen {x.birakti} genişletme araması bırakıldı")
+        eksik = x.eksik + x.kalan
         if eksik and not x.reddetti and not self._dur.is_set():
             self._bildir(f"{x.ad}: {eksik} sorgu cevapsız kaldı")
 
@@ -801,9 +855,9 @@ class TopluArastirma:
                 return True
         else:
             x.tamam(is_, len(bulunan))
-            if not x.sayi and x.basari >= BOS_SORGU and x.kuyruk:
+            if not x.sayi and x.basari >= BOS_SORGU and x.kalan:
                 x.reddetti = True
-                self._bildir(f"{x.ad} bu konuda sonuç vermiyor ({x.basari} sorgu); bu kaynak atlandı")
+                self._bildir(f"{x.ad}: ilk {x.basari} aramada indirilebilir açık dosya çıkmadı; bu kaynak atlandı")
                 return False
         self._arama_yaz()
         self._dur.wait(x.hiz)
@@ -812,11 +866,11 @@ class TopluArastirma:
     def _arama_yaz(self):
         with self._kilit:
             for x in self._seritler:
-                self.v["bulunan"][x.ad] = {"sayi": x.sayi, "durum": "hata" if x.kapali and (x.eksik or x.kuyruk) and x.sayi + x.eksik else
+                self.v["bulunan"][x.ad] = {"sayi": x.sayi, "durum": "hata" if x.kapali and (x.eksik or x.kalan) and x.sayi + x.eksik else
                                            "bitti" if x.kapali else
-                                           "bekliyor" if x.mola else "suruyor" if x.kuyruk else "bitti"}
+                                           "bekliyor" if x.mola else "suruyor" if x.kalan else "bitti"}
             acik = [x for x in self._seritler if not x.reddetti]
-            kalan, top = sum(len(x.kuyruk) for x in acik), sum(x.toplam for x in acik)
+            kalan, top = sum(x.kalan for x in acik), sum(x.toplam for x in acik)
             self._ilerle("arama", f"{top - kalan} / {top} arama", "suruyor" if kalan else "bitti")
 
     def _kaynaklari_bekle(self, l, a):
@@ -878,7 +932,7 @@ class TopluArastirma:
             self._dur.wait(0.5)
         if self._dur.is_set():
             return
-        if all(x.kapali and not x.basari and x.kuyruk for x in self._seritler):
+        if all(x.kapali and not x.basari and x.kalan for x in self._seritler):
             raise KuyrukDur(KAYNAK_YOK)
         with self._kilit:
             for a in p["adimlar"]:
@@ -891,8 +945,13 @@ class TopluArastirma:
         return adres_izinli(c["site"], c["url"], c.get("izinli_hostlar"))
 
     def _ele(self, l, a, sinir=None):
-        """Adımın bekleyen eserlerini puanlar; `sinir` verilirse yalnız o kadarını (kaynaklar aranırken ara ara)."""
-        konular = "; ".join(adimlama.terimler(a["metin"])) or a["metin"][:600]
+        """Adımın bekleyen eserlerini puanlar; `sinir` verilirse yalnız o kadarını (kaynaklar aranırken ara ara).
+
+        Eser, onu ilk bulan adımın değil bütün araştırmanın konularına göre puanlanır: bir adımın aramasında çıkan eser
+        çoğu zaman başka bir adımın konusudur.
+        """
+        p = self.v["plan"]
+        konular = "\n".join(f"- {x['baslik']}: " + ("; ".join(adimlama.terimler(x["metin"])) or x["metin"][:600]) for x in p["adimlar"])
 
         def bitti(parti):
             l.guncelle(parti)
@@ -901,7 +960,7 @@ class TopluArastirma:
             ham = l.ham(a["id"], sinir or 400)
             if not ham:
                 break
-            self._puanla(ham, konu=a["baslik"], konular=konular, bitti=bitti, sor=self._sor_dayanikli)
+            self._puanla(ham, konu=p["baslik"], konular="herhangi biri yeter\n" + konular, bitti=bitti, sor=self._sor_dayanikli)
             if sinir:
                 return
         if not self._dur.is_set():

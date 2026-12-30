@@ -38,6 +38,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
+import toplama_acik
 import toplama_yerel as yerel
 from kaynak_toplama import kara_liste as _kara
 
@@ -247,7 +248,8 @@ def adaptor_arama(adaptor_sinifi, site: str):
 
 # Köprüde ayrı ele alınan adaptörler: OpenAlex (anahtarlı özel ara_openalex), bioRxiv (tarih aralığı),
 # HathiTrust (kimlikle arama) ve DOAJ (yukarıdaki özel ara_doaj köprüsü; dinamik listede tekrar etmesin).
-_KOPRU_DISI = frozenset({"openalex", "biorxiv", "hathitrust", "doaj"})
+# PubMed, OSF, Figshare, DataCite ve Open Library dosya adresini aramada vermez: `toplama_acik` ayrıca bulur.
+_KOPRU_DISI = frozenset({"openalex", "biorxiv", "hathitrust", "doaj", "pubmed", "osf", "figshare", "datacite", "openlibrary"})
 
 # Anahtar gerektiren adaptörler: yalnız ilgili ortam değişkeni (ortam ya da runtime/.env) doluysa eklenir.
 _ANAHTAR_GEREKEN = {
@@ -418,6 +420,7 @@ def kaynaklar() -> list[tuple]:
     """
     out = [("DOAJ", "Hakemli açık erişim dergi makaleleri (PDF)", ara_doaj, (), 0.3),
            ("HuggingFace", "HuggingFace Papers: topluluk oylamalı arXiv makaleleri (PDF)", ara_huggingface, (), 0.3)]
+    out += toplama_acik.KAYNAKLAR
     out += _ek_adaptor_kaynaklari()
     if _env_deger("OPENALEX_API_KEY"):
         out.append(("OpenAlex", "Açık erişimli çalışmalar (OpenAlex; API anahtarı)", ara_openalex,

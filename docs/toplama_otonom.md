@@ -471,3 +471,17 @@ Komutlar (`POST /api/toplama`): `toplu_baslat {baslik, adimlar, baglam, hedef}`,
 aramaları tamamlar), `toplu_cikar {id}`, `indir {idler: [...] | "tumu"}`. Liste: `GET /api/toplama/eserler?durum&adim&ara&terim&sayfa`,
 `GET /api/toplama/terimler?adim&ara&sayfa`, `GET /api/toplama/liste.csv`. `durum().plan` yalnız sayıları verir; `bulunanlar` boştur.
 Başka araştırma varsa toplu iş sıraya girer. Testler: `test_toplu_arastirma.py`.
+
+## Eleme, kaynaklar ve hız (30 Ara 2026, ikinci güncelleme)
+
+- **Eleme bütün araştırmaya göre:** eser, onu ilk bulan adımın değil planın bütün adımlarının terimlerine göre puanlanır.
+  Eski kuralla "Konu dışı" sayılanlar, inmeyenler ve önceki sürümün seçtikleri bir kez yeniden puanlanır
+  (`Liste.yeniden_ele`; planda `eleme` sürümü yazılır). Eklenen ve kontrol bekleyen eserlere dokunulmaz.
+- **Dosyası aramada gelmeyen kaynaklar (`toplama_acik.py`):** PubMed (künye ve lisans Europe PMC'den), OSF ön baskıları,
+  Figshare (POST; yalnız makale, tez, ön baskı, kitap), DataCite (arXiv kayıtları, lisanslarıyla), Open Library (yalnız herkese
+  açık kitaplar). `dosya_adresi`, PMC dosyalarını NLM'nin otomatik indirmeye açık deposundan (`pmc-oa-opendata`) alır;
+  Europe PMC'nin PDF adresi 403 verir.
+- **Boş aramalar:** aramalarının %80'i boş dönen kaynakta, kendisi de boş dönen terimin genişletmeleri en sona bırakılır;
+  ertelenenler art arda 100 kez boş dönerse kalanı aranmaz. DataCite yavaş olduğu için orada yalnız terimlerin kendisi aranır.
+- **PDF görselleri:** tasvirler aynı anda 8 istekle alınır (`marker_runner.GORSEL_PARALEL`).
+- **Korpus sayısı:** panel yalnız aranabilen eseri sayar; dizini henüz yazılmayanlar "hazırlanıyor" diye ayrı görünür.

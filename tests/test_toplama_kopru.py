@@ -225,7 +225,7 @@ class KaynakListesiTest(unittest.TestCase):
         if reg is not None:
             beklenen = [str(getattr(a, "ad_tr", "") or ad) for ad, a in reg.items()
                         if ad not in kopru._KOPRU_DISI and not kopru._ANAHTAR_GEREKEN.get(ad)]
-            self.assertEqual(adlar[2:], beklenen)
+            self.assertEqual(adlar[2:], ["PubMed", "OSF", "Figshare", "DataCite", "Open Library"] + beklenen)
         for demet in k:
             self.assertEqual(len(demet), 5)
             self.assertTrue(callable(demet[2]), demet[0])
@@ -303,7 +303,8 @@ class AdaptorKoprusuTest(unittest.TestCase):
         self.assertEqual(a["izinli_hostlar"], ["europepmc.org"])
 
     def test_datacite_cc0_pdf_adayi(self):
-        adaylar = self._adaylar("DataCite", "datacite_dois.json")
+        from kaynak_toplama.adaptorler.datacite import DataCiteAdaptor
+        adaylar = list(kopru.adaptor_arama(DataCiteAdaptor, "DataCite")("x", lambda u: _icerik("datacite_dois.json")))
         self.assertEqual(len(adaylar), 1)
         a = adaylar[0]
         self.assertEqual(a["url"], "https://example.org/datasets/6001/data.pdf")

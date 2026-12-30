@@ -195,7 +195,7 @@ class ListeTestleri(unittest.TestCase):
         self.l.guncelle([{**e[0], "durum": "aday", "puan": 3}])
         self.assertEqual([t["bulunan"] for t in self.l.terimler()["kayitlar"]], [1, 1])
         self.assertEqual(self.l.sayfa(terim=2)["toplam"], 1)
-        self.assertEqual((self.l.sorulan("A"), self.l.sorulan("C")), ({"damper yaw"}, set()))
+        self.assertEqual((self.l.sorulan("A"), self.l.sorulan("C")), ({"damper yaw": 1}, {}))
 
     def test_ayni_eser_farkli_adla_ve_ayni_adli_baska_eser(self):
         def ax(no, ad, yazar, site="arXiv"):
@@ -464,7 +464,7 @@ class KuyrukTestleri(tt.Temel):
         d = t.durum()["plan"]
         self.assertEqual((d["durum"], d["eksik"]), ("bitti", 0))
         hepsi = {tl.sorgu_anahtari(s) for x in t.toplu_terimler()["kayitlar"] for s in x["sorgular"]}
-        self.assertEqual(t._liste().sorulan("NASA NTRS"), hepsi)
+        self.assertEqual(set(t._liste().sorulan("NASA NTRS")), hepsi)
 
     def test_aramayi_reddeden_kaynak_atlanir(self):
         def ikinci(s, g):
@@ -515,7 +515,7 @@ class KuyrukTestleri(tt.Temel):
             t.bekle(60)
             self.assertEqual((len(bos), t.durum()["plan"]["durum"], t.durum()["plan"]["eksik"]), (5, "bitti", 0))
             self.assertGreater(len(self.sorulan), 5)
-            self.assertTrue(any("sonuç vermiyor (5 sorgu)" in o["metin"] for o in t.durum()["gunluk"]))
+            self.assertTrue(any("ilk 5 aramada indirilebilir açık dosya çıkmadı" in o["metin"] for o in t.durum()["gunluk"]))
             t = self._iki_kaynak(ikinci)                 # hiçbir kaynak konuyu tutmuyor: kesinti sanılıp beklenmez
             t.kapat()
             t.toplu_baslat("Boş", t.adimla(LISTE)["adimlar"], hedef="yeni")
@@ -560,7 +560,7 @@ class KuyrukTestleri(tt.Temel):
         self.assertEqual(p["sayilar"]["kontrol"], 1)
 
     def test_kaynak_seridi_hizi(self):
-        l = mock.Mock(sorulan=lambda ad: {"b"}, kaynak_sayilari=dict)
+        l = mock.Mock(sorulan=lambda ad: {"b": 1}, kaynak_sayilari=dict)
         x = ta._Serit(("K", "", None, (), 3.0), l, [("a", "1"), ("b", "1"), ("c", "2")])
         self.assertEqual((x.bas(), x.bekletir("1"), x.bekletir("2")), (("a", "1"), True, False))     # b önceden soruldu
         sinir = urllib.error.HTTPError("u", 429, "", None, None)
@@ -573,6 +573,72 @@ class KuyrukTestleri(tt.Temel):
         x.tamam(x.bas(), 4)
         self.assertEqual((x.mola, x.sayi, x.hiz), (0, 4, 54.0))
         self.assertFalse(x.bekletir(x.bas()[1]))                              # yavaşlamış kaynak adımı bekletmez
+
+    def test_bos_donen_terimin_genisletmeleri_sona_kalir(self):
+        l = mock.Mock(sorulan=lambda ad: {"x": 0, "y": 0, "a": 0, "b": 2}, kaynak_sayilari=dict)
+        ana = {"a": {"a"}, "b": {"b"}, "c": {"c"}, "a1": {"a"}, "a2": {"a"}, "b1": {"b"}, "ab": {"a", "b"}, "c1": {"c"}}
+        sorgular = [(s, "1") for s in ("a1", "b1", "ab", "a2", "c", "c1")]
+        with mock.patch.object(ta, "BOS_SORGU", 4):
+            x = ta._Serit(("K", "", None, (), 0), l, sorgular, ana)
+            self.assertEqual((x.bas(), x.kalan), (("a1", "1"), 6))                  # 4 aramanın 1'i dolu: verimsiz sayılmaz
+            x.tamam(("a1", "1"), 0)
+            self.assertEqual((x.bas(), x.kalan), (("b1", "1"), 5))                  # 5'te 4 boş: b'nin kendisi dolu, aranır
+            for s in ("b1", "ab"):
+                x.tamam((s, "1"), 0)
+            self.assertEqual((x.bas(), list(x.son)), (("c", "1"), [("a2", "1")]))   # a boştu: a2 sona kaldı
+            x.tamam(("c", "1"), 0)
+            self.assertEqual((x.bas(), x.kalan, x.bekletir("1")), (("a2", "1"), 2, False))
+            x.tamam(("a2", "1"), 0)
+            self.assertEqual((x.son_bos, x.bas()), (1, ("c1", "1")))
+            x.son_bos = 4
+            self.assertEqual((x.bas(), x.kalan, x.birakti, x.toplam), (None, 0, 1, 5))
+        x = ta._Serit(("DataCite", "", None, (), 0), l, [("c", "1"), ("c1", "1")], ana)
+        x.ekle([("yeni", "1")])
+        self.assertEqual(list(x.kuyruk), [("c", "1")])                              # yavaş kaynakta yalnız terimin kendisi
+
+    def test_eser_butun_adimlarin_konusuna_gore_puanlanir(self):
+        istem = []
+
+        def llm(m):
+            if "KAYITLAR" in m:
+                istem.append(m)
+            return _llm(m)
+        t = self._kur(llm)
+        t.toplu_baslat("Uçuş", self.ADIMLAR, hedef="yeni")
+        t.bekle(60)
+        self.assertTrue(istem)
+        for m in istem:
+            self.assertIn("ARAŞTIRMA: Uçuş", m)
+            self.assertTrue("yaw damper" in m.split("KAYITLAR")[0] and "dutch roll" in m.split("KAYITLAR")[0])
+        self.assertEqual(t.durum()["plan"]["eleme"] if "eleme" in t.durum()["plan"] else t.v["plan"]["eleme"], ta.ELEME)
+
+    def test_eski_elemeyle_elenenler_bir_kez_yeniden_puanlanir(self):
+        t = self._kur()
+        t.toplu_baslat("Uçuş", self.ADIMLAR, hedef="yeni")
+        t.bekle(60)
+        l, p = t._liste(), t.v["plan"]
+        once = l.say()
+        self.assertGreater(once.get("teslim", 0), 0)
+        eski = len(l._sec("durum='elle' OR (durum='elendi' AND json_extract(veri, '$.not')='Konu dışı')"))
+        ek = [dict(tt._eser(90 + i, f"Kayip Eser {i}"), durum=d, puan=0, sorgu=s, **{"not": n}) for i, (d, s, n) in enumerate((
+            ("elendi", "x", "Konu dışı"), ("elendi", "x", "Aynı dosya kitaplıkta var"), ("elle", "x", "HTTP 403"),
+            ("aday", f"{p['id']} 1 False", ""), ("aday", "yaw damper", ""), ("kontrol", "x", "Başlık doğrulanamadı")))]
+        l.sonuc_yaz("Ek", "ek", "1", ek)
+        l.guncelle([{**x, "durum": e["durum"], "not": e["not"], "sorgu": e["sorgu"]} for e in ek for x in l._sec("id=?", (e["id"],))])
+        for ad, n in (("PubMed", 0), ("HAL", 0), ("OSF", 3)):
+            l.sonuc_yaz(ad, "bir sorgu", "1", [tt._eser(200 + i, f"{ad} {i}") for i in range(n)])
+        self.assertEqual(l.yeniden_ele(["PubMed", "OSF"], p["id"]), eski + 3)
+        self.assertEqual({x["eser"]: x["not"] for x in l._sec("durum='ham' AND ara LIKE 'kayip%'")},
+                         {"Kayip Eser 0": "", "Kayip Eser 2": "", "Kayip Eser 3": ""})
+        self.assertEqual(l.say()["teslim"], once["teslim"])
+        self.assertEqual([len(l.sorulan(x)) for x in ("PubMed", "HAL", "OSF")], [0, 1, 1])
+        with mock.patch.object(t, "_olay") as olay:
+            t._eleme_yenile(p, l)                                               # sürümü yazılmış plan bir daha elenmez
+            self.assertFalse(olay.called)
+            p.pop("eleme")
+            p["adimlar"][0].update(durum="bitti", tarandi=True)
+            t._eleme_yenile(p, l)
+        self.assertEqual((p["eleme"], p["adimlar"][0]["durum"], p["adimlar"][0]["tarandi"]), (ta.ELEME, "bekliyor", False))
 
     def test_ilgisiz_tam_metin_sonucu_listeye_girmez(self):
         e = tt._eser(1, "Cooking for Winter")

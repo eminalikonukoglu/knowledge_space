@@ -697,6 +697,9 @@ class IcerikTuruTestleri(unittest.TestCase):
         self.assertEqual(tp.belge_metni(q, ".txt"), "Yaw Damper ikinci satır")
         self.assertEqual(tp.belge_metni(self._yaz("c.bin", b"%PDF-1.4"), ".pdf"), "")
 
+    def test_indirme_basliklari_figshare(self):
+        self.assertEqual(tp.indirme_basliklari("https://ndownloader.figshare.com/files/1")["User-Agent"], tp.UA)
+
     def test_indirme_basliklari_hal(self):
         for u in ("https://hal.science/hal-1/document", "https://theses.hal.science/tel-1/document",
                   "https://inria.hal.science/hal-2/document", "https://x.archives-ouvertes.fr/a"):
@@ -989,9 +992,13 @@ class HttpTestleri(Temel):
         self.srv.toplama.bekle(20)
 
     def test_korpus_secimi(self):
-        (self.sp / "cleaned" / "a").mkdir(parents=True)
+        for ad in ("a", "b"):
+            (self.sp / "cleaned" / ad).mkdir(parents=True)
         (self.sp.parent / "diger" / "cleaned").mkdir(parents=True)
-        self.assertEqual({p["slug"]: p["eser"] for p in kp.petek_listesi(self.sp)}, {"petek": 1, "diger": 0})
+        (self.sp / "index" / "vector").mkdir(parents=True)
+        for ad in ("a", "_all", "silinmis"):              # b metne çevrildi ama dizini yok: henüz aranamaz
+            (self.sp / "index" / "vector" / f"{ad}.npy").write_bytes(b"")
+        self.assertEqual({p["slug"]: (p["eser"], p["hazirlanan"]) for p in kp.petek_listesi(self.sp)}, {"petek": (1, 1), "diger": (0, 0)})
         self.assertEqual(self._post("/api/petek", {"slug": "yok"})[0], 404)
         self.assertEqual(self._post("/api/petek", {"slug": "../diger"})[0], 404)
         self.assertEqual(self._post("/api/petek", {"slug": "diger"}), (200, {"ok": True, "petek": "diger"}))

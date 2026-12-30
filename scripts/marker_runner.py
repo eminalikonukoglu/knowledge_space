@@ -29,6 +29,7 @@ kovan_grind convert aşaması bunu çağrı başına parça olarak kullanır (0 
 """
 import argparse, csv, io, os, re, shutil, subprocess, sys, time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -441,6 +442,7 @@ def _hata_stderr_yaz(pdf: Path, on_ek: str, stderr: str) -> None:
 TABLO_BASLIK = "### Tablolar"
 GORSEL_TASVIR_ENV = "KOVAN_GOMULU_GORSEL_TASVIR"
 GORSEL_MAX_ENV = "KOVAN_GOMULU_GORSEL_MAX"
+GORSEL_PARALEL = 8
 GORSEL_TASVIR_VARSAYILAN_MAX = 40
 GORSEL_MIN_KENAR = 64           # herhangi bir kenarı bundan küçük görseller atlanır
 
@@ -651,8 +653,10 @@ def native_extract(pdf: Path, sayfalar=None) -> None:
     except Exception:
         gomulu = {}
     tasvir_acik = _gomulu_gorsel_tasvir_acik()
-    tasvir_max = _gomulu_gorsel_max()
-    tasvir_sayisi = 0
+    # tasvirler birlikte istenir: her biri 10-30 sn süren ağ beklemesidir, sırayla istenince çevirme saatler alır
+    sirali = [k for i in range(1, len(pages) + 1) for k in gomulu.get(i, ())][:_gomulu_gorsel_max()] if tasvir_acik else []
+    with ThreadPoolExecutor(GORSEL_PARALEL) as havuz:
+        tasvirler = dict(zip((k["etiket"] for k in sirali), havuz.map(lambda k: _gorsel_tasvir_uret(k["yol"]), sirali)))
 
     parts = [f"# {slug}\n"]
     for i, t in enumerate(pages, 1):
@@ -667,10 +671,7 @@ def native_extract(pdf: Path, sayfalar=None) -> None:
         if i in gomulu:
             satirlar = []
             for k in gomulu[i]:
-                tasvir = ""
-                if tasvir_acik and tasvir_sayisi < tasvir_max:
-                    tasvir_sayisi += 1
-                    tasvir = _gorsel_tasvir_uret(k["yol"])
+                tasvir = tasvirler.get(k["etiket"])
                 if tasvir:
                     satirlar.append(f"**Görsel {k['etiket']}:** "
                                     f"({k['w']}x{k['h']}, {k['goreli']}) — {tasvir}")

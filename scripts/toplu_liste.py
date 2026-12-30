@@ -234,10 +234,30 @@ class Liste:
         return {"toplam": top, "sayfa": max(1, sayfa), "boy": boy, "kayitlar": out}
 
     # ---- arama sonuçları
-    def sorulan(self, kaynak) -> set:
-        """Bu kaynakta cevabı alınmış sorguların anahtarları."""
+    def sorulan(self, kaynak) -> dict:
+        """Bu kaynakta cevabı alınmış sorgular: {anahtar: bulunan}."""
         with self._bag() as c:
-            return {r[0] for r in c.execute("SELECT s FROM sorulan WHERE kaynak=?", (kaynak,))}
+            return dict(c.execute("SELECT s, sayi FROM sorulan WHERE kaynak=?", (kaynak,)))
+
+    def ana_sorgular(self) -> dict:
+        """{sorgu anahtarı: bağlı olduğu terimlerin kendi (genişletilmemiş) sorguları}."""
+        out = {}
+        with self._bag() as c:
+            for k, ana in c.execute("SELECT q.k, a.k FROM terim_sorgu q JOIN terim t USING(no) JOIN terim_sorgu a ON a.no=q.no AND a.sira=0 "
+                                    "WHERE t.durum<>'ek'"):
+                out.setdefault(k, set()).add(ana)
+        return out
+
+    def yeniden_ele(self, kaynaklar, onceki) -> int:
+        """Konu dışı sayılanlar, inmeyenler ve önceki sürümün seçtikleri yeniden puanlanır; `kaynaklar`daki boş aramalar yinelenir.
+
+        Eklenen, kontrol bekleyen ve başka nedenle elenen eserlere dokunulmaz. → yeniden puanlanacak eser sayısı
+        """
+        with self._bag() as c:
+            c.execute(f"DELETE FROM sorulan WHERE sayi=0 AND kaynak IN ({_soru(len(kaynaklar))})", list(kaynaklar))
+            return c.execute("UPDATE eser SET durum='ham', puan=0, indir=0, veri=json_set(veri, '$.durum', 'ham', '$.puan', 0, '$.not', '') "
+                             "WHERE (durum='elendi' AND json_extract(veri, '$.not')='Konu dışı') OR durum='elle' "
+                             "OR (durum='aday' AND json_extract(veri, '$.sorgu') LIKE ?)", (onceki + " %",)).rowcount
 
     def kaynak_sayilari(self) -> dict:
         with self._bag() as c:

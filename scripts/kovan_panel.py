@@ -973,14 +973,19 @@ def _korpuslar(space) -> list:
 
 
 def petek_listesi(space) -> list:
-    """Korpus seçicinin seçenekleri: [{"slug" (klasör adı), "baslik", "eser"}], ada göre."""
+    """Korpus seçicinin seçenekleri: [{"slug" (klasör adı), "baslik", "eser" (aranabilen), "hazirlanan"}], ada göre.
+
+    Metne çevrilen eser ancak dizini yazılınca aranabilir; o zamana kadar "hazırlanan" sayılır.
+    """
     try:
         import korpus_paketi as kk
         out = []
         for p in kk.korpus_petekleri(space):
-            c = p / "cleaned"
+            c, d = p / "cleaned", p / "index" / "vector"
+            cevrilen = {x.name for x in c.iterdir() if x.is_dir()} if c.is_dir() else set()
+            aranan = cevrilen & {x.name[:-4] for x in d.glob("*.npy")}
             out.append({"slug": p.name, "baslik": kk._slug_baslik(p)[1] or p.name,
-                        "eser": sum(1 for x in c.iterdir() if x.is_dir()) if c.is_dir() else 0})
+                        "eser": len(aranan), "hazirlanan": len(cevrilen) - len(aranan)})
         return sorted(out, key=lambda x: x["baslik"].lower())
     except Exception:
         return []
@@ -2485,7 +2490,7 @@ function petekCiz(secili, l){
   sec(h, 'yeni', 'Yeni korpus aç');
   l.forEach(p => {
     const b = dugme('', '', async () => { try { await postJson('/api/petek', {slug: p.slug}); } catch(e){ $('yukleDurum').textContent = e.message; } await yenile(); });
-    b.replaceChildren(el('b', '', p.baslik), el('span', 'soluk kucuk', bicim(p.eser) + ' eser')); b.title = p.baslik; b.setAttribute('aria-pressed', String(p.slug === secili)); r.appendChild(b); sec(h, p.slug, 'Ekle: ' + p.baslik); });
+    b.replaceChildren(el('b', '', p.baslik), el('span', 'soluk kucuk', bicim(p.eser) + ' eser' + (p.hazirlanan ? ' · ' + bicim(p.hazirlanan) + ' hazırlanıyor' : ''))); b.title = p.baslik; b.setAttribute('aria-pressed', String(p.slug === secili)); r.appendChild(b); sec(h, p.slug, 'Ekle: ' + p.baslik); });
   r.hidden = l.length < 2; $('dropAd').textContent = l.length < 2 ? 'Dosya bırak' : 'Bu rafa dosya bırak';
   const t = $('tpHedef'), te = t.value; t.replaceChildren(...[...h.options].map(o => o.cloneNode(true))); t.value = l.some(p => p.slug === te) ? te : 'yeni';
   h.value = l.some(p => p.slug === eski) ? eski : 'yeni'; hedefCiz();

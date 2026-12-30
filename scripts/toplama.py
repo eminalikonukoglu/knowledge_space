@@ -35,6 +35,7 @@ from pathlib import Path
 import kaynak_veri as kv
 import kimlik as km
 import pdf_bul_ve_indir as pbi
+import toplama_acik
 import toplama_yerel as yerel
 from toplu_arastirma import KuyrukDur, TopluArastirma
 
@@ -81,8 +82,10 @@ class ToplamaHatasi(Exception):
 
 
 # --------------------------------------------------------------------------- ortak
-def _getir(url: str, zaman_asimi: float = 15.0) -> str:
-    istek = urllib.request.Request(url, headers={"User-Agent": UA})
+def _getir(url: str, zaman_asimi: float = 15.0, veri=None) -> str:
+    """Sayfayı metin olarak alır; `veri` verilirse JSON olarak gönderilir (POST)."""
+    istek = urllib.request.Request(url, headers={"User-Agent": UA, **({"Content-Type": "application/json"} if veri is not None else {})},
+                                   data=None if veri is None else json.dumps(veri).encode("utf-8"))
     with urllib.request.urlopen(istek, timeout=zaman_asimi, context=pbi.ssl_baglami()) as r:
         return r.read(20 * 1024 * 1024).decode("utf-8", "replace")
 
@@ -675,6 +678,7 @@ def indirme_basliklari(url: str):
 
     HAL (hal.science ve alt alan adları) tarayıcı taklidi UA'ya Anubis bot doğrulama HTML'i döndürür;
     Collecting'in kendi bildirdiği toplayıcı UA'sına ('bal-toplama/1.0') doğrudan PDF verir.
+    Figshare de tarayıcı taklidine 202 (doğrulama), bildirilen UA'ya dosyayı verir.
     Doğrulama sayfası/captcha AŞILMAZ; yalnız açıkça bildirilen UA kullanılır.
     """
     try:
@@ -682,7 +686,7 @@ def indirme_basliklari(url: str):
     except ValueError:
         return None
     if h == "hal.science" or h.endswith(".hal.science") or h.endswith(".archives-ouvertes.fr") \
-            or h == "archives-ouvertes.fr":
+            or h in ("archives-ouvertes.fr", "ndownloader.figshare.com"):
         return {"User-Agent": UA, "Accept": "*/*"}
     return None
 
@@ -1412,8 +1416,13 @@ class Toplama(TopluArastirma):
                 pass
 
     def _bir_eser(self, c, gelen, shalar):
-        url = archive_pdf(c["url"], self._getir) if c["site"] == "Internet Archive" else c["url"]
-        if not adres_izinli(c["site"], url, c.get("izinli_hostlar")):
+        url, ek = c["url"], c.get("izinli_hostlar")
+        if c["site"] in ("Internet Archive", "Open Library"):
+            url = archive_pdf(url, self._getir)
+        elif adres_izinli(c["site"], url, ek):
+            url = toplama_acik.dosya_adresi(url, self._getir)
+            ek = [*(ek or ()), toplama_acik.PMC_ACIK]
+        if not adres_izinli(c["site"], url, ek):
             raise ToplamaHatasi("adres izinli sunucuda değil")
         ind_url = url
         if (urllib.parse.urlsplit(url).hostname or "").lower() == "content.openalex.org":

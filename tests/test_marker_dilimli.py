@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from pathlib import Path
@@ -516,6 +517,19 @@ class YapiCikarimTest(unittest.TestCase):
         # hem tablo hem görsel aynı sayfa bloğunda
         self.assertIn("### Tablolar", md)
         self.assertLess(md.index("### Tablolar"), md.index("**Görsel s1-g1:**"))
+
+    def test_gorsel_tasvirleri_birlikte_istenir_yerine_yazilir(self):
+        _yapi_pdf_uret(self.pdf, self.png, tablo=False, gorsel_sayfalari=(1, 2))
+        bulusma = threading.Barrier(2, timeout=20)              # ikisi aynı anda beklemezse zaman aşımına düşer
+
+        def tasvir(yol):
+            bulusma.wait()
+            return "Tasvir " + Path(yol).stem
+        with mock.patch.object(mr, "_gorsel_tasvir_uret", tasvir):
+            mr.native_extract(self.pdf)
+        s1, s2 = self._md().split("<!-- s.2 -->")
+        self.assertIn("— Tasvir s1_g1", s1)
+        self.assertIn("— Tasvir s2_g1", s2)
 
     def test_gorsel_tasvir_kapali_env_fallback(self):
         _yapi_pdf_uret(self.pdf, self.png, gorsel_sayfalari=(1,))
