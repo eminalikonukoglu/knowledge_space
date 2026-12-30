@@ -33,6 +33,16 @@ class BulTestleri(tt.Temel):
         self.assertNotIn("Boş", istem[0])
         self.assertIn("dutch roll analysis", istem[0])
 
+    def test_buyuk_korpusta_sorulan_eser_ornekler_arasinda(self):
+        for i in range(400):
+            (self.kok / "ucus" / "cleaned" / f"flight-model-study-{i:03d}").mkdir(parents=True)
+        (self.kok / "ucus" / "cleaned" / "kvpop-cache-model-compression").mkdir()
+        istem = []
+        kb.bul("KVpop'un model sıkıştırması nasıl?", self.p, self.kok, "difuzyon", lambda m: istem.append(m) or '{"no": 1}')
+        self.assertIn("örnek eserler: kvpop cache model compression;", istem[0])       # ayırt edici kelime en başta
+        self.assertLessEqual(istem[0].count("flight model study"), kb.ORNEK)
+        self.assertGreater(istem[0].count("flight model study"), kb.ORNEK // 2)
+
     def test_llm_bozuksa_kelime_sonra_simdiki(self):
         def patla(m):
             raise RuntimeError()
