@@ -477,6 +477,21 @@ class KuyrukTestleri(tt.Temel):
         self.assertEqual((d["plan"]["durum"], d["plan"]["sayilar"]), ("durdu", {"aday": 200}))
         self.assertIn(ta.INDIRME_YOK, [o["metin"] for o in d["gunluk"]])
 
+    def test_kaynak_seridi_hizi(self):
+        l = mock.Mock(sorulan=lambda ad: {"b"}, kaynak_sayilari=dict)
+        x = ta._Serit(("K", "", None, (), 3.0), l, [("a", "1"), ("b", "1"), ("c", "2")])
+        self.assertEqual((x.bas(), x.bekletir("1"), x.bekletir("2")), (("a", "1"), True, False))     # b önceden soruldu
+        sinir = urllib.error.HTTPError("u", 429, "", None, None)
+        with mock.patch.object(ta, "EN_COK_HIZ", 60.0):
+            self.assertTrue(x.hata(("a", "1"), sinir))
+            self.assertEqual((x.hiz, x.mola, list(x.kuyruk)), (6.0, 1, [("c", "2"), ("a", "1")]))
+            for _ in range(6):
+                x.hata(x.bas(), sinir)
+        self.assertEqual((x.hiz, x.eksik, len(x.kuyruk)), (60.0, 0, 2))      # sınır sürdükçe sorgu harcanmaz
+        x.tamam(x.bas(), 4)
+        self.assertEqual((x.mola, x.sayi, x.hiz), (0, 4, 54.0))
+        self.assertFalse(x.bekletir(x.bas()[1]))                              # yavaşlamış kaynak adımı bekletmez
+
     def test_ilgisiz_tam_metin_sonucu_listeye_girmez(self):
         e = tt._eser(1, "Cooking for Winter")
         self.assertFalse(ta._deginiyor(e, "PonderNet halting"))

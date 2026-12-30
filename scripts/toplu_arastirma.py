@@ -160,9 +160,9 @@ class _Serit:
             return self.kuyruk[0] if self.kuyruk else None
 
     def bekletir(self, adim) -> bool:
-        """Adım bu kaynağı beklemeli mi: önceki adımlarda geride kalmış kaynak beklenmez."""
+        """Adım bu kaynağı beklemeli mi: geride kalmış ya da hız sınırıyla yavaşlamış kaynak beklenmez."""
         x = self.bas()
-        return x is not None and x[1] == adim
+        return x is not None and x[1] == adim and self.hiz <= max(5.0, 2 * self.taban)
 
     def ekle(self, isler):
         with self._kilit:
