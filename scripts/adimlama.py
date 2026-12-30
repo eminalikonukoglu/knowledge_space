@@ -118,12 +118,13 @@ def _kisa_mi(o) -> bool:
     return 2 <= len(o) <= 90 and len(o.split()) <= 7
 
 
-def terim_gruplari(metin) -> list:
-    """[(grup adı, [terim, ...])]; metin terim listesi değilse []. Listedeki hiçbir terim atılmaz.
+def terim_gruplari(metin, kalan=None) -> list:
+    """[(grup adı, [terim, ...])]; metin terim listesi değilse []. Listedeki hiçbir terim atılmaz; listeye girmeyen
+    satırlar `kalan` listesine eklenir.
 
     Tanınan biçimler: "Grup: a, b, c" · etiketsiz "a, b, c, d, e" · art arda en az 4 kısa satır.
     """
-    grup, ust, ardisik, duz = [], "", [], 0
+    grup, ust, ardisik, duz, disi = [], "", [], 0, []
 
     def bosalt():
         nonlocal ardisik, duz
@@ -131,6 +132,7 @@ def terim_gruplari(metin) -> list:
             grup.append((ust, ardisik))
         else:
             duz += len(ardisik)
+            disi.extend(ardisik)
         ardisik = []
     for ham in str(metin or "").splitlines():
         s = re.sub(r"^\s*[-*•]\s+", "", ham).strip()
@@ -142,14 +144,24 @@ def terim_gruplari(metin) -> list:
         if len(o) >= (2 if m else 5) and kisa >= len(o) * 0.8 and not re.search(r"[?!]$", s):
             bosalt()
             grup.append((_duz(m.group("ad")) if m else "", o))
+        elif m and len(o) == 1 and _kisa_mi(o[0]) and not re.search(r"[.?!]$", s):      # "Grup: tek terim"
+            bosalt()
+            grup.append((_duz(m.group("ad")), o))
+            duz += 1
         elif not m and len(o) == 1 and len(s) <= 110 and len(s.split()) <= 12 and not re.search(r"[.?!:]$", s):
             ardisik.append(_duz(s))
         else:
             bosalt()
             duz += 1
+            disi.append(_duz(s))
     bosalt()
     # Cümlelerden oluşan metinde tek tük virgüllü satır liste sayılmaz
-    return grup if grup and sum(len(t) for _, t in grup) >= 3 * duz else []
+    tek_satir = len(grup) == 1 and duz == 1 and not disi            # metnin tamamı "Grup: terim"
+    if not grup or (sum(len(t) for _, t in grup) < 3 * duz and not tek_satir):
+        return []
+    if kalan is not None:
+        kalan.extend(disi)
+    return grup
 
 
 def _gruplara_bol(adim) -> list:
@@ -158,10 +170,12 @@ def _gruplara_bol(adim) -> list:
     ilk, govde = _duz(satir[0]), satir[1:]
     if not govde or _ETIKET.match(ilk) and len(_ogeler(ilk)) > 1:      # başlık satırı yok: bütünü listedir
         ilk, govde = "", satir
-    gruplar = terim_gruplari("\n".join(govde))
+    kalan, out = [], []
+    gruplar = terim_gruplari("\n".join(govde), kalan)
     if not gruplar:
         return []
-    out = []
+    if sum(len(x.split()) for x in kalan) >= 8:       # liste arasındaki açıklama ayrı adımdır, kaybolmaz
+        out += _uzun_bol({"baslik": ilk or adim["baslik"], "metin": "\n".join(([ilk] if ilk else []) + kalan)})
     for ad, terim in gruplar:
         yol = " › ".join(x for x in (ilk, ad) if x) or adim["baslik"]
         parca = [[]]

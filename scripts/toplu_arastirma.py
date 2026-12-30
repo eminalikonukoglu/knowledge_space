@@ -30,6 +30,8 @@ EN_COK_TUR = 3               # adım başına tarama turu: ilk sorgular + buluna
 EN_AZ_YENI = 5               # bir ek tur bundan az doğrudan ilgili eser getirdiyse adım doymuştur
 MOLA = (30, 60, 120, 300, 600)   # kaynak cevap vermedikçe uzayan aralar (sn); düzelince baştan başlar
 EN_COK_MOLA = 5              # başka iş kalmadıysa cevap vermeyen kaynaktan bu kadar aradan sonra vazgeçilir
+EN_AZ_ARA = 1.0              # binlerce sorguda bir kaynağa en sık istek aralığı (sn)
+BOS_SORGU = 100              # bu kadar sorguda hiç eser vermeyen kaynak bu listenin konusunu tutmuyordur, bırakılır
 EN_COK_HIZ = 60.0            # hız sınırı koyan kaynağa en seyrek istek aralığı (sn)
 ARXIV_ARA = 3.0              # arXiv'in istediği istek aralığı (sn)
 LLM_MOLA = (5, 30, 120, 300) # yapay zekâ cevap vermezse beklenen süreler (sn); sonra kuyruk durur, hiçbir şey kaybolmaz
@@ -156,7 +158,8 @@ class _Serit:
     """Bir kaynağın kendi kuyruğu ve hızı. Cevabı alınmış sorgular listeden okunur, yeniden sorulmaz."""
 
     def __init__(self, kaynak, l, sorgular):
-        self.ad, _, self.ara, _, self.taban = kaynak
+        self.ad, _, self.ara, _, ara_sn = kaynak
+        self.taban = max(ara_sn, EN_AZ_ARA)
         yapilan = l.sorulan(self.ad)
         self.kuyruk = deque((s, a) for s, a in sorgular if tl.sorgu_anahtari(s) not in yapilan)
         self.toplam, self.sayi = len(sorgular), l.kaynak_sayilari().get(self.ad) or 0
@@ -736,6 +739,10 @@ class TopluArastirma:
                 return True
         else:
             x.tamam(is_, len(bulunan))
+            if not x.sayi and x.basari >= BOS_SORGU and x.kuyruk:
+                x.reddetti = True
+                self._bildir(f"{x.ad} bu konuda sonuç vermiyor ({x.basari} sorgu); bu kaynak atlandı")
+                return False
         self._arama_yaz()
         self._dur.wait(x.hiz)
         return True
@@ -743,9 +750,11 @@ class TopluArastirma:
     def _arama_yaz(self):
         with self._kilit:
             for x in self._seritler:
-                self.v["bulunan"][x.ad] = {"sayi": x.sayi, "durum": "hata" if x.kapali and (x.eksik or x.kuyruk) else
+                self.v["bulunan"][x.ad] = {"sayi": x.sayi, "durum": "hata" if x.kapali and (x.eksik or x.kuyruk) and x.sayi + x.eksik else
+                                           "bitti" if x.kapali else
                                            "bekliyor" if x.mola else "suruyor" if x.kuyruk else "bitti"}
-            kalan, top = sum(len(x.kuyruk) for x in self._seritler), sum(x.toplam for x in self._seritler)
+            acik = [x for x in self._seritler if not x.reddetti]
+            kalan, top = sum(len(x.kuyruk) for x in acik), sum(x.toplam for x in acik)
             self._ilerle("arama", f"{top - kalan} / {top} arama", "suruyor" if kalan else "bitti")
 
     def _kaynaklari_bekle(self, l, a):

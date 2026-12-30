@@ -123,6 +123,14 @@ class AdimlamaTestleri(unittest.TestCase):
         self.assertEqual([t for a in r["adimlar"][:-1] for t in ad.terimler(a["metin"])], hepsi)
         self.assertTrue(all(len(a["metin"]) <= ad.ADIM_KAR + 100 for a in r["adimlar"]))
 
+    def test_listede_tek_terimli_grup_ve_aciklama_kaybolmaz(self):
+        aciklama = "Bu bölümde özellikle düşük hızda ortaya çıkan kararsızlıkların nedenlerini ve çözümlerini bulmak istiyorum."
+        r = self._b(f"1. Kontrol\nYöntem: LQR, LQG, MPC, PID, H2\nÖlçüt: Perplexity\n{aciklama}\n\n2. Öteki\nGrup: a1, b1, c1")
+        t = [ad.terimler(a["metin"]) for a in r["adimlar"]]
+        self.assertIn(["LQR", "LQG", "MPC", "PID", "H2"], t)
+        self.assertIn(["Perplexity"], t)
+        self.assertTrue(any(aciklama in a["metin"] for a in r["adimlar"]))
+
     def test_duz_cumle_terim_listesi_sayilmaz(self):
         for m in ("Kanat, gövde ve kuyruk etkileşimini, özellikle düşük hızda nasıl değiştiğini ve bunun uçuşa etkisini açıkla.",
                   "Şunu araştır: rüzgâr tünelinde ölçülen sürükleme katsayısının hesaplamalı yöntemlerle karşılaştırılması ve hatası",
@@ -233,7 +241,7 @@ class KuyrukTestleri(tt.Temel):
 
     def setUp(self):
         super().setUp()
-        for ad, d in (("MOLA", (0, 0)), ("ARXIV_ARA", 0), ("LLM_MOLA", (0, 0)), ("EN_COK_HIZ", 0.0)):
+        for ad, d in (("MOLA", (0, 0)), ("ARXIV_ARA", 0), ("LLM_MOLA", (0, 0)), ("EN_COK_HIZ", 0.0), ("EN_AZ_ARA", 0.0)):
             y = mock.patch.object(ta, ad, d)
             y.start()
             self.addCleanup(y.stop)
@@ -479,6 +487,20 @@ class KuyrukTestleri(tt.Temel):
         d = t.durum()
         self.assertEqual((d["plan"]["durum"], d["plan"]["sayilar"]), ("durdu", {"aday": 200}))
         self.assertIn(ta.INDIRME_YOK, [o["metin"] for o in d["gunluk"]])
+
+    def test_hic_sonuc_vermeyen_kaynak_birakilir(self):
+        bos = []
+
+        def ikinci(s, g):
+            bos.append(s)
+            return iter([])
+        t = self._iki_kaynak(ikinci)
+        with mock.patch.object(ta, "BOS_SORGU", 5):
+            t.toplu_baslat("K", t.adimla(LISTE)["adimlar"], hedef="yeni")
+            t.bekle(60)
+        self.assertEqual((len(bos), t.durum()["plan"]["durum"], t.durum()["plan"]["eksik"]), (5, "bitti", 0))
+        self.assertGreater(len(self.sorulan), 20)
+        self.assertTrue(any("sonuç vermiyor (5 sorgu)" in o["metin"] for o in t.durum()["gunluk"]))
 
     def test_kaynak_seridi_hizi(self):
         l = mock.Mock(sorulan=lambda ad: {"b"}, kaynak_sayilari=dict)
