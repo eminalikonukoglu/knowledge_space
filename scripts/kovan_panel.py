@@ -1518,7 +1518,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         """POST /api/ayir {"soru"} — soruyu konulara ayırır; POST /api/toplama {"islem", ...} — Collecting komutu;
         POST /api/adimla {"metin"} — uzun/maddeli metni araştırma adımlarına böler (iş başlatmaz)."""
         import toplama as tp
-        veri = self._json_govde(65536 if yol == "/api/ayir" else 524288)
+        veri = self._json_govde(65536 if yol == "/api/ayir" else 16 * 1024 * 1024)
         if veri is None:
             return
         t = self.server.toplama
@@ -1546,7 +1546,7 @@ class PanelHandler(BaseHTTPRequestHandler):
                               anahtar_kelimeler=anahtar_kelimeler if isinstance(anahtar_kelimeler, list) else None)
             elif islem == "indir":
                 idler = veri.get("idler")
-                t.indir([str(i) for i in idler] if isinstance(idler, list) else [])
+                t.indir([str(i) for i in idler] if isinstance(idler, list) else idler if idler == "tumu" else [])
             elif islem == "al":
                 t.al(str(veri.get("id")))
             elif islem == "durdur":
@@ -1569,6 +1569,23 @@ class PanelHandler(BaseHTTPRequestHandler):
             self._json_gonder(409, {"ok": False, "hata": str(e)})
         except OSError as e:
             self._json_gonder(500, {"ok": False, "hata": f"{type(e).__name__}: {e}"})
+
+    def _toplama_oku(self, u) -> None:
+        """GET /api/toplama/eserler | /terimler (süzgeç: durum, adim, ara, terim, sayfa) · /api/toplama/liste.csv"""
+        import toplama as tp
+        t, qs = self.server.toplama, parse_qs(u.query)
+        al = lambda ad: (qs.get(ad) or [""])[0].strip()
+        sayi = lambda ad: int(al(ad)) if al(ad).isdigit() and len(al(ad)) < 10 else 0
+        try:
+            if u.path.endswith("/liste.csv"):
+                self._gonder(200, t.toplu_csv(), "text/csv; charset=utf-8")
+            elif u.path.endswith("/terimler"):
+                self._json_gonder(200, {"ok": True, **t.toplu_terimler(adim=al("adim"), ara=al("ara"), sayfa=sayi("sayfa") or 1)})
+            else:
+                self._json_gonder(200, {"ok": True, **t.toplu_eserler(durum=al("durum"), adim=al("adim"), ara=al("ara"),
+                                                                      terim=sayi("terim"), sayfa=sayi("sayfa") or 1)})
+        except tp.ToplamaHatasi as e:
+            self._json_gonder(404, {"ok": False, "hata": str(e)})
 
     def _petek(self) -> None:
         """POST /api/petek {"slug"} — Kitaplık'ta açık rafı (ve yüklemelerin gideceği korpusu) değiştirir."""
@@ -1796,6 +1813,10 @@ class PanelHandler(BaseHTTPRequestHandler):
         if u.path == "/api/kaynak_toplama":
             if self._anahtar_denetimi():
                 self._kaynak_toplama_get(u)
+            return
+        if u.path in ("/api/toplama/eserler", "/api/toplama/terimler", "/api/toplama/liste.csv"):
+            if self._anahtar_denetimi():
+                self._toplama_oku(u)
             return
         if u.path == "/api/korpus/indir":
             if not self._anahtar_denetimi():
@@ -2119,6 +2140,8 @@ def main(argv=None) -> int:
         print(f"Kaynak geçmişi: {GECMIS_DOSYA} ({_gec_sn:g} sn'de bir; son {GECMIS_PENCERE_DK} dk özeti panelde)", flush=True)
     print("Durdurmak için Ctrl+C", flush=True)
     try:
+        if srv.toplama.kendisi_devam():
+            print("Yarıda kalan toplu araştırma sürüyor", flush=True)
         srv.serve_forever(poll_interval=0.3)
     except KeyboardInterrupt:
         print("\nPanel kapatılıyor…", flush=True)
@@ -2268,6 +2291,9 @@ SAYFA_HTML = r"""<!doctype html>
   .tp-liste .hex{width:32px;height:36px;font-size:13px} .tp-liste .hex svg{width:16px;height:16px} .tp-ad{width:100%;border-color:transparent;padding:6px 8px;font-weight:600} .tp-ad:hover,.tp-ad:focus{border-color:var(--cizgi)}
   .tp-alt{grid-column:2/-1;padding-left:8px} .tp-alt .cip{font-size:13px;line-height:24px;padding:0 9px} .tp-metin{width:100%;margin-top:6px;font-size:14px;resize:vertical} .tp-alt summary{font-size:13px;color:var(--soluk);cursor:pointer}
   .tp-dugme{display:flex;gap:2px} .tp-liste .bitti .hex{background:var(--yesil-acik);color:var(--yesil)} .tp-liste .suruyor .hex{background:var(--bal);color:var(--yazi)} .tp-liste .hata .hex{background:var(--kirmizi-acik);color:var(--kirmizi)}
+  .toplu .tp-liste{max-height:58vh;overflow:auto} .tp-sec{all:unset;cursor:pointer;font-weight:600;border-radius:6px} .tp-sec:hover{text-decoration:underline} .tp-sec:focus-visible{outline:2px solid var(--bal)}
+  .tp-liste li[data-sec="1"]{background:var(--gri);border-radius:10px} .tp-liste .tarandi .hex{background:var(--bal-acik);color:var(--bal-koyu)} .sayfala{display:flex;gap:8px;align-items:center;justify-content:center;padding-top:14px}
+  .kel-say{all:unset;cursor:pointer;font-weight:600;text-decoration:underline;text-underline-offset:3px} .kel-sorgu summary{cursor:pointer;color:var(--soluk)} .kel-sorgu ul{margin:6px 0 0;padding-left:18px;font-size:14px}
   .tp-kuyruk{max-height:440px;overflow:auto} .tp-kuyruk .soluk{font-size:14px} .tp-cubuk{height:6px;border-radius:3px;background:var(--gri);overflow:hidden;margin-top:14px} .tp-cubuk span{display:block;height:100%;background:var(--bal)}
   .adimlar{list-style:none;padding:0;display:grid;grid-template-columns:repeat(6,1fr);margin-top:22px}
   .adimlar li{position:relative;display:grid;justify-items:center;text-align:center;gap:2px;color:var(--soluk)}
@@ -2325,7 +2351,7 @@ SAYFA_HTML = r"""<!doctype html>
 
   <section id="s-sor" class="bos-hal" hidden>
     <h1>Kitaplığa sor</h1>
-    <div class="sorkutu"><textarea id="soru" rows="1" maxlength="60000" placeholder="Sorunuzu ya da araştırma listenizi yazın" aria-label="Sorunuz"></textarea><button id="btnSor" class="ana" aria-label="Sor" title="Sor (Enter)"><svg class="i"><use href="#i-gonder"/></svg></button></div>
+    <div class="sorkutu"><textarea id="soru" rows="1" maxlength="2000000" placeholder="Sorunuzu ya da araştırma listenizi yazın" aria-label="Sorunuz"></textarea><button id="btnSor" class="ana" aria-label="Sor" title="Sor (Enter)"><svg class="i"><use href="#i-gonder"/></svg></button></div>
     <div class="hazirlik" id="hazirlik" role="status"><span class="nokta" id="servisNokta"></span><span id="soruDurum"></span><button id="btnTekSoru" type="button" class="yalin" hidden>Tek soru olarak sor</button></div>
     <div class="kart toplu" id="toplu" aria-live="polite" hidden>
       <div class="tp-bas"><input id="tpAd" type="text" maxlength="90" placeholder="Korpus adı" aria-label="Araştırmanın adı" autocomplete="off"><select id="tpHedef" aria-label="Eserler hangi korpusa eklensin"></select></div>
@@ -2392,9 +2418,10 @@ SAYFA_HTML = r"""<!doctype html>
     <div class="kart otonom" id="tOtonom" hidden></div>
     <div class="kart" style="margin-top:20px">
       <nav class="secim" aria-label="Collecting menüsü" style="margin-bottom:14px">
-        <a href="#collecting" data-alt="bulunanlar">Bulunanlar</a><a href="#collecting/sira" data-alt="sira">Sıradakiler</a><a href="#collecting/yontemler" data-alt="yontemler">Kaynaklar</a><a href="#collecting/olaylar" data-alt="olaylar">Olaylar</a>
+        <a href="#collecting" data-alt="bulunanlar">Bulunanlar</a><a href="#collecting/kelimeler" data-alt="kelimeler" id="tKelSekme" hidden>Anahtar kelimeler</a><a href="#collecting/sira" data-alt="sira">Sıradakiler</a><a href="#collecting/yontemler" data-alt="yontemler">Kaynaklar</a><a href="#collecting/olaylar" data-alt="olaylar">Olaylar</a>
       </nav>
-      <div id="alt-bulunanlar"><div class="aracubuk" id="tSuzgecKutu"><label class="ara"><svg class="i"><use href="#i-ara"/></svg><input type="search" id="tAra" placeholder="Eser veya site" aria-label="Bulunanlarda ara"></label><button id="tTumunuSec" type="button">Tümünü seç</button><button id="tSecimiTemizle" type="button">Seçimi temizle</button></div><div class="secim" id="tSuzgec" style="margin:6px 0 10px"></div><div class="kaydir" id="tBulunan"></div></div>
+      <div id="alt-bulunanlar"><div class="aracubuk" id="tSuzgecKutu"><label class="ara"><svg class="i"><use href="#i-ara"/></svg><input type="search" id="tAra" placeholder="Eser veya site" aria-label="Bulunanlarda ara"></label><button id="tTumunuSec" type="button">Tümünü seç</button><button id="tSecimiTemizle" type="button">Seçimi temizle</button><button id="tCsv" type="button" hidden><svg class="i"><use href="#i-indir"/></svg><span>Listeyi indir</span></button></div><div class="secim" id="tSuzgec" style="margin:6px 0 10px"></div><div class="kaydir" id="tBulunan"></div><div class="sayfala" id="tSayfala"></div></div>
+      <div id="alt-kelimeler" hidden><div class="aracubuk"><label class="ara"><svg class="i"><use href="#i-ara"/></svg><input type="search" id="kAra" placeholder="Anahtar kelime veya sorgu" aria-label="Anahtar kelimelerde ara"></label></div><div class="kaydir" id="tKelime"></div><div class="sayfala" id="kSayfala"></div></div>
       <div id="alt-sira" class="kaydir" hidden></div><div id="alt-yontemler" class="kaydir" hidden></div><div id="alt-olaylar" class="kaydir" hidden></div>
     </div>
   </section>
@@ -2430,12 +2457,12 @@ let sonVeri = null;
 const SEKMELER = ['collecting', 'kitaplik', 'sor', 'paylas', 'sistem'];
 function sekmeAc(){
   const [ana, alt] = location.hash.slice(1).split('/');
-  const sekme = SEKMELER.includes(ana) ? ana : 'sor', altSec = ['sira', 'yontemler', 'olaylar'].includes(alt) ? alt : 'bulunanlar';
+  const sekme = SEKMELER.includes(ana) ? ana : 'sor', altSec = ['sira', 'yontemler', 'olaylar', 'kelimeler'].includes(alt) ? alt : 'bulunanlar';
   const isaretle = (a, acik) => { if (acik) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); };
   document.querySelectorAll('[data-sekme]').forEach(a => { isaretle(a, a.dataset.sekme === sekme); $('s-' + a.dataset.sekme).hidden = a.dataset.sekme !== sekme; });
   document.querySelectorAll('[data-alt]').forEach(a => { isaretle(a, a.dataset.alt === altSec); $('alt-' + a.dataset.alt).hidden = a.dataset.alt !== altSec; });
 }
-window.addEventListener('hashchange', sekmeAc);
+window.addEventListener('hashchange', () => { sekmeAc(); planKelime(); });
 
 function ciz(d){
   sonVeri = d;
@@ -2789,15 +2816,16 @@ function tpCiz(){
   const l = $('tpListe'); l.textContent = ''; if (!tp) return;
   tp.adimlar.forEach((a, i) => {
     const li = el('li'), ad = el('input', 'tp-ad'), db = el('div', 'tp-dugme'), alt = el('div', 'tp-alt'), ay = el('details'), m = el('textarea', 'tp-metin');
-    ad.value = a.baslik; ad.maxLength = 120; ad.setAttribute('aria-label', (i + 1) + '. adımın başlığı'); ad.oninput = () => { a.baslik = ad.value; };
+    ad.value = a.baslik; ad.maxLength = 220; ad.setAttribute('aria-label', (i + 1) + '. adımın başlığı'); ad.oninput = () => { a.baslik = ad.value; };
     const git = (n) => { const x = tp.adimlar.splice(i, 1)[0]; tp.adimlar.splice(n, 0, x); tpCiz(); };
     const kucuk = (yazi, ipucu, fn, kapali) => { const b = el('button', 'cip-sil', yazi); b.type = 'button'; b.title = ipucu; b.setAttribute('aria-label', ipucu + ': ' + a.baslik); b.disabled = !!kapali; b.onclick = fn; db.appendChild(b); };
     kucuk('↑', 'Yukarı taşı', () => git(i - 1), !i); kucuk('↓', 'Aşağı taşı', () => git(i + 1), i === tp.adimlar.length - 1); kucuk('×', 'Adımı sil', () => { tp.adimlar.splice(i, 1); tpCiz(); });
     if ((a.terimler || []).length){ const c = el('div', 'cipler'); a.terimler.forEach(t => c.appendChild(el('span', 'cip', t))); alt.appendChild(c); }
-    m.value = a.metin; m.rows = 4; m.maxLength = 2200; m.setAttribute('aria-label', (i + 1) + '. adımın metni'); m.oninput = () => { a.metin = m.value; };
+    m.value = a.metin; m.rows = 4; m.maxLength = 2800; m.setAttribute('aria-label', (i + 1) + '. adımın metni'); m.oninput = () => { a.metin = m.value; };
     ay.append(el('summary', '', 'Metin'), m); alt.appendChild(ay); li.append(hex(String(i + 1)), ad, db, alt); l.appendChild(li);
   });
-  $('tpDurum').textContent = tp.adimlar.length + ' adım'; $('tpBasla').disabled = !tp.adimlar.length;
+  const kel = tp.adimlar.reduce((t, a) => t + (a.terimler || []).length, 0), tek = (tp.terim || {}).tekrar;
+  $('tpDurum').textContent = bicim(tp.adimlar.length) + ' adım · ' + bicim(kel) + ' anahtar kelime' + (tek ? ' · ' + tek + ' tekrar birleşecek' : ''); $('tpBasla').disabled = !tp.adimlar.length;
 }
 async function adimlaSor(metin){
   const no = ++tpNo; ayNo++; tp = null; $('ayrim').hidden = $('cevapDuzen').hidden = true; $('toplu').hidden = false; $('s-sor').classList.remove('bos-hal');
@@ -2895,24 +2923,65 @@ function toplamaCiz(gelen, sunucuOtonom){
   // eleme bitince (a.durum !== 'suruyor') tüm uygun eserler (uygun===true ya da durum==='aday') seçili gelir;
   // aynı iş içindeki sonraki yenilemelerde kullanıcının seçimi korunur (tSecIs === a.id).
   if (a && a.durum !== 'suruyor' && hepsi.length && tSecIs !== a.id){ tSecIs = a.id; tSec = new Set(hepsi.filter(x => x.uygun === true || x.durum === 'aday').map(x => x.id)); tSecili = ''; }
+  const p = v.plan; $('tKelSekme').hidden = !p; $('tCsv').hidden = !(p && p.liste);
+  if ((p ? p.id : '') !== tPlanId){ tPlanId = p ? p.id : ''; tL = {adim:'', terim:'', terimAd:'', sayfa:1}; tKs = 1; tSayfa = tKel = null; tSec = new Set(); tSecili = ''; if (!p && location.hash === '#collecting/kelimeler') location.hash = '#collecting'; }
   otonomCiz(v, so); planCiz();
   aktifCiz();
   const liste = (id, ik, yok, bas, sat) => { const e = $(id); e.textContent = ''; if (sat.length) tablo(e, bas, sat); else e.appendChild(bos(ik, yok)); };
   liste('alt-sira', 'bekle', 'Sırada araştırma yok', ['', 'Araştırma', 'Konular', ''], (v.sira || []).map((x, i) => [String(i + 1), x.konu, (x.alt || []).join(', '), dugme('Çıkar', '', () => toplaKomut({islem:'cikar', id: x.id}))]));
   liste('alt-yontemler', 'topla', 'Kaynak yok', ['Kaynak', 'İçerik', 'Durum', 'Sonuç'], (v.yontemler || []).map(x => [x.ad, x.aciklama, tRozet(T_ADIM_DURUM, x.durum), bicim(x.bulunan)]));
   liste('alt-olaylar', 'bekle', 'Olay yok', ['Saat', 'Olay'], (v.gunluk || []).map(x => [x.zaman, x.metin]));
+  if (p){ planListe(); planKelime(); } else bulunanCiz();
+}
+// Toplu araştırma: eserler ve anahtar kelimeler sunucudan sayfa sayfa gelir (binlerce kayıt durum yanıtına konmaz)
+let tL = {adim:'', terim:'', terimAd:'', sayfa:1}, tKs = 1, tSayfa = null, tKel = null, tLNo = 0, tKNo = 0, tPlanId = '';
+async function getJson(yol, sor){ const r = await fetch(yol + '?' + new URLSearchParams(sor), {cache:'no-store', headers: apiBaslik()}); const j = await r.json(); if (!r.ok) throw new Error(j.hata || ('HTTP ' + r.status)); return j; }
+async function planListe(){
+  if (!tVeri.plan) return; const no = ++tLNo; let s = null;
+  try { s = await getJson('/api/toplama/eserler', {durum: tSecili, adim: tL.adim, terim: tL.terim, ara: $('tAra').value.trim(), sayfa: tL.sayfa}); } catch(e){}
+  if (no !== tLNo) return; tSayfa = s;
+  if (s && !s.kayitlar.length && tL.sayfa > 1){ tL.sayfa = 1; return planListe(); }
   bulunanCiz();
 }
+function sayfala(kutu, s, git){
+  const k = $(kutu), son = s ? Math.max(1, Math.ceil(s.toplam / s.boy)) : 1; k.textContent = ''; if (son < 2) return;
+  const b = (yazi, ad, n, kapali) => { const x = dugme(yazi, '', () => git(n)); x.setAttribute('aria-label', ad); x.disabled = kapali; return x; };
+  k.append(b('‹', 'Önceki sayfa', s.sayfa - 1, s.sayfa < 2), el('span', 'soluk', bicim(s.sayfa) + ' / ' + bicim(son)), b('›', 'Sonraki sayfa', s.sayfa + 1, s.sayfa >= son));
+}
+function planSuz(ek){ Object.assign(tL, {sayfa:1}, ek); tSecili = ''; planCiz(); if (location.hash !== '#collecting') location.hash = '#collecting'; return planListe(); }
+async function planKelime(){
+  if (!tVeri.plan || $('alt-kelimeler').hidden || $('s-collecting').hidden) return; const no = ++tKNo; let s = null;
+  try { s = await getJson('/api/toplama/terimler', {ara: $('kAra').value.trim(), adim: tL.adim, sayfa: tKs}); } catch(e){}
+  if (no !== tKNo) return; if (JSON.stringify(s) === JSON.stringify(tKel) && $('tKelime').childElementCount) return; tKel = s;
+  const k = $('tKelime'), acik = new Set([...k.querySelectorAll('details[open]')].map(d => d.dataset.no)); k.textContent = '';
+  if (!s || !s.kayitlar.length){ k.appendChild(bos('hedef', $('kAra').value.trim() ? 'Eşleşen kelime yok' : 'Anahtar kelimeler hazırlanıyor')); sayfala('kSayfala', null); return; }
+  const sira = {}; tVeri.plan.adimlar.forEach((a, i) => { sira[a.id] = i + 1; });
+  const not = (x) => ({ham:'Sırada', atla:'Araştırma konusu değil, aranmadı', hata:'Genişletilemedi', basit:'Yazıldığı gibi arandı', tekrar: (sira[x.asil_adim] || '') + '. adımda da var, bir kez arandı'})[x.durum] || '';
+  tablo(k, ['Adım', 'Anahtar kelime', 'Genişletme', 'Sorgular', 'Eser'], s.kayitlar.map(x => {
+    const t = el('div'), g = el('span', 'kucuk', [x.en].concat(x.es).filter((y, i, l) => y && y.toLowerCase() !== x.terim.toLowerCase() && l.indexOf(y) === i).join(', ')); t.append(el('b', '', x.terim)); if (not(x)) t.append(el('span', 'alt-yazi', not(x)));
+    let q = ''; if (x.sorgular.length){ q = el('details', 'kel-sorgu'); q.dataset.no = x.adim + '-' + x.no; q.open = acik.has(q.dataset.no); const u = el('ul'); x.sorgular.forEach(y => u.appendChild(el('li', '', y))); q.append(el('summary', '', x.sorgular.length + ' sorgu'), u); }
+    let n = '0'; if (x.bulunan){ n = el('button', 'kel-say', bicim(x.bulunan)); n.setAttribute('aria-label', x.terim + ': bulunan ' + x.bulunan + ' eseri göster'); n.onclick = () => planSuz({adim:'', terim: x.no, terimAd: x.terim}); }
+    return [String(sira[x.adim] || ''), t, g, q, n]; }));
+  sayfala('kSayfala', s, (n) => { tKs = n; return planKelime(); });
+}
+let kBekle = 0; $('kAra').oninput = () => { clearTimeout(kBekle); kBekle = setTimeout(() => { tKs = 1; planKelime(); }, 250); };
+$('tCsv').onclick = async () => {
+  const b = $('tCsv'); b.disabled = true;
+  try { const r = await fetch('/api/toplama/liste.csv', {cache:'no-store', headers: apiBaslik()}); if (!r.ok) throw new Error('HTTP ' + r.status);
+    const u = URL.createObjectURL(await r.blob()), a = el('a'); a.href = u; a.download = (tVeri.plan ? tVeri.plan.baslik : 'liste').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') + '.csv'; a.click(); setTimeout(() => URL.revokeObjectURL(u), 10000); }
+  catch(e){ const h = $('tHata'); h.lastElementChild.textContent = 'Liste indirilemedi: ' + e.message; h.hidden = false; }
+  b.disabled = false;
+};
 function planCiz(){
   const p = tVeri.plan, k = $('tPlan'), eski = k.querySelector('.tp-kuyruk'), kay = eski ? eski.scrollTop : 0; k.textContent = ''; k.hidden = !p; if (!p) return;
-  const biten = p.adimlar.filter(a => a.durum === 'bitti').length, kalan = p.adimlar.some(a => a.durum === 'bekliyor' || a.durum === 'hata'), top = p.adimlar.length, bas = el('div', 'baslik'), sol = el('div'), c = el('div', 'tp-cubuk'), d = el('span'), ol = el('ol', 'tp-liste tp-kuyruk');
-  bas.style.margin = '0'; sol.append(el('h1', '', p.baslik), el('span', 'soluk', biten + ' / ' + top + ' adım · ' + bicim(p.adimlar.reduce((t, a) => t + (a.eklenen || 0), 0)) + ' eser eklendi' + (p.durum === 'durdu' ? ' · Durdu' : ''))); bas.appendChild(sol);
-  if (p.durum !== 'suruyor' && kalan) bas.appendChild(dugme(p.durum === 'durdu' ? 'Devam et' : 'Hatalıları yeniden dene', 'ana', () => toplaKomut({islem:'toplu_devam'}), 'yenile'));
-  d.style.width = (top ? 100 * biten / top : 0) + '%'; c.appendChild(d);
+  const biten = p.adimlar.filter(a => a.durum === 'bitti').length, tarandi = p.adimlar.filter(a => a.durum === 'tarandi').length, kalan = (p.durum === 'durdu' || p.eksik || p.adimlar.some(a => a.durum !== 'bitti')), top = p.adimlar.length, bas = el('div', 'baslik'), sol = el('div'), c = el('div', 'tp-cubuk'), d = el('span'), ol = el('ol', 'tp-liste tp-kuyruk');
+  bas.style.margin = '0'; sol.append(el('h1', '', p.baslik), el('span', 'soluk', (p.asama === 'tarama' ? tarandi + ' / ' + top + ' adım tarandı' : biten + ' / ' + top + ' adım') + ' · ' + bicim(p.liste || 0) + ' eser bulundu · ' + bicim((p.sayilar || {}).teslim || 0) + ' eklendi' + (p.durum === 'durdu' ? (p.otomatik ? ' · Durdu, birazdan kendiliğinden sürecek' : ' · Durdu') : ''))); bas.appendChild(sol);
+  if (p.durum !== 'suruyor' && kalan) bas.appendChild(dugme(p.durum === 'durdu' ? 'Devam et' : p.eksik ? 'Eksik aramaları tamamla' : 'Hatalıları yeniden dene', 'ana', () => toplaKomut({islem:'toplu_devam'}), 'yenile'));
+  d.style.width = (top ? 100 * (biten + tarandi / 2) / top : 0) + '%'; c.appendChild(d);
   p.adimlar.forEach((a, i) => {
     const li = el('li', a.durum), o = el('div'), sil = el('div');
-    o.append(el('b', '', a.baslik), el('div', 'soluk', [a.sorgu_sayisi && a.sorgu_sayisi + ' sorgu', a.eklenen !== null && a.eklenen !== undefined && a.eklenen + ' eklendi', a.onay && a.onay + ' onay bekliyor', a.not].filter(Boolean).join(' · ')));
-    if ((a.anahtar_kelimeler || []).length) li.title = a.anahtar_kelimeler.join(', ');
+    const b = el('button', 'tp-sec', a.baslik), sec = tL.adim === a.id; b.type = 'button'; b.setAttribute('aria-pressed', String(sec)); b.onclick = () => planSuz({adim: sec ? '' : a.id, terim:'', terimAd:''}); if (sec) li.dataset.sec = '1';
+    o.append(b, el('div', 'soluk', [a.terim_sayisi && a.terim_sayisi + ' kelime', a.sorgu_sayisi && bicim(a.sorgu_sayisi) + ' sorgu', a.bulunan && bicim(a.bulunan) + ' eser', a.eklenen && bicim(a.eklenen) + ' eklendi', a.not].filter(Boolean).join(' · ')));
     if (a.durum === 'bekliyor' || a.durum === 'hata') sil.appendChild(dugme('Çıkar', '', () => toplaKomut({islem:'toplu_cikar', id: a.id})));
     li.append(hex(a.durum === 'bitti' ? ikon('tamam') : a.durum === 'hata' ? ikon('uyari') : String(i + 1)), o, sil); ol.appendChild(li);
   });
@@ -2928,23 +2997,36 @@ function aktifCiz(){
   else {
     const secili = hepsi.filter(x => tSec.has(x.id) && tSecilebilir(x)), n = secili.length;
     dg.append(dugme((tVeri.sira || []).length ? 'Sıradakine geç' : 'Kapat', '', () => { const p = tVeri.plan, n = p && p.durum === 'durdu' ? p.adimlar.filter(x => x.durum !== 'bitti').length : 0; if (n && !confirm('Kalan ' + n + ' adım kuyruktan silinecek. Kapatılsın mı?')) return; return toplaKomut({islem:'kapat'}); }));
-    if (n) dg.append(dugme('İndir · ' + n, 'ana', () => toplaKomut({islem:'indir', idler: secili.map(x => x.id)}), 'indir'));
-    else if (hepsi.some(x => x.durum === 'teslim')) dg.append(dugme('Kitaplığa git', 'ana', () => { location.hash = '#kitaplik'; }, 'kitap'));
+    const pl = tVeri.plan, bekleyen = pl && pl.durum === 'bitti' ? ((pl.sayilar || {}).aday || 0) + ((pl.sayilar || {}).elle || 0) : 0;
+    if (pl && tSec.size) dg.append(dugme('Seçilenleri indir · ' + bicim(tSec.size), 'ana', () => { const l = [...tSec]; tSec = new Set(); return toplaKomut({islem:'indir', idler: l}); }, 'indir'));
+    else if (bekleyen) dg.append(dugme('Kalanları indir · ' + bicim(bekleyen), 'ana', () => toplaKomut({islem:'indir', idler: 'tumu'}), 'indir'));
+    else if (n) dg.append(dugme('İndir · ' + n, 'ana', () => toplaKomut({islem:'indir', idler: secili.map(x => x.id)}), 'indir'));
+    else if (hepsi.some(x => x.durum === 'teslim') || (pl && (pl.sayilar || {}).teslim)) dg.append(dugme('Kitaplığa git', 'ana', () => { location.hash = '#kitaplik'; }, 'kitap'));
   }
   bas.append(sol, dg); const ol = el('ol', 'adimlar'); let suren = '';
   T_ADIMLAR.forEach(([k, ad, ik]) => { const x = ((a || {}).adimlar || {})[k] || {}, d = T_ADIM_DURUM[x.durum] ? x.durum : 'bekliyor', li = el('li', d); if (d === 'suruyor' && !suren) suren = ad;
     li.append(hex(ikon(d === 'bitti' ? 'tamam' : d === 'hata' ? 'uyari' : ik)), el('b', '', ad), el('small', '', x.not || '')); if (a) li.title = T_ADIM_DURUM[d][0]; ol.appendChild(li); });
-  kutu.append(bas, ol); const pl = tVeri.plan; $('nCollecting').textContent = suruyor && pl ? 'adım ' + Math.min(pl.adimlar.length, pl.adimlar.filter(x => x.durum === 'bitti' || x.durum === 'hata').length + 1) + ' / ' + pl.adimlar.length : suruyor ? suren.toLocaleLowerCase('tr-TR') : a && a.durum === 'onay' ? 'onay bekliyor' : '';
+  kutu.append(bas, ol); const pl = tVeri.plan; $('nCollecting').textContent = suruyor && pl ? (['algilama', 'genisletme'].includes(pl.asama) ? 'kelimeler' : (pl.asama || 'adım') + ' ' + Math.min(pl.adimlar.length, pl.adimlar.filter(x => x.durum === 'bitti' || x.durum === 'hata' || (pl.asama === 'tarama' && x.durum === 'tarandi')).length + 1) + ' / ' + pl.adimlar.length) : suruyor ? suren.toLocaleLowerCase('tr-TR') : a && a.durum === 'onay' ? 'onay bekliyor' : '';
 }
+const tGorunen = () => tVeri.plan ? (tSayfa || {}).kayitlar || [] : tVeri.bulunanlar || [];
 function tSecDugmeCiz(){
-  const hepsi = tVeri.bulunanlar || [], bosta = !!(tVeri.aktif && tVeri.aktif.durum !== 'suruyor'), secilebilir = hepsi.filter(tSecilebilir);
+  const hepsi = tGorunen(), bosta = !!(tVeri.aktif && tVeri.aktif.durum !== 'suruyor'), secilebilir = hepsi.filter(tSecilebilir);
   $('tTumunuSec').disabled = !(bosta && secilebilir.length);
-  $('tSecimiTemizle').disabled = !(bosta && secilebilir.some(x => tSec.has(x.id)));
+  $('tSecimiTemizle').disabled = !(bosta && (tVeri.plan ? tSec.size : secilebilir.some(x => tSec.has(x.id))));
 }
 function bulunanCiz(){
-  const hepsi = tVeri.bulunanlar || [], kutu = $('tBulunan'), sz = $('tSuzgec'), bosta = !!(tVeri.aktif && tVeri.aktif.durum !== 'suruyor'); kutu.textContent = ''; sz.textContent = '';
-  $('tSuzgecKutu').hidden = sz.hidden = !hepsi.length;
+  const plan = tVeri.plan, hepsi = tGorunen(), kutu = $('tBulunan'), sz = $('tSuzgec'), bosta = !!(tVeri.aktif && tVeri.aktif.durum !== 'suruyor'); kutu.textContent = ''; sz.textContent = '';
+  $('tSuzgecKutu').hidden = sz.hidden = !(plan ? tSayfa && plan.liste : hepsi.length); sayfala('tSayfala', plan ? tSayfa : null, (n) => { tL.sayfa = n; $('tSuzgecKutu').scrollIntoView({block:'nearest'}); return planListe(); });
   tSecDugmeCiz();
+  if (plan && tSayfa){
+    const s = tSayfa.sayilar, suzulu = tL.adim || tL.terim;
+    [['', 'Tümü']].concat(Object.entries(T_DURUM).filter(([k]) => s[k]).map(([k, d]) => [k, d[0]])).forEach(([k, ad]) => {
+      const b = el('button', '', ad + ' ' + bicim(k ? s[k] : Object.entries(s).reduce((t, [d, n]) => t + (['elendi', 'ham'].includes(d) ? 0 : n), 0)));
+      b.setAttribute('aria-pressed', String(k === tSecili)); b.onclick = () => { tSecili = k; tL.sayfa = 1; return planListe(); }; sz.appendChild(b); });
+    if (suzulu) sz.appendChild(dugme((tL.terim ? tL.terimAd : tKirp((plan.adimlar.find(a => a.id === tL.adim) || {}).baslik, 60)) + ' ×', '', () => planSuz({adim:'', terim:'', terimAd:''})));
+    if (!hepsi.length){ kutu.appendChild(bos('ara', suzulu || tSecili || $('tAra').value.trim() ? 'Eşleşen kaynak yok' : bosta ? 'Henüz kaynak yok' : 'Aranıyor')); return; }
+    kutu.appendChild(el('div')); satirCiz(kutu.lastElementChild, hepsi, bosta); return;
+  }
   if (!hepsi.length){ kutu.appendChild(bos('ara', tVeri.aktif && !bosta ? 'Aranıyor' : 'Henüz kaynak yok')); return; }
   const say = (k) => hepsi.filter(x => x.durum === k).length; if (tSecili && !say(tSecili)) tSecili = '';
   [['', 'Tümü']].concat(Object.entries(T_DURUM).filter(([k]) => say(k)).map(([k, d]) => [k, d[0]])).forEach(([k, ad]) => {
@@ -2952,6 +3034,9 @@ function bulunanCiz(){
     b.setAttribute('aria-pressed', String(k === tSecili)); b.onclick = () => { tSecili = k; bulunanCiz(); $('tSuzgec').querySelector('[aria-pressed="true"]').focus(); }; sz.appendChild(b); });
   const q = $('tAra').value.trim().toLocaleLowerCase('tr-TR'), l = hepsi.filter(x => (!tSecili || x.durum === tSecili) && [x.eser, x.yazar, x.site].join(' ').toLocaleLowerCase('tr-TR').includes(q));
   if (!l.length){ kutu.appendChild(bos('ara', 'Eşleşen kaynak yok')); return; }
+  satirCiz(kutu, l, bosta);
+}
+function satirCiz(kutu, l, bosta){
   tablo(kutu, ['', 'Eser', 'Kaynak', 'Lisans', 'Durum'], l.map(x => {
     let sec = ''; if (tSecilebilir(x)){ sec = el('input'); sec.type = 'checkbox'; sec.checked = tSec.has(x.id); sec.disabled = !bosta; sec.setAttribute('aria-label', 'Seç: ' + x.eser); sec.onchange = () => { if (sec.checked) tSec.add(x.id); else tSec.delete(x.id); aktifCiz(); tSecDugmeCiz(); }; } else sec = el('span');
     const e = el('div'), guvenli = /^https:\/\//.test(x.sayfa_url || ''), ad = el(guvenli ? 'a' : 'b', '', x.eser); if (guvenli){ ad.href = x.sayfa_url; ad.target = '_blank'; ad.rel = 'noopener noreferrer'; } e.append(ad, el('span', 'alt-yazi', [x.yazar, x.yil].filter(Boolean).join(' · ')));
@@ -2959,8 +3044,8 @@ function bulunanCiz(){
     const du = el('div'); du.append(tRozet(T_DURUM, x.durum)); if (x.not) du.append(el('span', 'alt-yazi', x.not)); if (x.durum === 'kontrol' && bosta) du.append(dugme('Yine de ekle', '', () => toplaKomut({islem:'al', id: x.id})));
     return [sec, e, el('span', 'lis', x.site), li, du]; }));
 }
-$('tAra').oninput = bulunanCiz;
-$('tTumunuSec').onclick = () => { tSec = new Set((tVeri.bulunanlar || []).filter(tSecilebilir).map(x => x.id)); aktifCiz(); bulunanCiz(); };
+let aBekle = 0; $('tAra').oninput = () => { if (!tVeri.plan) return bulunanCiz(); clearTimeout(aBekle); aBekle = setTimeout(() => { tL.sayfa = 1; planListe(); }, 250); };
+$('tTumunuSec').onclick = () => { const l = tGorunen().filter(tSecilebilir).map(x => x.id); tSec = new Set(tVeri.plan ? [...tSec, ...l] : l); aktifCiz(); bulunanCiz(); };
 $('tSecimiTemizle').onclick = () => { tSec.clear(); aktifCiz(); bulunanCiz(); };
 
 // ---- soru → anahtar kelimeler + araştırma konuları (düzenlenebilir; kullanıcı verisi textContent/el ile) ----

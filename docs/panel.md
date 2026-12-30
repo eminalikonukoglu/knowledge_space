@@ -73,6 +73,9 @@ Adımlar: Kapsam → Arama → Eleme → **kullanıcı onayı** → İndirme →
 - Durum `outputs/collecting/arastirma.json`, biten araştırmalar `outputs/collecting/gecmis/`.
 - API: `POST /api/ayir {soru}`; `POST /api/toplama {islem: baslat|indir|al|durdur|kapat|cikar, …}` (`baslat` için `hedef`: `"yeni"`
   (varsayılan) ya da korpus klasör adı); durum `/api/durum → toplama`.
+- **Uzun liste:** Sor'a yapıştırılan liste adımlara ve anahtar kelimelere ayrılır; her kelime genişletilip bütün kaynaklarda
+  aranır. Collecting'de adıma basınca liste o adıma süzülür, "Anahtar kelimeler" sekmesi her kelimenin sorgularını ve
+  bulduğu eser sayısını gösterir, "Listeyi indir" Excel'de açılan CSV verir. Ayrıntı: `docs/toplama_otonom.md` §12.
 
 ### Korpus seçimi yok, raflar var
 

@@ -38,6 +38,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
+import toplama_yerel as yerel
 from kaynak_toplama import kara_liste as _kara
 
 # İndirme adayı seçim sırası (kaynak_toplama.indir.BICIM_ONCELIK ile aynı mantık)
@@ -215,9 +216,13 @@ def adaptor_arama(adaptor_sinifi, site: str):
     def ara(sorgu: str, getir):
         try:
             from kaynak_toplama.kayit import Sorgu
-            sonuc = adaptor_sinifi().arama(Sorgu(q=sorgu, limit=10), _GetirIstemci(getir))
+            sonuc = adaptor_sinifi().arama(Sorgu(q=sorgu, limit=yerel.adet()), _GetirIstemci(getir))
         except Exception:
+            if yerel.kati():
+                raise
             return
+        if yerel.kati() and getattr(sonuc, "hata", None) and not sonuc.kayitlar:
+            raise RuntimeError(str(sonuc.hata)[:160])
         for k in (sonuc.kayitlar or []):
             try:
                 dosyalar = [f for f in (k.dosyalar or []) if f.get("acik") and f.get("url")]
@@ -297,8 +302,10 @@ def ara_doaj(sorgu: str, getir):
     try:
         from kaynak_toplama.adaptorler.doaj import DoajAdaptor
         from kaynak_toplama.kayit import Sorgu
-        sonuc = DoajAdaptor().arama(Sorgu(q=sorgu, limit=10), _GetirIstemci(getir))
+        sonuc = DoajAdaptor().arama(Sorgu(q=sorgu, limit=yerel.adet()), _GetirIstemci(getir))
     except Exception:
+        if yerel.kati():
+            raise
         return
     for k in sonuc.kayitlar or []:
         if k.acik_erisim is not True:
@@ -325,7 +332,7 @@ def ara_openalex(sorgu: str, getir):
     anahtar = _env_deger("OPENALEX_API_KEY")
     if not anahtar:
         return
-    params = {"search": sorgu, "per_page": "10", "filter": "is_oa:true"}
+    params = {"search": sorgu, "per_page": str(yerel.adet()), "filter": "is_oa:true"}
     ep = _env_deger("ILETISIM_EPOSTASI") or _env_deger("CROSSREF_MAILTO")
     if ep:
         params["mailto"] = ep
@@ -334,6 +341,8 @@ def ara_openalex(sorgu: str, getir):
     try:
         data = json.loads(getir(url))
     except Exception:
+        if yerel.kati():
+            raise
         return
     for w in data.get("results") or []:
         if not isinstance(w, dict):
@@ -373,8 +382,10 @@ def ara_huggingface(sorgu: str, getir):
     """
     try:
         data = json.loads(getir("https://huggingface.co/api/papers/search?q="
-                                + urllib.parse.quote(sorgu) + "&limit=10"))
+                                + urllib.parse.quote(sorgu) + f"&limit={yerel.adet()}"))
     except Exception:
+        if yerel.kati():
+            raise
         return
     if not isinstance(data, list):
         return

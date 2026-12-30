@@ -1,9 +1,13 @@
 # -*- coding: utf-8 -*-
 """Toplu metin → adımlar → kuyruk (adimlama.py, toplu_arastirma.py) testleri — ağ ve LLM yok."""
 import json
+import re
 import sys
+import tempfile
 import threading
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -12,18 +16,51 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import adimlama as ad  # noqa: E402
 import toplama as tp  # noqa: E402
 import toplu_arastirma as ta  # noqa: E402
+import toplu_liste as tl  # noqa: E402
 import test_toplama as tt  # noqa: E402
 
-GENIS = json.dumps({"terimler": [{"tr": "sapma sönümleyici", "en": "yaw damper", "es": ["yaw stability augmentation"]}],
-                    "konular": [{"ad": "Temel", "sorgu": "yaw damper; dutch roll"}]})
+def _genis(m):
+    """Genişletme isteğindeki her numaralı terime cevap verir."""
+    t = re.findall(r"^(\d+)\. (.+)$", m.split("TERİMLER:\n", 1)[1], re.M)
+    return json.dumps({no: {"en": x + " theory", "es": [x + " synonym"], "sorgular": [x + " design", x + " survey"],
+                            "ilgili": ["washout filter"]} for no, x in t})
 
 
 def _llm(m):
-    if "anahtar terimleri ayıkla" in m:
-        return GENIS
-    if "ilk turunda" in m:
+    if "HER BİRİNİ" in m:
+        return _genis(m)
+    if "alt_konular" in m:
+        konu = m.split("ADIM: ", 1)[1].split("\n", 1)[1]
+        return json.dumps({"terimler": [konu], "alt_konular": [konu + " stability"]})
+    if "KULLANILMIŞ SORGULAR" in m:
         return '{"sorgular": ["washout filter design", "yaw damper", "tek"]}'
     return '{"1": 3, "2": 3, "3": 3, "4": 3, "5": 3}'
+
+
+LISTE = """Buyur; terim listesi:
+
+1. Döngülü Modeller
+Temel Mimariler: Looped Transformer, Universal Transformer, Deep Equilibrium Models (DEQ), Adaptive (ACT, PonderNet) Halting
+
+Latent Düşünme: Pause Tokens, Coconut
+
+2. BitNet 1.58-bit
+Yaklaşımlar: BitNet b1.58, QuIP#, NPU / DSP Offloading
+
+3. Kesişim Noktaları
+Ternary Looped Transformers
+
+SRAM-Resident Ternary Looped LLM
+
+Draft-OPD + Looped BitNet Decoding
+
+Tree-Aware OPD
+
+4. Kaynaklar
+Metrikler: Exposure Gap, Joules-per-Token
+
+Takip: arXiv cs.LG, ICLR, ICML
+"""
 
 
 class AdimlamaTestleri(unittest.TestCase):
@@ -69,6 +106,29 @@ class AdimlamaTestleri(unittest.TestCase):
         self.assertTrue(all(f"cumle{i} " in hepsi for i in range(400)))
         self.assertTrue(all(len(a["metin"]) <= ad.ADIM_KAR for a in r["adimlar"]))
 
+    def test_terim_listesinde_hicbir_terim_kaybolmaz(self):
+        r = self._b(LISTE)
+        t = [ad.terimler(a["metin"]) for a in r["adimlar"]]
+        self.assertEqual([len(x) for x in t], [4, 2, 3, 4, 2, 3])
+        self.assertEqual(r["adimlar"][0]["baslik"], "Döngülü Modeller › Temel Mimariler")
+        self.assertIn("Adaptive (ACT, PonderNet) Halting", t[0])           # parantez içindeki virgül bölmez
+        self.assertEqual(t[2], ["BitNet b1.58", "QuIP#", "NPU / DSP Offloading"])
+        self.assertIn("Draft-OPD + Looped BitNet Decoding", t[3])          # virgülsüz, alt alta satırlar
+        self.assertEqual(t[5], ["arXiv cs.LG", "ICLR", "ICML"])            # son grup kapanış notu sanılmaz
+        self.assertEqual(r["baslik"], "Döngülü Modeller")
+
+    def test_uzun_terim_listesi_terim_ortasindan_bolunmez(self):
+        hepsi = [f"method number {i}" for i in range(400)]
+        r = self._b("1. Büyük\nGrup: " + ", ".join(hepsi) + "\n\n2. Öteki\nGrup: a1, b1, c1")
+        self.assertEqual([t for a in r["adimlar"][:-1] for t in ad.terimler(a["metin"])], hepsi)
+        self.assertTrue(all(len(a["metin"]) <= ad.ADIM_KAR + 100 for a in r["adimlar"]))
+
+    def test_duz_cumle_terim_listesi_sayilmaz(self):
+        for m in ("Kanat, gövde ve kuyruk etkileşimini, özellikle düşük hızda nasıl değiştiğini ve bunun uçuşa etkisini açıkla.",
+                  "Şunu araştır: rüzgâr tünelinde ölçülen sürükleme katsayısının hesaplamalı yöntemlerle karşılaştırılması ve hatası",
+                  "LQR kontrol\n- Q seçimi"):
+            self.assertEqual(ad.terim_gruplari(m), [])
+
     def test_sinirlar(self):
         for m in ("", "  \n", "x" * (ad.EN_COK_METIN + 1), "\n".join(f"- konu {i}" for i in range(ad.EN_COK_ADIM + 1))):
             with self.assertRaises(ValueError):
@@ -84,27 +144,96 @@ class AdimlamaTestleri(unittest.TestCase):
 
 
 class GenisletmeTestleri(unittest.TestCase):
-    def test_atlanan_terim_geri_eklenir(self):
-        g = ta.genisletme_coz(json.loads(GENIS), "INDI ve yaw damper", "INDI")
-        self.assertEqual(g["anahtar_kelimeler"][0], "INDI")
-        son = g["konular"][-1]
-        self.assertEqual(son["ad"], "Metindeki terimler")
-        self.assertIn("INDI yaw damper", son["sorgu"])          # tek başına kısaltma alanıyla aranır
-        self.assertIn("yaw stability augmentation", son["sorgu"])
+    def test_terimin_kendisi_hep_aranir(self):
+        g = ta.genisletme_coz({"en": "Medusa decoding", "es": ["parallel heads"], "sorgular": ["Medusa heads", "REST"],
+                               "ilgili": ["EAGLE", "PonderNet"]}, "BitNet b1.58")
+        self.assertEqual(g["sorgular"][0], "BitNet b1.58")                 # model adındaki nokta korunur
+        self.assertIn("PonderNet", g["sorgular"])                          # ayırt edici tek kelime geçer
+        for x in ("REST", "EAGLE"):                                        # başka anlama gelen tek kelime aranmaz
+            self.assertNotIn(x, g["sorgular"])
+        self.assertEqual(g["es"], ["parallel heads", "EAGLE", "PonderNet"])
+        g = ta.genisletme_coz({"en": "Adaptive Computation Time", "es": ["adaptive computation time", "halting"],
+                               "ilgili": ["Halting"], "sorgular": ["halting time", "time halting"]}, "ACT")
+        self.assertEqual((g["es"], g["sorgular"]), (["halting"], ["Adaptive Computation Time", "halting time"]))
 
-    def test_bozuk_cevap(self):
-        for d in ({}, {"konular": "x"}, {"konular": [None, {"ad": 3, "sorgu": "a b"}]}):
-            with self.assertRaises(ValueError):
-                ta.genisletme_coz(d, "b", "m")
+    def test_atlanan_ve_bozuk_cevap(self):
+        self.assertEqual(ta.genisletme_coz({"atla": True}, "ICLR")["durum"], "atla")
+        for d in (None, "x", {}, {"sorgular": "x"}, {"sorgular": [3, "ş ğ"]}):
+            self.assertIsNone(ta.genisletme_coz(d, "Türkçe terim"))
 
-    def test_sorgular_konulara_donusumlu_dagilir(self):
-        k = [{"ad": "A", "sorgu": "a1; a2; a3"}, {"ad": "B", "sorgu": "b1; b2"}]
-        self.assertEqual([x["sorgu"] for x in ta.donusumlu(k)], ["a1", "b1", "a2", "b2", "a3"])
-        self.assertEqual(len(ta.donusumlu(k, 3)), 3)
+    def test_birlesik_terim_tek_sorguya_sikismaz(self):
+        self.assertEqual(ta.acik_sorgu("NPU / DSP Offloading"), [])
+        self.assertEqual(ta.acik_sorgu("Adaptive Computation Time (ACT)"), ["Adaptive Computation Time"])
+        self.assertEqual(ta.acik_sorgu("QuIP# quantization"), ["QuIP# quantization"])
+
+
+class ListeTestleri(unittest.TestCase):
+    def setUp(self):
+        self._t = tempfile.TemporaryDirectory()
+        self.addCleanup(self._t.cleanup)
+        self.l = tl.Liste(Path(self._t.name) / "a.sqlite")
+
+    def test_ayni_eser_tek_satir_butun_kelimelerde_sayilir(self):
+        for adim, t in (("1", "yaw damper"), ("2", "dutch roll")):
+            self.l.terim_yaz(self.l.terim_ekle(adim, [t])[0], t, [], [t], "tamam")
+        kapali = tt._eser(1, "Yaw Damper Design", kullanim="belirsiz")
+        self.assertEqual(self.l.sonuc_yaz("A", "Yaw Damper", "1", [kapali]), 1)
+        self.assertEqual(self.l.sonuc_yaz("B", "dutch roll", "2", [tt._eser(9, "Yaw damper design")]), 0)
+        e = self.l.ham("1", 10)
+        self.assertEqual((len(e), e[0]["kullanim"], e[0]["url"][-5:]), (1, "acik", "9.pdf"))      # açık lisanslı kopya yeğlenir
+        self.l.guncelle([{**e[0], "durum": "aday", "puan": 3}])
+        self.assertEqual([t["bulunan"] for t in self.l.terimler()["kayitlar"]], [1, 1])
+        self.assertEqual(self.l.sayfa(terim=2)["toplam"], 1)
+        self.assertEqual((self.l.sorulan("A"), self.l.sorulan("C")), ({"damper yaw"}, set()))
+
+    def test_ayni_eser_farkli_adla_ve_ayni_adli_baska_eser(self):
+        def ax(no, ad, yazar, site="arXiv"):
+            return tp._aday(site, f"https://arxiv.org/pdf/{no}", ad, yazar, 2024, "x", "acik", f"https://arxiv.org/abs/{no}")
+        self.l.sonuc_yaz("A", "q", "1", [ax("2402.17764v1", "The Era of 1-bit LLMs", "Shuming Ma"),
+                                         ax("2402.17764", "The Era of 1-bit LLMs: All in 1.58 Bits", "Ma, S.", "HuggingFace")])
+        self.assertEqual(self.l.say(), {"ham": 1})                         # aynı arXiv numarası, başlık değişmiş
+        doi = tp._aday("HAL", "https://hal.science/x.pdf", "Introduction", "Ann Smith", 2020, "x", "acik", "https://doi.org/10.1234/ab")
+        self.l.sonuc_yaz("B", "q", "1", [doi, tt._eser(7, "Introduction", "Bob Jones"), tt._eser(8, "Introduction", "Jones, B.")])
+        self.assertEqual(self.l.say(), {"ham": 3})                         # adı aynı, yazarı başka olan eser kaybolmaz
+        self.l.guncelle([{**c, "durum": "aday"} for c in self.l.ham("1", -1)])
+        self.assertEqual(self.l.say(), {"aday": 3})
+
+    def test_kesintide_kitapliga_girmis_eser_yeniden_inmez(self):
+        self.l.sonuc_yaz("A", "q", "1", [tt._eser(1, "Yaw Damper Design"), tt._eser(2, "Dutch Roll")])
+        self.l.guncelle([{**c, "durum": "indiriliyor"} for c in self.l.ham("1", -1)])
+        self.l.sifirla({"yaw damper design"})
+        self.assertEqual({c["eser"]: c["durum"] for c in self.l.sayfa()["kayitlar"]},
+                         {"Yaw Damper Design": "teslim", "Dutch Roll": "aday"})
+
+    def test_tekrar_anahtarlari_farkli_adlari_birlestirmez(self):
+        a = tl.terim_anahtarlari
+        self.assertEqual(a("H2O (Heavy-Hitter Oracle)"), ["h2o", "heavy hitter oracle"])
+        for x, y in (("QuIP", "QuIP#"), ("C++", "C"), ("BitNet b1.58", "BitNet b158"), ("EAGLE", "EAGLE-2"), ("Loss", "Los"),
+                     ("Quantization (LLM)", "Pruning (LLM)"), ("W1.58A8", "W1.58A4")):
+            self.assertFalse(set(a(x)) & set(a(y)), (x, y))
+        self.assertEqual(tl.sorgu_anahtari("QuIP# Quantization"), tl.sorgu_anahtari("quantization  quip#"))
+
+    def test_sayfa_suzgec_ve_csv(self):
+        self.l.sonuc_yaz("A", "q", "1", [tt._eser(i, f"Work {i}") for i in range(250)] + [tt._eser(999, "=cmd()")])
+        self.l.guncelle([{**c, "durum": "aday" if c["eser"] != "Work 7" else "elendi", "puan": 2} for c in self.l.ham("1", -1)])
+        s = self.l.sayfa(sayfa=3)
+        self.assertEqual((s["toplam"], len(s["kayitlar"]), s["sayilar"]), (250, 50, {"aday": 250, "elendi": 1}))
+        self.assertEqual(self.l.sayfa(ara="work 24")["toplam"], 11)
+        self.assertEqual(self.l.sayfa(durum="elendi")["kayitlar"][0]["eser"], "Work 7")
+        c = self.l.csv({"1": "Birinci"}, {"aday": "Uygun"}).decode("utf-8-sig").splitlines()
+        self.assertEqual((len(c), c[0].split(";")[1]), (251, "Eser"))
+        self.assertTrue(any(";'=cmd();" in x for x in c))                  # hücre formül olarak çalışmaz
 
 
 class KuyrukTestleri(tt.Temel):
     ADIMLAR = [{"baslik": "Birinci", "metin": "yaw damper"}, {"baslik": "İkinci", "metin": "dutch roll"}]
+
+    def setUp(self):
+        super().setUp()
+        for ad, d in (("MOLA", (0, 0)), ("ARXIV_ARA", 0), ("LLM_MOLA", (0, 0)), ("EN_COK_HIZ", 0.0)):
+            y = mock.patch.object(ta, ad, d)
+            y.start()
+            self.addCleanup(y.stop)
 
     def _kur(self, llm=_llm, ara=None):
         self.icerik["4"] = "Dutch Roll Analysis by Bob Jones"
@@ -115,12 +244,15 @@ class KuyrukTestleri(tt.Temel):
             return iter([dict(e) for e in self.eserler])
         return self._top(llm, ara=ara or varsayilan)
 
+    def _durumlar(self, t):
+        return [a["durum"] for a in t.durum()["plan"]["adimlar"]]
+
     def test_adimlar_tek_korpusta_toplanir(self):
         t = self._kur()
         t.toplu_baslat("Büyük Kitaplık", self.ADIMLAR, hedef="yeni")
         t.bekle(30)
         d = t.durum()
-        self.assertEqual([a["durum"] for a in d["plan"]["adimlar"]], ["bitti", "bitti"])
+        self.assertEqual(self._durumlar(t), ["bitti", "bitti"])
         self.assertEqual((d["plan"]["durum"], d["plan"]["petek"]), ("bitti", "buyuk-kitaplik"))
         y = self.sp.parent / "buyuk-kitaplik"
         adlar = sorted(p.name for p in (y / "inbox").iterdir())
@@ -128,16 +260,212 @@ class KuyrukTestleri(tt.Temel):
         self.assertNotIn("dutch-roll-analysis.pdf", adlar)             # lisansı belirsiz: onaysız inmez
         self.assertEqual(len(adlar), len(set(adlar)))
         self.assertEqual(sorted(p.name for p in self.sp.parent.iterdir()), ["buyuk-kitaplik", "petek"])   # adım başına korpus açılmaz
-        self.assertIn("washout filter design", self.sorulan)           # bulunanlardan ikinci tur
-        # onay bekleyenler kuyruk bitince tek listede, tekrarsız
-        self.assertEqual(d["aktif"]["durum"], "onay")
-        bek = [c["eser"] for c in d["bulunanlar"]]
-        self.assertEqual(bek.count("Dutch Roll Analysis"), 1)
-        t.indir([c["id"] for c in d["bulunanlar"] if c["eser"] == "Dutch Roll Analysis"])
+        self.assertIn("washout filter design", self.sorulan)           # bulunanlardan ek tur
+        self.assertEqual(len(self.sorulan), len(set(map(tl.sorgu_anahtari, self.sorulan))))      # aynı sorgu yinelenmez
+        # onay bekleyenler tek listede, tekrarsız
+        self.assertEqual((d["aktif"]["durum"], d["bulunanlar"]), ("onay", []))
+        b = [c for c in t.toplu_eserler()["kayitlar"] if c["eser"] == "Dutch Roll Analysis"]
+        self.assertEqual([c["durum"] for c in b], ["aday"])
+        t.indir([b[0]["id"]])
         t.bekle(20)
         self.assertTrue((y / "inbox" / "dutch-roll-analysis.pdf").is_file())
+        self.assertIn(b"Dutch Roll Analysis", t.toplu_csv())
         t.kapat()
         self.assertIsNone(t.durum()["plan"])
+        with self.assertRaises(tp.ToplamaHatasi):
+            t.toplu_eserler()
+
+    def test_listedeki_her_terim_genisletilir_ve_aranir(self):
+        t = self._kur()
+        t.toplu_baslat("K", t.adimla(LISTE)["adimlar"], hedef="yeni")
+        t.bekle(60)
+        k = t.toplu_terimler()
+        yazili = [x for x in k["kayitlar"] if x["durum"] != "ek"]
+        self.assertEqual((len(yazili), {x["durum"] for x in yazili}), (18, {"tamam"}))
+        self.assertTrue(all(len(x["sorgular"]) >= 2 for x in yazili))
+        self.assertIn("BitNet b1.58", self.sorulan)
+        self.assertEqual([a["terim_sayisi"] for a in t.durum()["plan"]["adimlar"]], [4, 2, 3, 4, 2, 3])
+        self.assertEqual({tl.sorgu_anahtari(s) for x in k["kayitlar"] for s in x["sorgular"]},
+                         set(map(tl.sorgu_anahtari, self.sorulan)))
+
+    def test_adim_basina_eser_siniri_yok(self):
+        self.eserler = [tt._eser(i, f"Yaw Damper Study {i}") for i in range(100, 170)]
+        self.icerik = {str(i): f"Yaw Damper Study {i} by Ann Smith" for i in range(100, 170)}
+        t = self._kur(lambda m: _llm(m) if "KAYITLAR" not in m else json.dumps({str(i): 3 for i in range(1, 26)}))
+        t.toplu_baslat("K", self.ADIMLAR[:1], hedef="yeni")
+        t.bekle(60)
+        self.assertEqual(t.durum()["plan"]["adimlar"][0]["eklenen"], 70)
+
+    def test_llm_eksik_birakirsa_terim_tek_basina_sorulur(self):
+        def llm(m):
+            if "HER BİRİNİ" in m and m.count("\n2. "):
+                return json.dumps({"1": json.loads(_genis(m))["1"]})            # toplu cevapta yalnız ilk terim var
+            return _llm(m)
+        t = self._kur(llm)
+        t.toplu_baslat("K", [{"baslik": "L", "metin": "Grup: yaw damper, dutch roll, spiral mode"}], hedef="yeni")
+        t.bekle(30)
+        self.assertEqual([x["durum"] for x in t.toplu_terimler()["kayitlar"][:3]], ["tamam"] * 3)
+
+    def test_llm_yoksa_genisletmeden_taramaz(self):
+        t = self._kur(None)
+        t.toplu_baslat("K", [{"baslik": "L", "metin": "Grup: yaw damper, dutch roll"}], hedef="yeni")
+        t.bekle(30)
+        self.assertEqual((t.durum()["plan"]["durum"], self.sorulan), ("durdu", []))
+        self.assertEqual(t.durum()["gunluk"][0]["metin"], ta.LLM_YOK)
+        self.assertEqual([x["durum"] for x in t.toplu_terimler()["kayitlar"]], ["ham", "ham"])   # kuyruk yerinde duruyor
+
+    def test_butun_terimler_genisletmeden_once_kuyruga_girer(self):
+        gorulen = []
+
+        def llm(m):
+            if "HER BİRİNİ" in m:
+                gorulen.append(self.t.toplu_terimler()["toplam"])
+            return _llm(m)
+        t = self.t = self._kur(llm)
+        t.toplu_baslat("K", t.adimla(LISTE)["adimlar"], hedef="yeni")
+        t.bekle(60)
+        self.assertEqual(set(gorulen), {18})
+        g = [o["metin"] for o in t.durum()["gunluk"]][::-1]
+        self.assertEqual(g[1], "18 anahtar kelime kuyruğa alındı")
+
+    def test_adimlar_arasi_tekrar_bir_kez_genisler_ve_aranir(self):
+        istenen = []
+
+        def llm(m):
+            if "HER BİRİNİ" in m:
+                istenen.extend(re.findall(r"^\d+\. (.+)$", m.split("TERİMLER:\n", 1)[1], re.M))
+            return _llm(m)
+        t = self._kur(llm)
+        adimlar = [{"baslik": "A", "metin": "A: Test-Time Training (TTT), Yaw Dampers, dutch roll"},
+                   {"baslik": "B", "metin": "B: TTT, yaw-damper, spiral mode"},
+                   {"baslik": "C", "metin": "C: Dutch Roll, YAW DAMPER"}]
+        self.assertEqual(t._terim_ozeti([x for a in adimlar for x in ad.terimler(a["metin"])]), {"toplam": 8, "tekrar": 4})
+        t.toplu_baslat("K", adimlar + [dict(adimlar[2])], hedef="yeni")         # aynı adım iki kez yapıştırılmış
+        t.bekle(60)
+        self.assertEqual(sorted(istenen), ["Test-Time Training (TTT)", "Yaw Dampers", "dutch roll", "spiral mode"])
+        self.assertEqual(len(self.sorulan), len(set(map(tl.sorgu_anahtari, self.sorulan))))
+        k = {(x["adim"], x["terim"]): x for x in t.toplu_terimler()["kayitlar"]}
+        self.assertEqual((k["2", "TTT"]["durum"], k["2", "TTT"]["asil_adim"]), ("tekrar", "1"))
+        self.assertEqual(k["2", "yaw-damper"]["bulunan"], k["1", "Yaw Dampers"]["bulunan"])      # sonuçları asıl terimden görünür
+        self.assertGreater(k["2", "yaw-damper"]["bulunan"], 0)
+        d = t.durum()["plan"]["adimlar"]
+        self.assertEqual([(a["durum"], a["terim_sayisi"]) for a in d], [("bitti", 3), ("bitti", 3), ("bitti", 2)])
+        self.assertEqual(d[2]["not"], "Önceki adımlarda aranıyor")
+
+    def test_cikarilan_adimin_ortak_terimi_oteki_adimda_aranir(self):
+        with tempfile.TemporaryDirectory() as k:
+            l = tl.Liste(Path(k) / "a.sqlite")
+            a, b = l.terim_ekle("1", ["Yaw Damper", "Dutch Roll"])
+            self.assertEqual(l.terim_ekle("2", ["yaw dampers"]), [])
+            l.terim_yaz(a, "yaw damper", [], ["yaw damper design"], "tamam")
+            self.assertEqual(l.adim_cikar("1"), {"2"})
+            self.assertEqual([(x["terim"], x["adim"], x["durum"]) for x in l.terimler()["kayitlar"]], [("Yaw Damper", "2", "tamam")])
+            self.assertEqual(l.sorgular("2"), [("yaw damper design", "2")])
+            self.assertEqual(len(l.terim_ekle("3", ["Dutch roll", "Yaw Damper"])), 1)      # silinen terim yeniden eklenebilir
+
+    def test_llm_kesintisi_gecince_kuyruk_kendisi_surer(self):
+        say = {"n": 0}
+
+        def llm(m):
+            say["n"] += 1
+            return None if 3 <= say["n"] <= 6 else _llm(m)
+        t = self._kur(llm)
+        with mock.patch.object(ta, "LLM_PARALEL", 1), mock.patch.object(ta, "LLM_MOLA", (0,) * 6):
+            t.toplu_baslat("K", self.ADIMLAR, hedef="yeni")
+            t.bekle(40)
+        self.assertEqual(self._durumlar(t), ["bitti", "bitti"])
+        self.assertTrue(all(x["durum"] in ("tamam", "ek", "tekrar") for x in t.toplu_terimler()["kayitlar"]))
+        self.assertTrue(any("bağlantı bekleniyor" in o["metin"] for o in t.durum()["gunluk"]))
+
+    def test_cevapsiz_kaynak_sonra_yeniden_denenir(self):
+        say = {"n": 0}
+
+        def ara(s, g):
+            say["n"] += 1
+            if say["n"] <= 6:                # ilk adımda kaynak kapalı, sonra açılıyor
+                raise OSError("kapali")
+            self.sorulan.append(s)
+            return iter([dict(e) for e in self.eserler])
+        t = self._kur(ara=ara)
+        t.toplu_baslat("K", self.ADIMLAR, hedef="yeni")
+        t.bekle(30)
+        self.assertEqual(self._durumlar(t), ["bitti", "bitti"])
+        hepsi = {tl.sorgu_anahtari(s) for x in t.toplu_terimler()["kayitlar"] for s in x["sorgular"]}
+        self.assertEqual(hepsi - set(map(tl.sorgu_anahtari, self.sorulan)), set())
+        self.assertTrue(any("yeniden denenecek" in o["metin"] for o in t.durum()["gunluk"]))
+
+    def _iki_kaynak(self, ikinci, llm=_llm):
+        t = self._kur(llm)
+        t.kaynaklar = t.kaynaklar + [("Yavaş", "Makale", ikinci, ("ntrs.nasa.gov",), 0)]
+        return t
+
+    def test_takilan_kaynak_otekileri_bekletmez_eksigi_sonra_tamamlanir(self):
+        acik, sorulan2 = [False], []
+
+        def ikinci(s, g):
+            if not acik[0]:
+                raise urllib.error.HTTPError("u", 429, "Rate exceeded", None, None)
+            sorulan2.append(s)
+            return iter([tt._eser(50, "Yaw Damper Late Find")])
+        t = self._iki_kaynak(ikinci)
+        t.toplu_baslat("K", self.ADIMLAR, hedef="yeni")
+        t.bekle(30)
+        d = t.durum()["plan"]
+        self.assertEqual((d["durum"], self._durumlar(t)), ("bitti", ["bitti", "bitti"]))      # sağlam kaynakla bitti
+        self.assertGreater(d["sayilar"]["teslim"], 0)
+        self.assertEqual(d["eksik"], len(self.sorulan))
+        self.assertTrue(any("hız sınırı koydu" in o["metin"] for o in t.durum()["gunluk"]))
+        acik[0], ilk = True, list(self.sorulan)
+        self.icerik["50"] = "Yaw Damper Late Find by Ann Smith"
+        t.toplu_devam()                                                                    # yalnız cevapsız kalanlar aranır
+        t.bekle(30)
+        d = t.durum()["plan"]
+        self.assertEqual((d["durum"], d["eksik"], self.sorulan), ("bitti", 0, ilk))
+        self.assertEqual(set(map(tl.sorgu_anahtari, sorulan2)), set(map(tl.sorgu_anahtari, ilk)))
+        self.assertEqual([c["durum"] for c in t.toplu_eserler(ara="late find")["kayitlar"]], ["teslim"])
+
+    def test_aramayi_reddeden_kaynak_atlanir(self):
+        def ikinci(s, g):
+            raise urllib.error.HTTPError("u", 404, "Not Found", None, None)
+        t = self._iki_kaynak(ikinci)
+        t.toplu_baslat("K", t.adimla(LISTE)["adimlar"], hedef="yeni")
+        t.bekle(60)
+        self.assertEqual((t.durum()["plan"]["durum"], t.durum()["plan"]["eksik"]), ("bitti", 0))
+        self.assertTrue(any("kabul etmiyor (HTTP 404)" in o["metin"] for o in t.durum()["gunluk"]))
+
+    def test_internet_kesilince_kuyruk_bekler_kaybetmez(self):
+        kesik = [True]
+
+        def ara(s, g):
+            if kesik[0]:
+                raise OSError("ag yok")
+            self.sorulan.append(s)
+            return iter([dict(e) for e in self.eserler])
+        t = self._kur(ara=ara)
+        t.toplu_baslat("K", self.ADIMLAR, hedef="yeni")
+        t.bekle(30)
+        self.assertEqual((t.durum()["plan"]["durum"], self._durumlar(t)), ("durdu", ["bekliyor", "bekliyor"]))
+        self.assertIn(ta.KAYNAK_YOK, [o["metin"] for o in t.durum()["gunluk"]])
+        kesik[0] = False
+        t.toplu_devam()
+        t.bekle(30)
+        self.assertEqual(self._durumlar(t), ["bitti", "bitti"])
+
+    def test_indirme_sunucusu_kapaliysa_eserler_yanmaz(self):
+        self.eserler = [tt._eser(i, f"Yaw Damper Study {i}") for i in range(100, 300)]
+        t = self._kur(lambda m: _llm(m) if "KAYITLAR" not in m else json.dumps({str(i): 3 for i in range(1, 26)}))
+        self.icerik = {}
+        t.toplu_baslat("K", self.ADIMLAR[:1], hedef="yeni")
+        t.bekle(60)
+        d = t.durum()
+        self.assertEqual((d["plan"]["durum"], d["plan"]["sayilar"]), ("durdu", {"aday": 200}))
+        self.assertIn(ta.INDIRME_YOK, [o["metin"] for o in d["gunluk"]])
+
+    def test_ilgisiz_tam_metin_sonucu_listeye_girmez(self):
+        e = tt._eser(1, "Cooking for Winter")
+        self.assertFalse(ta._deginiyor(e, "PonderNet halting"))
+        self.assertTrue(ta._deginiyor({**e, "ozet": "We study halting"}, "PonderNet halting"))
+        self.assertTrue(ta._deginiyor({**e, "site": "HuggingFace"}, "PonderNet"))
 
     def test_adim_hatasi_kuyrugu_durdurmaz_yeniden_denenir(self):
         bozuk = [True]
@@ -149,12 +477,37 @@ class KuyrukTestleri(tt.Temel):
         t = self._kur(llm)
         t.toplu_baslat("K", self.ADIMLAR, hedef="yeni")
         t.bekle(30)
-        self.assertEqual([a["durum"] for a in t.durum()["plan"]["adimlar"]], ["hata", "bitti"])
+        self.assertEqual(self._durumlar(t), ["hata", "bitti"])
         self.assertIn("anahtar kelime", t.durum()["plan"]["adimlar"][0]["not"])
         bozuk[0] = False
         t.toplu_devam()
         t.bekle(30)
-        self.assertEqual([a["durum"] for a in t.durum()["plan"]["adimlar"]], ["bitti", "bitti"])
+        self.assertEqual(self._durumlar(t), ["bitti", "bitti"])
+
+    def test_kapanma_sorulmus_sorguyu_yinelemez(self):
+        dolu, birak = threading.Event(), threading.Event()
+
+        def ara(s, g):
+            if len(self.sorulan) == 2:
+                dolu.set()
+                birak.wait(10)
+                raise OSError()
+            self.sorulan.append(s)
+            return iter([dict(e) for e in self.eserler])
+        t = self._kur(ara=ara)
+        t.toplu_baslat("K", self.ADIMLAR, hedef="yeni")
+        self.assertTrue(dolu.wait(20))
+        t.durdur()
+        birak.set()
+        t.bekle(20)
+        ilk = list(self.sorulan)
+        u = self._kur()                      # panel yeniden açıldı
+        self.assertEqual((u.durum()["plan"]["durum"], self._durumlar(u)), ("durdu", ["bekliyor", "bekliyor"]))
+        self.assertGreater(sum(u.durum()["plan"]["sayilar"].values()), 0)          # bulunanlar kaybolmadı
+        u.toplu_devam()
+        u.bekle(30)
+        self.assertEqual(self._durumlar(u), ["bitti", "bitti"])
+        self.assertFalse(set(ilk) & set(self.sorulan))
 
     def test_durdur_kapanma_ve_devam(self):
         basladi, birak = threading.Event(), threading.Event()
@@ -170,19 +523,18 @@ class KuyrukTestleri(tt.Temel):
             with self.assertRaises(tp.ToplamaHatasi):
                 f()
         self.assertTrue(t.baslat("Tekil", tt.KONULAR)["sirada"])
-        u = self._kur()                                                  # panel kapanıp açılmış gibi
-        self.assertEqual((u.durum()["plan"]["durum"], [a["durum"] for a in u.durum()["plan"]["adimlar"]]),
-                         ("durdu", ["bekliyor", "bekliyor"]))
         t.durdur()
         birak.set()
         t.bekle(20)
         self.assertEqual(t.durum()["plan"]["durum"], "durdu")
+        with self.assertRaisesRegex(tp.ToplamaHatasi, "zaten kuyrukta"):       # çift tıklama ikinci kuyruk açmaz
+            t.toplu_baslat("K", self.ADIMLAR, hedef="yeni")
         self.assertTrue(t.toplu_baslat("Sonraki", self.ADIMLAR)["sirada"])     # duran kuyruğun üzerine yazılmaz
         t.toplu_cikar("2")
         t.toplu_devam()
         t.bekle(30)
         d = t.durum()
-        self.assertEqual(([a["durum"] for a in d["plan"]["adimlar"]], d["plan"]["durum"]), (["bitti"], "bitti"))
+        self.assertEqual((self._durumlar(t), d["plan"]["durum"]), (["bitti"], "bitti"))
         self.assertEqual([s["konu"] for s in d["sira"]], ["Tekil", "Sonraki"])
         t.kapat()
         t.bekle(20)
@@ -190,6 +542,32 @@ class KuyrukTestleri(tt.Temel):
         t.kapat()
         t.bekle(30)
         self.assertEqual(t.durum()["plan"]["baslik"], "Sonraki")
+
+    def test_kesintiden_sonra_kendiliginden_surer_kullanici_durdurduysa_surmez(self):
+        t = self._kur()
+        with mock.patch.object(ta, "YENIDEN_SN", 0.2), \
+                mock.patch.object(ta.shutil, "disk_usage", side_effect=[mock.Mock(free=1e9)] + [mock.Mock(free=9e11)] * 500):
+            t.toplu_baslat("K", self.ADIMLAR, hedef="yeni")          # disk dolu: durur, sonra kendisi yeniden dener
+            for _ in range(200):
+                if t.durum()["plan"]["durum"] == "bitti":
+                    break
+                threading.Event().wait(0.1)
+        t.bekle(10)
+        self.assertEqual(self._durumlar(t), ["bitti", "bitti"])
+        # panel iş sürerken kapandı → açılınca sürer; kullanıcı durdurduysa sürmez
+        d = json.loads(t.yol.read_text(encoding="utf-8"))
+        d["plan"].update(durum="suruyor", eksik=0)
+        d["plan"]["adimlar"][1].update(durum="suruyor", tarandi=False)
+        t.yol.write_text(json.dumps(d), encoding="utf-8")
+        u = self._kur()
+        self.assertEqual((u.durum()["plan"]["durum"], u.durum()["plan"]["otomatik"]), ("durdu", True))
+        self.assertTrue(u.kendisi_devam())
+        u.bekle(30)
+        self.assertEqual(u.durum()["plan"]["durum"], "bitti")
+        self.assertFalse(u.kendisi_devam())
+        u.v["plan"].update(durum="durdu", otomatik=True)
+        u.durdur()
+        self.assertFalse(u.kendisi_devam())
 
     def test_disk_azsa_baslamadan_durur(self):
         t = self._kur()
@@ -201,7 +579,7 @@ class KuyrukTestleri(tt.Temel):
 
     def test_gecersiz_istek(self):
         t = self._kur()
-        for ek in ([], None, [{"baslik": ""}], [{"baslik": "x"}] * (ad.EN_COK_ADIM + 1)):
+        for ek in ([], None, [{"baslik": ""}], [{"baslik": f"x{i}"} for i in range(ad.EN_COK_ADIM + 1)]):
             with self.assertRaises(tp.ToplamaHatasi):
                 t.toplu_baslat("K", ek)
         with self.assertRaises(tp.ToplamaHatasi):
@@ -216,11 +594,32 @@ class HttpTestleri(tt.HttpTestleri):
         kod, y = self._post("/api/adimla", {"metin": "1. LQR kontrol\n2. MPC"})
         self.assertEqual((kod, [a["terimler"] for a in y["plan"]["adimlar"]]), (200, [["LQR"], ["MPC"]]))
         self.assertEqual(self._post("/api/adimla", {"metin": 3})[0], 409)
-        self.assertEqual(self._post("/api/adimla", {"metin": "- " + "ş" * 1700 + "\n- " + "x " * 40000})[0], 409)
+        self.assertEqual(self._post("/api/adimla", {"metin": "x" * (ad.EN_COK_METIN + 1)})[0], 409)
         kod, y = self._post("/api/toplama", {"islem": "toplu_baslat", "baslik": "T", "adimlar": y["plan"]["adimlar"]})
         self.assertEqual((kod, y["toplama"]["plan"]["hedef"], len(y["toplama"]["plan"]["adimlar"])), (200, "yeni", 2))
         self.srv.toplama.bekle(30)
         self.assertEqual(self._post("/api/toplama", {"islem": "toplu_devam"})[0], 409)
+
+    def _get(self, yol, anahtar=True):
+        r = urllib.request.Request(f"http://127.0.0.1:{self.srv.server_address[1]}{yol}",
+                                   headers={"X-Kovan-Anahtar": self.srv.anahtar} if anahtar else {})
+        try:
+            with urllib.request.urlopen(r, timeout=20) as c:
+                return c.status, c.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+
+    def test_liste_uclari(self):
+        t = self.srv.toplama = self._top(_llm)
+        self.assertEqual(self._get("/api/toplama/eserler")[0], 404)
+        t.toplu_baslat("T", [{"baslik": "L", "metin": "Grup: yaw damper, dutch roll"}], hedef="yeni")
+        t.bekle(30)
+        kod, g = self._get("/api/toplama/eserler?ara=yaw&sayfa=1")
+        self.assertEqual((kod, json.loads(g)["toplam"] > 0), (200, True))
+        for ek in ("?sayfa=-3", "?sayfa=x&terim=1;drop", "?durum=yok"):
+            self.assertEqual(self._get("/api/toplama/eserler" + ek)[0], 200)
+        self.assertEqual(json.loads(self._get("/api/toplama/terimler?ara=dutch")[1])["kayitlar"][0]["terim"], "dutch roll")
+        self.assertTrue(self._get("/api/toplama/liste.csv")[1].startswith("\ufeffAdım".encode("utf-8")))
 
 
 if __name__ == "__main__":

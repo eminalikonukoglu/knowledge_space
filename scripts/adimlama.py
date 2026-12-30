@@ -3,12 +3,14 @@
 
 - Yapılı metin (madde, numara, başlık, satır listesi) kurallarla bölünür: kullanıcının hiçbir maddesi kaybolmaz.
 - Düz uzun metin LLM ile bölünür; LLM yoksa paragraflara ayrılır.
-- `terimler`: metinde açıkça yazılı terimler (kısaltma, tırnak, parantez, model adı, Büyük Harfli İkili).
+- Terim listesi ("Grup: a, b, c" ya da alt alta kısa satırlar) grup grup adım olur; listedeki her terim korunur.
+- `terimler`: listedeki bütün terimler; liste değilse metinde açıkça yazılı olanlar (kısaltma, tırnak, parantez, model
+  adı, Büyük Harfli İkili).
 """
 import re
 
-EN_COK_ADIM = 100
-EN_COK_METIN = 60000
+EN_COK_ADIM = 5000            # yalnız belleği koruyan üst sınırlar; araştırma genişliğini kısıtlamazlar
+EN_COK_METIN = 2_000_000
 ADIM_KAR = 1800        # ayir() soruyu 2000 karakterde keser; uzun madde bölünür, kesilmez
 PARCA_KAR = 8000       # LLM'e tek seferde giden düz metin
 
@@ -76,7 +78,7 @@ def _maddeler(satirlar):
         else:
             dis.append(ham.strip())
         bos = False
-    if maddeler and serbest_bas:       # son maddeden sonra gelen ayrı paragraf maddenin değil, bütünün notudur
+    if maddeler and serbest_bas and not terim_gruplari("\n".join(maddeler[-1][serbest_bas:])):       # son maddeden sonra gelen ayrı paragraf maddenin değil, bütünün notudur
         dis += maddeler[-1][serbest_bas:]
         del maddeler[-1][serbest_bas:]
     return maddeler, "\n".join(dis)
@@ -95,9 +97,88 @@ def _bolumler(metin):
     return out
 
 
+# --------------------------------------------------------------------------- terim listeleri
+_ETIKET = re.compile(r"^(?P<ad>[^:]{1,200}?)\s*:\s+(?P<govde>\S.*)$")
+
+
+def _ogeler(s) -> list:
+    """Virgül/noktalı virgülle ayrılmış öğeler; parantez içindeki virgül bölmez."""
+    out, parca, derin = [], "", 0
+    for c in s:
+        derin = max(0, derin + (c in "([{") - (c in ")]}"))
+        if c in ",;" and not derin:
+            out.append(parca)
+            parca = ""
+        else:
+            parca += c
+    return [x for x in (_duz(re.sub(r"^\s*[-*•]\s+", "", o)).strip(" .") for o in out + [parca]) if x]
+
+
+def _kisa_mi(o) -> bool:
+    return 2 <= len(o) <= 90 and len(o.split()) <= 7
+
+
+def terim_gruplari(metin) -> list:
+    """[(grup adı, [terim, ...])]; metin terim listesi değilse []. Listedeki hiçbir terim atılmaz.
+
+    Tanınan biçimler: "Grup: a, b, c" · etiketsiz "a, b, c, d, e" · art arda en az 4 kısa satır.
+    """
+    grup, ust, ardisik, duz = [], "", [], 0
+
+    def bosalt():
+        nonlocal ardisik, duz
+        if len(ardisik) >= 4:
+            grup.append((ust, ardisik))
+        else:
+            duz += len(ardisik)
+        ardisik = []
+    for ham in str(metin or "").splitlines():
+        s = re.sub(r"^\s*[-*•]\s+", "", ham).strip()
+        if not s:
+            continue
+        m = _ETIKET.match(s)
+        o = _ogeler(m.group("govde") if m else s)
+        kisa = sum(map(_kisa_mi, o))
+        if len(o) >= (2 if m else 5) and kisa >= len(o) * 0.8 and not re.search(r"[?!]$", s):
+            bosalt()
+            grup.append((_duz(m.group("ad")) if m else "", o))
+        elif not m and len(o) == 1 and len(s) <= 110 and len(s.split()) <= 12 and not re.search(r"[.?!:]$", s):
+            ardisik.append(_duz(s))
+        else:
+            bosalt()
+            duz += 1
+    bosalt()
+    # Cümlelerden oluşan metinde tek tük virgüllü satır liste sayılmaz
+    return grup if grup and sum(len(t) for _, t in grup) >= 3 * duz else []
+
+
+def _gruplara_bol(adim) -> list:
+    """Terim listesi olan adım → grup başına bir adım ("Başlık › Grup: a, b, c"); uzun grup terim sınırından bölünür."""
+    satir = adim["metin"].split("\n")
+    ilk, govde = _duz(satir[0]), satir[1:]
+    if not govde or _ETIKET.match(ilk) and len(_ogeler(ilk)) > 1:      # başlık satırı yok: bütünü listedir
+        ilk, govde = "", satir
+    gruplar = terim_gruplari("\n".join(govde))
+    if not gruplar:
+        return []
+    out = []
+    for ad, terim in gruplar:
+        yol = " › ".join(x for x in (ilk, ad) if x) or adim["baslik"]
+        parca = [[]]
+        for t in terim:
+            if parca[-1] and len(", ".join(parca[-1] + [t])) + len(yol) > ADIM_KAR:
+                parca.append([])
+            parca[-1].append(t)
+        for i, p in enumerate(parca, 1):
+            b = yol.replace(":", " -")
+            out.append({"baslik": b[:200] + (f" ({i}/{len(parca)})" if len(parca) > 1 else ""),
+                        "metin": f"{b}: {', '.join(p)}", "liste": True})
+    return out
+
+
 def _uzun_bol(adim):
     """ADIM_KAR'dan uzun adımı satır/cümle sınırından böler (metin kaybolmaz)."""
-    if len(adim["metin"]) <= ADIM_KAR:
+    if adim.get("liste") or len(adim["metin"]) <= ADIM_KAR:
         return [adim]
     birim = []
     for s in adim["metin"].split("\n"):
@@ -208,7 +289,10 @@ def adimlara_bol(metin, sor=None) -> dict:
         baslik, baglam = baslik or b, ""
         yontem = yontem if adimlar else "llm" if llm else "paragraf"
         adimlar = ek + adimlar
-    adimlar = [x for a in adimlar for x in _uzun_bol({"baslik": a["baslik"] or "Adım", "metin": a["metin"]})]
+    bolunmus = []
+    for a in adimlar:
+        bolunmus += _gruplara_bol(a) or _uzun_bol({"baslik": a["baslik"] or "Adım", "metin": a["metin"]})
+    adimlar = [{"baslik": a["baslik"], "metin": a["metin"]} for a in bolunmus]
     tek, gor = [], set()
     for a in adimlar:
         k = re.sub(r"\W+", " ", a["metin"].lower()).strip()
@@ -219,7 +303,8 @@ def adimlara_bol(metin, sor=None) -> dict:
         raise ValueError("metinde araştırılacak bir adım bulunamadı")
     if len(tek) > EN_COK_ADIM:
         raise ValueError(f"{len(tek)} adım çıktı; en fazla {EN_COK_ADIM}. Metni bölüp ayrı ayrı gönderin")
-    return {"baslik": baslik or (kisa_baslik(baglam) if 0 < len(baglam) <= 200 else tek[0]["baslik"]),
+    return {"baslik": baslik or (kisa_baslik(baglam) if 0 < len(baglam) <= 200 and not any(terim_gruplari(a["metin"]) for a in tek)
+                                 else tek[0]["baslik"].split(" › ")[0]),
             "baglam": baglam, "adimlar": tek, "yontem": yontem}
 
 
@@ -229,9 +314,12 @@ _KISALTMA_DISI = {"VE", "VEYA", "YA", "DA", "DE", "İLE", "BU", "BİR", "PDF", "
 _PARANTEZ_DISI = re.compile(r"^(?:örn?|ör|yani|bkz|bknz|vb|vs|e\.g|i\.e|see|s|sayfa)\b\.?|^[\d\s.,%/-]+$", re.I)
 
 
-def terimler(metin, sinir: int = 12) -> list:
-    """Metinde açıkça yazılı teknik terimler, geçiş sırasıyla ve tekrarsız."""
+def terimler(metin, sinir=None) -> list:
+    """Terim listesindeki bütün terimler; liste değilse metinde açıkça yazılı teknik terimler. Geçiş sırasıyla, tekrarsız."""
     ham, bul = str(metin or ""), []
+    liste = [t for _, l in terim_gruplari(ham) for t in l]
+    if liste:
+        return list({t.lower(): t for t in reversed(liste)}.values())[::-1][:sinir]
 
     def ekle(m, t):
         t = re.sub(r"\s+", " ", t).strip(" .,;:-–'\"")

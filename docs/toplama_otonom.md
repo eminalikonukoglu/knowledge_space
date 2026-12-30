@@ -438,22 +438,36 @@ amaçlıdır → [lisans_bilgi_karari.md](lisans_bilgi_karari.md).
 
 ---
 
-## 12. Toplu araştırma kuyruğu (`adimlama.py`, `toplu_arastirma.py`)
+## 12. Toplu araştırma kuyruğu (`adimlama.py`, `toplu_arastirma.py`, `toplu_liste.py`)
 
-Sor'a uzun, maddeli ya da çok satırlı metin yazılınca metin adımlara bölünür; kullanıcı listeyi düzenleyip başlatır.
+Sor'a uzun, maddeli ya da çok satırlı metin (ör. yüzlerce anahtar kelimelik liste) yazılınca metin adımlara bölünür;
+kullanıcı listeyi düzenleyip başlatır. Terim, sorgu, eser, süre ve LLM kullanımında üst sınır yoktur.
 
-1. **Bölme** (`POST /api/adimla {"metin"}`, iş başlatmaz): numara/madde/başlık/satır listeleri kurallarla, düz metin
-   LLM ile (yoksa paragraflarla) bölünür. En çok 60.000 karakter ve 100 adım; aşarsa hata verir, sessizce kırpmaz.
-2. **Terim ayıklama ve genişletme** (`genislet`): kurallar metinde yazılı kısaltma, tırnak, parantez ve özel adları
-   bulur; LLM Türkçe/İngilizce karşılık, eş anlamlı ve alt konu sorguları üretir. LLM'in atladığı yazılı terim geri
-   eklenir. Sorgular konulara dönüşümlü dizilir (kaynak süresi dolarsa hiçbir konu aranmamış kalmaz).
-3. **Adım**: en çok 40 sorgu → eleme → bulunan başlıklardan en çok 12 yeni sorgu (ikinci tur) → `kullanim: acik`
-   eserlerden en çok 60'ı kendiliğinden iner (`KOVAN_TOPLU_ADIM_ESER`). Bütün adımlar aynı korpusa yazar.
-4. **Onay**: ötekiler (lisansı belirsiz, inmeyen, doğrulanamayan, 60 sınırını aşan) `toplu_bekleyen.json`'da birikir,
-   kuyruk bitince Bulunanlar'da onaya sunulur.
-5. **Dayanıklılık**: adım hatası kuyruğu durdurmaz; panel kapanırsa kuyruk `durdu` olur, `toplu_devam` süren adımı
-   baştan koşar ve hatalıları yeniden dener. Diskte 10 GB'tan az yer kalırsa durur. LLM yokken yazılı terimi de olmayan
-   adım uydurma sorgu yerine hata verir.
+1. **Bölme** (`POST /api/adimla {"metin"}`, iş başlatmaz): "Grup: a, b, c" satırları ve alt alta kısa satırlar terim listesi
+   sayılır, her grup bir adım olur ve listedeki her terim korunur. Öteki metinler numara/madde/başlık kurallarıyla ya da
+   LLM ile bölünür. `terim: {toplam, tekrar}` önizleme sayılarıdır.
+2. **Algılama**: genişletmeden önce bütün adımların bütün terimleri kuyruğa (SQLite) yazılır. Düz metinde terimleri LLM çıkarır.
+3. **Genişletme**: her terim LLM ile İngilizce ada, eş anlamlılara, yakın yöntemlere ve 6-10 sorguya açılır. LLM'in atladığı
+   terim tek başına yeniden sorulur; terimin yazıldığı hali de her durumda aranır. Site/konferans adları aranmaz (`atla`).
+4. **Tarama**: her kaynak kendi hızında kendi kuyruğunu işler, sorgu başına 50 sonuç ister. Cevap vermeyen ya da sınır koyan
+   (HTTP 429) kaynak ötekileri bekletmez; aralar uzatılarak yeniden denenir, indirme sürerken de aramaya devam eder.
+   Bulunanlar LLM ile elenir, doğrudan ilgili başlıklardan yeni sorgular türetilir (en çok 3 tur, doyunca durur).
+5. **İndirme**: `kullanim: acik` eserler uygunluk sırasıyla iner; arXiv lisansı indirmeden önce okunur (3 sn arayla).
+   Kalanlar (lisansı belirsiz, inmeyen, doğrulanamayan) kuyruk bitince onaya sunulur.
 
-Komutlar (`POST /api/toplama`): `toplu_baslat {baslik, adimlar, baglam, hedef}`, `toplu_devam`, `toplu_cikar {id}`.
-Başka araştırma varsa toplu iş sıraya girer; `durum().plan` adım adım sayıları verir. Testler: `test_toplu_arastirma.py`.
+**Tekrarlar** üç düzeyde birleşir (`toplu_liste.py`):
+- Terim: büyük/küçük harf, tire, çoğul eki ve parantezdeki kısaltma fark etmez (`TTT` = `Test-Time Training (TTT)`); `QuIP`
+  ile `QuIP#` ayrı kalır. Sonraki adımdaki terim `tekrar` olur, sonuçlarını asıl terimden gösterir.
+- Sorgu: kelime sırası fark etmez; aynı sorgu bir kaynağa bir kez sorulur.
+- Eser: başlık, arXiv numarası, DOI ve dosya adresi; indirilen dosyada SHA-256. Aynı adlı ama yazarı başka eser ayrı kalır.
+
+**Dayanıklılık**: her sorgunun sonucu sorguyla aynı işlemde yazılır (`outputs/collecting/toplu/<id>.sqlite`). Panel ya da
+bilgisayar kapanırsa kuyruk `durdu` olur; `toplu_devam` cevabı alınmış sorguyu yinelemez, inmiş eseri yeniden indirmez. LLM,
+internet ya da indirme sunucuları kesilirse önce beklenir, düzelmezse kuyruk nedenini yazıp durur ve hiçbir eser "inmedi"
+diye harcanmaz. Kesinti yüzünden duran kuyruk 10 dakikada bir ve panel açılınca kendiliğinden sürer; kullanıcının
+durdurduğu kuyruk "Devam et" ile sürer. Diskte 10 GB'tan az yer kalırsa durur. Aynı liste ikinci kez kuyruğa alınmaz.
+
+Komutlar (`POST /api/toplama`): `toplu_baslat {baslik, adimlar, baglam, hedef}`, `toplu_devam` (bitmiş kuyrukta cevapsız kalan
+aramaları tamamlar), `toplu_cikar {id}`, `indir {idler: [...] | "tumu"}`. Liste: `GET /api/toplama/eserler?durum&adim&ara&terim&sayfa`,
+`GET /api/toplama/terimler?adim&ara&sayfa`, `GET /api/toplama/liste.csv`. `durum().plan` yalnız sayıları verir; `bulunanlar` boştur.
+Başka araştırma varsa toplu iş sıraya girer. Testler: `test_toplu_arastirma.py`.
