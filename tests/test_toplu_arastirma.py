@@ -608,7 +608,7 @@ class KuyrukTestleri(tt.Temel):
         t.bekle(60)
         self.assertTrue(istem)
         for m in istem:
-            self.assertIn("ARAŞTIRMA: Uçuş", m)
+            self.assertNotIn("ARAŞTIRMA:", m)
             self.assertTrue("yaw damper" in m.split("KAYITLAR")[0] and "dutch roll" in m.split("KAYITLAR")[0])
         self.assertEqual(t.durum()["plan"]["eleme"] if "eleme" in t.durum()["plan"] else t.v["plan"]["eleme"], ta.ELEME)
 

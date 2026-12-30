@@ -474,7 +474,9 @@ Başka araştırma varsa toplu iş sıraya girer. Testler: `test_toplu_arastirma
 
 ## Eleme, kaynaklar ve hız (30 Ara 2026, ikinci güncelleme)
 
-- **Eleme bütün araştırmaya göre:** eser, onu ilk bulan adımın değil planın bütün adımlarının terimlerine göre puanlanır.
+- **Eleme bütün araştırmaya göre:** eser, onu ilk bulan adımın değil planın bütün adımlarının terimlerine göre puanlanır ve
+  modelden her kaydın puanı istenir. "İlgisizleri yazma" denince panelin hızlı modeli doğrudan konudaki 133 eserin 71'ini
+  buluyordu; her kayda puan istenip listenin başlığı istemden çıkarılınca 129-132'sini buluyor (350 eserlik örnek, ölçü: daha güçlü modelin kararları).
   Eski kuralla "Konu dışı" sayılanlar, inmeyenler ve önceki sürümün seçtikleri bir kez yeniden puanlanır
   (`Liste.yeniden_ele`; planda `eleme` sürümü yazılır). Eklenen ve kontrol bekleyen eserlere dokunulmaz.
 - **Dosyası aramada gelmeyen kaynaklar (`toplama_acik.py`):** PubMed (künye ve lisans Europe PMC'den), OSF ön baskıları,

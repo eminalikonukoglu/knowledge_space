@@ -256,7 +256,7 @@ class Liste:
         with self._bag() as c:
             c.execute(f"DELETE FROM sorulan WHERE sayi=0 AND kaynak IN ({_soru(len(kaynaklar))})", list(kaynaklar))
             return c.execute("UPDATE eser SET durum='ham', puan=0, indir=0, veri=json_set(veri, '$.durum', 'ham', '$.puan', 0, '$.not', '') "
-                             "WHERE (durum='elendi' AND json_extract(veri, '$.not')='Konu dışı') OR durum='elle' "
+                             "WHERE (durum='elendi' AND json_extract(veri, '$.not')='Konu dışı') OR durum='elle' OR (durum='aday' AND puan>3) "
                              "OR (durum='aday' AND json_extract(veri, '$.sorgu') LIKE ?)", (onceki + " %",)).rowcount
 
     def kaynak_sayilari(self) -> dict:

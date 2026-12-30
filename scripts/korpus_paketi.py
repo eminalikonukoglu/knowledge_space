@@ -66,6 +66,13 @@ if str(_SCRIPT_DIZINI) not in sys.path:
 
 import tasinabilir_paket as tp  # noqa: E402
 import lexical_indeks as lexical  # noqa: E402
+from kaynak_veri import replace_dayanikli  # noqa: E402
+
+
+def _tasi(kaynak, hedef):
+    """Yeni yazılan klasörü Windows'ta virüs tarayıcısı bir an açık tutabilir (WinError 5): ~10 sn boyunca yeniden denenir."""
+    replace_dayanikli(kaynak, hedef, (0.1, 0.3, 1, 2, 3, 4, 0))
+
 
 FORMAT = "kovan-korpus/1"
 GENERATOR = "korpus_paketi.py"
@@ -844,14 +851,14 @@ def korpus_uret(space, kapsam: str = KAPSAM_VARSAYILAN, hedef=None, sessiz: bool
         if eski.exists():
             shutil.rmtree(eski, ignore_errors=True)
         if son_hedef.exists():
-            os.rename(son_hedef, eski)
+            _tasi(son_hedef, eski)
         try:
-            os.rename(tmp_hedef, son_hedef)
+            _tasi(tmp_hedef, son_hedef)
         except OSError:
             if eski.exists() and not son_hedef.exists():
                 os.rename(eski, son_hedef)
             raise
-        os.replace(tmp_zip, zip_yolu)
+        _tasi(tmp_zip, zip_yolu)
         if eski.exists():
             shutil.rmtree(eski, ignore_errors=True)
         _pycache_temizle(son_hedef)

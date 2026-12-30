@@ -35,7 +35,7 @@ EN_COK_MOLA = 5              # başka iş kalmadıysa cevap vermeyen kaynaktan b
 EN_AZ_ARA = 1.0              # binlerce sorguda bir kaynağa en sık istek aralığı (sn)
 BOS_SORGU = 100              # bu kadar sorguda hiç eser vermeyen kaynak bırakılır
 YALNIZ_ANA = ("DataCite",)   # her cevabı 15-20 sn süren kaynak: yalnız terimlerin kendisi aranır, genişletmeler aranmaz
-ELEME = 2                    # eleme kuralının sürümü: eserler bütün araştırma konularına göre puanlanır
+ELEME = 3                    # eleme kuralının sürümü: bütün araştırma konularına göre, her kayda ayrı puan
 EN_COK_HIZ = 60.0            # hız sınırı koyan kaynağa en seyrek istek aralığı (sn)
 ARXIV_ARA = 3.0              # arXiv'in istediği istek aralığı (sn)
 LLM_MOLA = (5, 30, 120, 300) # yapay zekâ cevap vermezse beklenen süreler (sn); sonra kuyruk durur, hiçbir şey kaybolmaz
@@ -580,10 +580,10 @@ class TopluArastirma:
             self._otonom_baslat()
 
     def _eleme_yenile(self, p, l):
-        """Eserleri yalnız bulundukları adıma göre eleyen sürümden kalan liste bir kez yeniden puanlanır."""
+        """Eleme kuralı değiştiyse önceki kuralla elenen eserler bir kez yeniden puanlanır."""
         if p.get("eleme") == ELEME:
             return
-        n = l.yeniden_ele([k[0] for k in toplama_acik.KAYNAKLAR], p["id"])
+        n = l.yeniden_ele([] if p.get("eleme") else [k[0] for k in toplama_acik.KAYNAKLAR], p["id"])
         with self._kilit:
             p["eleme"] = ELEME
             for a in p["adimlar"]:              # taranmış adımın yeni eserleri de inmeli, düzelen kaynaklar yeniden aranmalı
@@ -960,7 +960,8 @@ class TopluArastirma:
             ham = l.ham(a["id"], sinir or 400)
             if not ham:
                 break
-            self._puanla(ham, konu=p["baslik"], konular="herhangi biri yeter\n" + konular, bitti=bitti, sor=self._sor_dayanikli)
+            # listenin başlığı verilmez: ilk adımın adıdır, model ötekilerin konularını onunla ölçüp eler
+            self._puanla(ham, konu="", konular=konular, bitti=bitti, sor=self._sor_dayanikli)
             if sinir:
                 return
         if not self._dur.is_set():
