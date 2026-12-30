@@ -975,7 +975,7 @@ def _korpuslar(space) -> list:
 def petek_listesi(space) -> list:
     """Korpus seçicinin seçenekleri: [{"slug" (klasör adı), "baslik", "eser" (aranabilen), "hazirlanan"}], ada göre.
 
-    Metne çevrilen eser ancak dizini yazılınca aranabilir; o zamana kadar "hazırlanan" sayılır.
+    Arama korpusun ortak dizinini (_all) okur: ondan sonra dizinlenmiş eser henüz aranamaz, "hazırlanan" sayılır.
     """
     try:
         import korpus_paketi as kk
@@ -983,7 +983,8 @@ def petek_listesi(space) -> list:
         for p in kk.korpus_petekleri(space):
             c, d = p / "cleaned", p / "index" / "vector"
             cevrilen = {x.name for x in c.iterdir() if x.is_dir()} if c.is_dir() else set()
-            aranan = cevrilen & {x.name[:-4] for x in d.glob("*.npy")}
+            yazim = {x.name[:-4]: x.stat().st_mtime for x in os.scandir(d) if x.name.endswith(".npy")} if d.is_dir() else {}
+            aranan = {s for s in cevrilen if s in yazim and yazim[s] <= yazim.get("_all", 0)}
             out.append({"slug": p.name, "baslik": kk._slug_baslik(p)[1] or p.name,
                         "eser": len(aranan), "hazirlanan": len(cevrilen) - len(aranan)})
         return sorted(out, key=lambda x: x["baslik"].lower())

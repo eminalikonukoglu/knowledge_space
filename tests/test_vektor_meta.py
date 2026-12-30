@@ -624,6 +624,17 @@ class TestH12HataVeEskiAllKorunur(unittest.TestCase):
         (self.idxd / "_all.meta.jsonl").write_text('{"book":"eski","p0":1,"p1":1,"text":"eski"}\n', encoding="utf-8")
         return (self.idxd / "_all.npy").read_bytes(), (self.idxd / "_all.meta.jsonl").read_bytes()
 
+    def test_metindeki_satir_ayirici_karakter_indeksi_durdurmaz(self):
+        # U+2028/U+2029/U+0085: str.splitlines bunlarda da böler, meta satırı npy'den fazla görünürdü
+        _md_yaz(self.clean, "ayirici", [(1, "A" * 200 + "\u2028" + "B" * 100 + "\u2029" + "C" * 100 + "\u0085" + "D" * 50)])
+        for _ in range(2):              # ilk yazım ve hazır dizinin yeniden okunması
+            oz, out = _sessiz(BVI._indeksle, SahteModel(), self.idxd, self.clean, self.tmp, rapor=False)
+            self.assertEqual((oz["hatalar"], oz["all_yazildi"]), ([], True), out)
+        with open(self.idxd / "_all.meta.jsonl", encoding="utf-8") as f:
+            satir = [json.loads(x) for x in f]
+        self.assertEqual(len(satir), oz["all_satir"])
+        self.assertIn("\u2028", satir[0]["text"])
+
     def test_encode_hatasi_hatalar_listesine_all_korunur(self):
         _md_yaz(self.clean, "iyi-kitap", [(1, "I" * 400)])
         _md_yaz(self.clean, "bozuk-kitap", [(1, "B" * 400)])

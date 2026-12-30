@@ -83,7 +83,7 @@ def _eski_meta_oku(met: Path, beklenen_satir: int):
         met = Path(met)
         if not met.is_file():
             return None
-        lines = met.read_text(encoding="utf-8").splitlines()
+        lines = bvi.jsonl_satirlari(met.read_text(encoding="utf-8"))
     except Exception:
         return None
     if len(lines) != int(beklenen_satir):
@@ -238,7 +238,7 @@ def isle(space, kuru_kosu: bool = False) -> dict:
     all_oncesi = 0
     try:
         if all_meta_yolu.is_file():
-            all_oncesi = len(all_meta_yolu.read_text(encoding="utf-8").splitlines())
+            all_oncesi = len(bvi.jsonl_satirlari(all_meta_yolu.read_text(encoding="utf-8")))
     except Exception:
         all_oncesi = 0
     rapor["satirlar"] = {

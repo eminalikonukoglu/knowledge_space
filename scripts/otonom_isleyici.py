@@ -36,6 +36,7 @@ from pathlib import Path
 
 SURUM = "1.1"
 VARSAYILAN_POLL = 5.0
+TUR_BASINA = 150        # bir turda işlenen eser: binlerce eserlik kuyrukta da eserler tur tur aranabilir olsun
 KOMUT_ZAMAN_ASIMI = {"grind": 3 * 3600, "pack": 900, "korpus": 1800}
 # Öğütücünün bir turda tamamlaması beklenen aşamalar (grind_status.json'daki "status" hariç)
 ASAMA_SIRASI = ("intake", "verify", "convert", "vector", "graph", "norm", "cards", "pack")
@@ -129,21 +130,20 @@ def pid_alive(pid) -> bool:
         return False
 
 
-def bekleyen_say(inbox: Path) -> int:
-    """Panelin _kuyruk sayımıyla aynı: '_' veya '.' ile başlamayan öğeler."""
+def bekleyen_adlar(inbox: Path) -> set:
+    """inbox'ta işlenmeyi bekleyen öğelerin adları ('_' veya '.' ile başlayanlar sayılmaz)."""
     inbox = Path(inbox)
     if not inbox.is_dir():
-        return 0
-    n = 0
+        return set()
     try:
-        for p in inbox.iterdir():
-            if p.name.startswith(("_", ".")):
-                continue
-            if p.is_dir() or p.is_file():
-                n += 1
+        return {p.name for p in inbox.iterdir() if not p.name.startswith(("_", ".")) and (p.is_dir() or p.is_file())}
     except OSError:
-        return 0
-    return n
+        return set()
+
+
+def bekleyen_say(inbox: Path) -> int:
+    """Panelin _kuyruk sayımıyla aynı: '_' veya '.' ile başlamayan öğeler."""
+    return len(bekleyen_adlar(inbox))
 
 
 def grinder_calisiyor(space: Path) -> bool:
@@ -517,17 +517,19 @@ class OtonomIsleyici:
             self._guncelle(aktif=True, son_durum="suruyor", asama="grind", son_hata=None, bekleme_sn=0,
                            adimlar=adimlar, baslangic=_simdi())
             self._olay("basladi", bekleyen=bekleyen, sorgu=self.v.get("sorgu"), sebep=sebep or ("inbox" if bekleyen else "zorla"))
-            # 1) grind (inbox'ta ilerleme oldukça en çok 2 ek tur)
+            # 1) grind (inbox'ta ilerleme oldukça en çok 2 ek tur). İndirme sürerken inbox'a yeni eser gelmesi hata
+            #    değildir: yalnız turun başında duran öğelerin hiçbiri alınmadıysa işlenemeyen öğe var demektir.
             ilk_bekleyen = bekleyen
-            grind_rc, grind_not, tur = 0, "", 0
+            grind_rc, kalan, ilerledi, tur = 0, 0, False, 0
             while tur < 3:
                 tur += 1
+                basta = bekleyen_adlar(inbox)
                 self._guncelle(asama="grind")
                 # --stage-timeout: KOVAN_OTONOM_GRIND_TIMEOUT içerideki aşama (özellikle convert) sınırını da
                 # uzatsın; aksi halde dış süreç beklemesi artırılsa bile grind 10800 sn'de kesiliyordu.
                 komut = [self.python, str(self.scripts_dir / "kovan_grind.py"), "--space", str(self.space),
                          "--inbox", str(inbox), "--once",
-                         "--stage-timeout", str(int(_zaman_asimi("grind")))]
+                         "--stage-timeout", str(int(_zaman_asimi("grind"))), "--intake-en-cok", str(TUR_BASINA)]
                 # S-7: yarım kalmış turda yalnız eksik aşamalar koşar (eksik yoksa komut değişmez).
                 # status: grind_status.json bu koşudan sonra da yazılsın (yoksa yarım tur algısı sürer).
                 eksik = eksik_asamalar(self.space)
@@ -542,19 +544,18 @@ class OtonomIsleyici:
                                     "not": self._kisa(err or out)}
                 if rc != 0:
                     break
-                simdi_bekleyen = bekleyen_say(inbox)
-                if simdi_bekleyen <= 0:
+                simdi = bekleyen_adlar(inbox)
+                alir = not eksik or "intake" in eksik   # yalnız eksik aşamaları koşan tur inbox'a bakmaz
+                if alir and basta and basta <= simdi:   # hiçbiri alınmadı: döngüye girme
+                    kalan = len(basta)
                     break
-                if simdi_bekleyen >= bekleyen and tur == 1:
-                    # ilk turda hiç ilerleme yok: döngüye girme
-                    adimlar["grind"]["not"] = self._kisa(f"inbox'ta {simdi_bekleyen} öğe kaldı; ilerleme yok")
+                ilerledi = ilerledi or not basta <= simdi
+                if not simdi or not basta:
                     break
-                bekleyen = simdi_bekleyen
             if grind_rc != 0:
                 self._hata_isle("grind", adimlar["grind"]["not"])
                 self._son_tur_yaz(t0, adimlar, "hata")
                 return {"tamam": False, "asama": "grind", "adimlar": adimlar, "hata": adimlar["grind"]["not"]}
-            kalan = bekleyen_say(inbox)
             if kalan > 0:
                 not_ = f"inbox'ta {kalan} öğe işlenmeden kaldı"
                 adimlar["grind"]["durum"] = "hata"
@@ -563,7 +564,7 @@ class OtonomIsleyici:
             # 2) pack + korpus: tur ilerlediyse kısmi kalsa bile üretilir (Paylaş/Korpus turun
             #    işlediklerini görsün); hiç ilerlemeyen turda (inbox'ta aynı öğeler duruyor) çalışmaz.
             #    --eksikleri-atla: henüz işlenmemiş (sıradaki) açık eserler korpusu engellemez.
-            if self.otomatik_korpus and (kalan == 0 or ilk_bekleyen == 0 or kalan < ilk_bekleyen):
+            if self.otomatik_korpus and (kalan == 0 or ilk_bekleyen == 0 or ilerledi):
                 hata = self._pack_korpus(adimlar)
                 if hata:
                     self._hata_isle("korpus", hata)

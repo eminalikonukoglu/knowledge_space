@@ -5,6 +5,7 @@ import re
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -255,6 +256,12 @@ class KuyrukTestleri(tt.Temel):
             return iter([dict(e) for e in self.eserler])
         return self._top(llm, ara=ara or varsayilan)
 
+    def _bekle(self, kosul, sn=20):
+        son = time.monotonic() + sn
+        while not kosul():
+            self.assertLess(time.monotonic(), son, "beklenen durum oluşmadı")
+            time.sleep(0.02)
+
     def _durumlar(self, t):
         return [a["durum"] for a in t.durum()["plan"]["adimlar"]]
 
@@ -502,6 +509,73 @@ class KuyrukTestleri(tt.Temel):
         d = t.durum()
         self.assertEqual((d["plan"]["durum"], d["plan"]["sayilar"]), ("durdu", {"aday": 200}))
         self.assertIn(ta.INDIRME_YOK, [o["metin"] for o in d["gunluk"]])
+
+    def _yavas_tarama(self, t, acik):
+        """İkinci kaynak `acik` olana dek aramada bekler: tarama sürüyor sayılır."""
+        def ikinci(s, g):
+            acik.wait(20)
+            return iter([])
+        t.kaynaklar = t.kaynaklar + [("Yavaş", "Makale", ikinci, ("ntrs.nasa.gov",), 0)]
+
+    def test_tarama_surerken_en_uygunlar_iner(self):
+        acik, t = threading.Event(), self._kur()
+        self._yavas_tarama(t, acik)
+        with mock.patch.multiple(ta, ERKEN_ARA=0.02, ELE_ESIK=1):
+            t.toplu_baslat("K", self.ADIMLAR, hedef="yeni")
+            self._bekle(lambda: (t.durum()["plan"]["sayilar"] or {}).get("teslim"))
+            d = t.durum()
+            self.assertEqual((d["plan"]["asama"], d["plan"]["durum"]), ("tarama", "suruyor"))
+            self.assertEqual(d["aktif"]["adimlar"]["indirme"]["not"], "tarama sürerken")
+            self.assertTrue(any((self.sp.parent / d["plan"]["petek"] / "inbox").iterdir()))      # işleyici çalışmaya başlayabilir
+            acik.set()
+            t.bekle(60)
+        self.assertEqual(self._durumlar(t), ["bitti", "bitti"])
+        ad = [p.name for p in (self.sp.parent / t.durum()["plan"]["petek"] / "inbox").iterdir()]
+        self.assertEqual(len(ad), t.durum()["plan"]["sayilar"]["teslim"])                        # hiçbiri iki kez inmedi
+
+    def test_isleme_kuyrugu_doluyken_erken_inmez(self):
+        acik, t = threading.Event(), self._kur()
+        self._yavas_tarama(t, acik)
+        (self.sp / "inbox").mkdir()
+        (self.sp / "inbox" / "bekleyen.pdf").write_bytes(b"x")
+        with mock.patch.multiple(ta, ERKEN_ARA=0.02, ELE_ESIK=1), mock.patch.object(ta, "ERKEN_KUYRUK", 1):
+            t.toplu_baslat("K", self.ADIMLAR, hedef="petek")
+            self._bekle(lambda: (t.durum()["plan"]["sayilar"] or {}).get("aday"))
+            time.sleep(0.3)
+            self.assertFalse(t.durum()["plan"]["sayilar"].get("teslim"))
+            acik.set()
+            t.bekle(60)
+        self.assertGreater(t.durum()["plan"]["sayilar"]["teslim"], 0)
+
+    def test_tarama_surerken_inmeyen_eser_sonra_yeniden_denenir(self):
+        acik, t, kapali = threading.Event(), self._kur(), [True]
+        self._yavas_tarama(t, acik)
+        asil, deneme = t._indir_fn, []
+
+        def indir(url, hedef):
+            deneme.append(url)
+            return (False, "HTTP 503") if kapali[0] else asil(url, hedef)
+        t._indir_fn = indir
+        with mock.patch.multiple(ta, ERKEN_ARA=0.02, ELE_ESIK=1):
+            t.toplu_baslat("K", self.ADIMLAR, hedef="yeni")
+            self._bekle(lambda: (t.durum()["plan"]["sayilar"] or {}).get("elle"))
+            time.sleep(0.5)
+            self.assertEqual(len(deneme), len(set(deneme)))   # aynı eser tarama boyunca tekrar tekrar denenmez
+            kapali[0] = False
+            acik.set()
+            t.bekle(60)
+        s = t.durum()["plan"]["sayilar"]
+        self.assertGreater(s["teslim"], 0)
+        self.assertFalse(any(x.get("erken") for x in t._liste().onay_bekleyen()))
+
+    def test_ani_kapanmada_erken_inmeyen_kaybolmaz(self):
+        l = tl.Liste(self.sp / "l.sqlite")
+        l.sonuc_yaz("K", "s", "1", [tt._eser(1, "Yaw Damper"), tt._eser(2, "Dutch Roll")])
+        a, b = l.ham("1", 9)
+        l.guncelle([{**a, "durum": "elle", "erken": True, "not": "HTTP 503"}, {**b, "durum": "elle", "not": "HTTP 404"}])
+        l.sifirla()
+        self.assertEqual(l.say(), {"aday": 1, "elle": 1})
+        self.assertEqual([x["eser"] for x in l.indirilecek(None, -1)], ["Yaw Damper"])
 
     def test_hic_sonuc_vermeyen_kaynak_birakilir(self):
         bos = []
@@ -771,6 +845,12 @@ class KuyrukTestleri(tt.Temel):
 
 class HttpTestleri(tt.HttpTestleri):
     test_komutlar = test_hedefsiz_istek_yeni_korpus_ister = test_korpus_secimi = test_yabanci_site_reddedilir = None
+
+    def setUp(self):
+        super().setUp()
+        y = mock.patch.object(ta, "EN_AZ_ARA", 0.0)      # her arama 1 sn beklemesin: yük altında süre aşılıyordu
+        y.start()
+        self.addCleanup(y.stop)
 
     def test_adimla_ve_baslat(self):
         self.srv.toplama = self._top(_llm)

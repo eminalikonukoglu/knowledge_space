@@ -315,9 +315,9 @@ class Liste:
                 self._koy(c, a.get("n") or km.norm(a["eser"]), None, a)
 
     def sifirla(self, kitaplik=()):
-        """Yarıda kesilen indirmeler yeniden sıraya girer; kesintiden hemen önce kitaplığa girmiş olan bir daha inmez."""
-        self.guncelle([{**a, "durum": "teslim" if km.norm(a["eser"]) in kitaplik else "aday"}
-                       for a in self._sec("durum='indiriliyor'")])
+        """Yarıda kesilen indirmeler ve tarama sürerken inmeyenler yeniden sıraya girer; kitaplığa girmiş olan bir daha inmez."""
+        self.guncelle([{**a, "durum": "teslim" if km.norm(a["eser"]) in kitaplik else "aday", "erken": False, "not": ""}
+                       for a in self._sec("durum='indiriliyor' OR (durum='elle' AND json_extract(veri, '$.erken'))")])
 
     # ---- okuma
     def _sec(self, kos, ar=(), sinir=-1) -> list:
@@ -333,7 +333,9 @@ class Liste:
             return {r[0] for r in c.execute("SELECT DISTINCT adim FROM eser WHERE durum='ham'")}
 
     def indirilecek(self, adim, sinir) -> list:
-        return self._sec("adim=? AND durum='aday' AND indir=1", (adim,), sinir)
+        """Kendiliğinden inecek eserler, en uygunu önce; `adim` None ise bütün adımlardan."""
+        kos, ar = ("adim=? AND ", (adim,)) if adim is not None else ("", ())
+        return self._sec(kos + "durum='aday' AND indir=1", ar, sinir)
 
     def dogrudan(self, adim) -> list:
         """Doğrudan konudaki (puan 3) eserlerin adları; ikinci tur sorguları bunlardan türetilir."""

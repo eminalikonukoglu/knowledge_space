@@ -4019,7 +4019,7 @@ def _jsonl_kitap_guncelle(yol: Path, book: str, yeni) -> None:
     mevcut = []
     if yol.is_file():
         try:
-            for ln in yol.read_text(encoding="utf-8", errors="replace").splitlines():
+            for ln in yol.read_text(encoding="utf-8", errors="replace").split("\n"):   # splitlines U+2028'de de boler
                 ln = ln.strip()
                 if not ln:
                     continue

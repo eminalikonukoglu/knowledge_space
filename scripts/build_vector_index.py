@@ -115,6 +115,16 @@ def atomik_kaydet_npy(path: Path, arr):
             pass
 
 
+def jsonl_satirlari(metin: str) -> list:
+    """JSONL metninin satirlari, yalniz satir sonundan bolunur.
+
+    str.splitlines() metnin icindeki U+2028, U+2029 ve U+0085'te de boler: tek bir boyle karakter satir sayisini bozup
+    butun korpusun _all indeksini durduruyordu.
+    """
+    satirlar = metin.split("\n")
+    return satirlar[:-1] if satirlar[-1] == "" else satirlar
+
+
 def jsonl_metni(satirlar) -> str:
     """Satir listesini (dict ya da hazir JSON metni) satir sonlu JSONL metnine cevirir."""
     out = []
@@ -313,7 +323,7 @@ def _sembol_oku(md_dir: Path) -> dict:
     if not p.is_file():
         return out
     try:
-        satirlar = p.read_text(encoding="utf-8", errors="replace").splitlines()
+        satirlar = jsonl_satirlari(p.read_text(encoding="utf-8", errors="replace"))
     except OSError:
         return out
     for ln in satirlar:
@@ -687,7 +697,7 @@ def _indeksle(model, idxd: Path, clean: Path, root: Path | None = None, yenile=(
 
         # meta satirlarini diskten oku ve dogrula (hizalama kaymaz)
         try:
-            met_lines = met.read_text(encoding="utf-8").splitlines()
+            met_lines = jsonl_satirlari(met.read_text(encoding="utf-8"))
         except Exception as e:
             msg = f"meta okunamadi: {e} -> kitap _all'a alinmadi"
             print(f"[{bi}/{len(books)}] HATA: {slug}: {msg}", flush=True)

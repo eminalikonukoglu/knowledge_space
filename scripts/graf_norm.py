@@ -349,7 +349,7 @@ def safe_jsonl(path, dosya_adi=None):
         return [], []
     raw = path.read_bytes().decode("utf-8", errors="replace")
     ok, bad, h_satirlari = [], [], []
-    for no, ln in enumerate(raw.splitlines(), 1):
+    for no, ln in enumerate(raw.replace("\r\n", "\n").split("\n"), 1):      # splitlines metin içi U+2028'de de böler
         if not ln.strip():
             continue
         try:

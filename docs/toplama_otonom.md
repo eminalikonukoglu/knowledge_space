@@ -453,6 +453,8 @@ kullanıcı listeyi düzenleyip başlatır. Terim, sorgu, eser, süre ve LLM kul
    (HTTP 429) kaynak ötekileri bekletmez; aralar uzatılarak yeniden denenir, indirme sürerken de aramaya devam eder.
    Bulunanlar LLM ile elenir, doğrudan ilgili başlıklardan yeni sorgular türetilir (en çok 3 tur, doyunca durur).
 5. **İndirme**: `kullanim: acik` eserler uygunluk sırasıyla iner; arXiv lisansı indirmeden önce okunur (3 sn arayla).
+   Tarama saatler sürdüğünden en uygun eserler tarama sürerken de iner; korpusun `inbox`'ında 300 eser beklerken durur
+   (arXiv sırası taramaya kalır). Bu sırada inmeyenler tarama bitince yeniden denenir.
    Kalanlar (lisansı belirsiz, inmeyen, doğrulanamayan) kuyruk bitince onaya sunulur.
 
 **Tekrarlar** üç düzeyde birleşir (`toplu_liste.py`):
@@ -460,6 +462,11 @@ kullanıcı listeyi düzenleyip başlatır. Terim, sorgu, eser, süre ve LLM kul
   ile `QuIP#` ayrı kalır. Sonraki adımdaki terim `tekrar` olur, sonuçlarını asıl terimden gösterir.
 - Sorgu: kelime sırası fark etmez; aynı sorgu bir kaynağa bir kez sorulur.
 - Eser: başlık, arXiv numarası, DOI ve dosya adresi; indirilen dosyada SHA-256. Aynı adlı ama yazarı başka eser ayrı kalır.
+
+**İşleme turları**: işleyici bir turda inbox'tan en çok 150 eser alır (`otonom_isleyici.TUR_BASINA`, `kovan_grind
+--intake-en-cok N`), en eski gelen önce; böylece binlerce eserlik kuyrukta da eserler tur tur aranabilir olur. Tur sürerken
+yeni eser gelmesi hata sayılmaz. Paneldeki "eser" sayısı ortak dizine (`index/vector/_all`) girmiş, yani gerçekten aranabilen
+eserdir; kalanı "hazırlanıyor" görünür.
 
 **Dayanıklılık**: her sorgunun sonucu sorguyla aynı işlemde yazılır (`outputs/collecting/toplu/<id>.sqlite`). Panel ya da
 bilgisayar kapanırsa kuyruk `durdu` olur; `toplu_devam` cevabı alınmış sorguyu yinelemez, inmiş eseri yeniden indirmez. LLM,

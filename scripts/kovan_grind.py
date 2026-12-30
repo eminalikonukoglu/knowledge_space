@@ -191,6 +191,34 @@ def unique_dest(folder: Path, name: str) -> Path:
         i += 1
 
 
+def raw_ozetleri(space: Path, raw: Path) -> dict:
+    """{sha256: dosya adi}. Boyutu ve degisme zamani ayni kalan dosya yeniden okunmaz.
+
+    Binlerce PDF'li korpusta her tur butun dosyalari bastan okumak tur basina onlarca GB demekti.
+    """
+    yol = space / "outputs" / "logs" / "raw_ozet.json"
+    eski = load_json(yol, {})
+    eski = eski if isinstance(eski, dict) else {}
+    yeni, out = {}, {}
+    for p in sorted(raw.iterdir()):
+        try:
+            if not p.is_file():
+                continue
+            st, k = p.stat(), eski.get(p.name)
+            ayni = isinstance(k, list) and len(k) == 3 and k[:2] == [st.st_size, st.st_mtime_ns]
+            sha = k[2] if ayni else sha256_file(p)
+        except OSError:
+            continue
+        yeni[p.name] = [st.st_size, st.st_mtime_ns, sha]
+        out.setdefault(sha, p.name)
+    if yeni != eski:
+        try:
+            atomic_write_json(yol, yeni)
+        except OSError:                 # onbellek yazilamadiysa sonraki tur yeniden okur
+            pass
+    return out
+
+
 def move_file(src: Path, dst: Path) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(src), str(dst))
@@ -1280,6 +1308,16 @@ def stage_intake(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
         log.write("intake: inbox bos", tag)
         return {"ok": True, "rc": 0, "note": "bos", "error": False}
 
+    sinir, bekleyen = int(getattr(ctx.args, "intake_en_cok", 0) or 0), 0
+    if sinir and len(files) > sinir:        # once en eski gelen; kalan inbox'ta sonraki turu bekler
+        def geldi(p):
+            try:
+                return p.stat().st_mtime
+            except OSError:
+                return 0.0
+        bekleyen = len(files) - sinir
+        files = sorted(files, key=geldi)[:sinir]
+
     space = ctx.space
     raw = space / "sources" / "raw"
     onkontrol = raw / "rejected" / "on_kontrol"
@@ -1307,6 +1345,8 @@ def stage_intake(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
         log.write(f"intake: {len(files)} dosya + {len(repo_dirs)} repo klasoru bulundu", tag)
     else:
         log.write(f"intake: {len(files)} dosya bulundu", tag)
+    if bekleyen:
+        log.write(f"intake: {bekleyen} dosya sonraki tura kaldi (tur basina en cok {sinir})", tag)
 
     def reddet(src: Path, neden: str, gizli: bool = False) -> None:
         hedef = gizli_dir if gizli else onkontrol
@@ -1531,13 +1571,7 @@ def stage_intake(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
 
             digest = sha256_file(src)
             if known_hashes is None:
-                known_hashes = {}
-                for p in sorted(raw.iterdir()):
-                    if p.is_file():
-                        try:
-                            known_hashes.setdefault(sha256_file(p), p.name)
-                        except OSError:
-                            pass
+                known_hashes = raw_ozetleri(space, raw)
                 log.write(f"intake: mevcut {len(known_hashes)} dosya ozeti tarandi", tag)
 
             if digest in known_hashes:
@@ -2026,6 +2060,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--convert-parca", type=int, default=40,
                     help="convert: bekleyen PDF'leri en fazla N'lik parcalarla isle "
                          "(varsayilan 40; 0 = tek cagri/eski davranis)")
+    ap.add_argument("--intake-en-cok", type=int, default=0,
+                    help="intake: bir turda inbox'tan en cok N dosya al, kalani sonraki tura birak "
+                         "(varsayilan 0 = hepsi)")
     ap.add_argument("--allow-partial", action="store_true",
                     help="eski davranis: bir asama ok=False olsa bile cikis kodu 0 dondur")
     return ap.parse_args(argv)

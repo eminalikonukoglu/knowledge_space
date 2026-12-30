@@ -376,7 +376,7 @@ def jsonl_oku(yol: Path) -> list[Kayit]:
     p = Path(yol)
     if not p.is_file():
         return out
-    for satir in p.read_text(encoding="utf-8").splitlines():
+    for satir in p.read_text(encoding="utf-8").split("\n"):      # splitlines metin içi U+2028'de de böler
         satir = satir.strip()
         if not satir:
             continue

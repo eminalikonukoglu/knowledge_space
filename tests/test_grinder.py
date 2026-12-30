@@ -593,6 +593,34 @@ class IntakeTests(GrinderTestBase):
         self.assertEqual(raws, [name, "yeni.pdf"])
         self.assertTrue((inbox / "_kopyalar" / "yeni2.pdf").is_file())
 
+    def test_intake_en_cok_eskiden_yeniye_alir_kalani_birakir(self):
+        space = self.new_space()
+        inbox = space / "inbox"
+        for i, ad in enumerate(("c", "a", "b")):            # geliş sırası: c, a, b
+            (inbox / f"{ad}.txt").write_text(f"metin {ad}", encoding="utf-8")
+            os.utime(inbox / f"{ad}.txt", (1000 + i, 1000 + i))
+        rc, out = self.run_inproc(space, "--once", "--stages", "intake,status", "--intake-en-cok", "2")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([p.name for p in inbox.iterdir() if p.is_file()], ["b.txt"])
+        self.assertIn("1 dosya sonraki tura kaldi", read_log(space))
+        self.run_inproc(space, "--once", "--stages", "intake,status", "--intake-en-cok", "2")
+        self.assertEqual(sorted(p.name for p in (space / "sources" / "raw").iterdir() if p.is_file()), ["a.txt", "b.txt", "c.txt"])
+
+    def test_degismeyen_raw_dosyasi_yeniden_okunmaz(self):
+        space, mod = self.new_space(), load_grind()
+        raw = space / "sources" / "raw"
+        raw.mkdir(parents=True, exist_ok=True)
+        (raw / "a.txt").write_text("bir", encoding="utf-8")
+        (raw / "b.txt").write_text("iki", encoding="utf-8")
+        ilk, asil, okunan = mod.raw_ozetleri(space, raw), mod.sha256_file, []
+        mod.sha256_file = lambda p: (okunan.append(p.name), asil(p))[1]
+        self.addCleanup(setattr, mod, "sha256_file", asil)
+        self.assertEqual((mod.raw_ozetleri(space, raw), okunan), (ilk, []))
+        (raw / "b.txt").write_text("değişti", encoding="utf-8")
+        yeni = mod.raw_ozetleri(space, raw)
+        self.assertEqual((okunan, sorted(yeni.values())), (["b.txt"], ["a.txt", "b.txt"]))
+        self.assertEqual(yeni[asil(raw / "b.txt")], "b.txt")
+
     def test_name_collision_gets_suffix(self):
         space = self.new_space()
         raw = space / "sources" / "raw"

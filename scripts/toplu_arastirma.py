@@ -4,7 +4,8 @@
 1. Algılama: önce bütün adımların bütün terimleri çıkarılıp kuyruğa yazılır; aynı terim iki adımda geçiyorsa birleşir.
 2. Genişletme: kuyruktaki her terim LLM ile eş anlamlılara, yakın yöntemlere ve sorgulara açılır; aynı sorgu bir kez aranır.
 3. Tarama: her sorgu bütün kaynaklarda aranır, bulunanlar elenir, doğrudan ilgili eserlerden yeni sorgular türetilir.
-4. İndirme: açık lisanslı eserler uygunluk sırasıyla iner. Kalanlar (lisansı belirsiz, inmeyen, doğrulanamayan) onaya sunulur.
+4. İndirme: açık lisanslı eserler uygunluk sırasıyla iner; tarama sürerken de korpusun işleme kuyruğu boşaldıkça en
+   uygunlar iner. Kalanlar (lisansı belirsiz, inmeyen, doğrulanamayan) onaya sunulur.
 
 Sorgu, eser, süre ve LLM kullanımında üst sınır yoktur; yalnız kaynakların istek aralığına ve boş diske uyulur.
 Terimler, sorgular ve eserler `outputs/collecting/toplu/<id>.sqlite` içindedir (toplu_liste.py); adımların durumu
@@ -42,8 +43,13 @@ LLM_MOLA = (5, 30, 120, 300) # yapay zekâ cevap vermezse beklenen süreler (sn)
 KAYNAK_YOK = "Kaynaklara ulaşılamıyor; internet bağlantısı gelince kaldığı yerden devam edin"
 INDIRME_YOK = "İndirme sunucuları cevap vermiyor; bağlantı gelince kaldığı yerden devam edin"
 LLM_YOK = "Yapay zekâ cevap vermiyor; bağlantı gelince kaldığı yerden devam edin"
+LISANS_YOK = "Lisansı okunamadı"
 YENIDEN_SN = 600             # kesinti yüzünden duran kuyruk bu kadar sonra kendiliğinden yeniden dener (sn)
 EN_AZ_DISK_GB = 10
+ELE_ESIK = 200               # kaynaklar aranırken bu kadar eser birikince puanlanır
+ERKEN_PARCA = 60             # tarama sürerken bir seferde indirilen eser
+ERKEN_KUYRUK = 300           # korpusta bu kadar eser işlenmeyi bekliyorken tarama sırasında indirilmez (arXiv sırası taramaya kalsın)
+ERKEN_ARA = 5.0              # tarama sürerken indirilecek eser var mı diye bakma aralığı (sn)
 
 _TERIM_ISTEM = (
     "Bir teknik kitaplık için kaynak taraması yapılacak. Aşağıdaki ADIM'da geçen her teknik terimi, yöntemi, kısaltmayı ve "
@@ -573,6 +579,8 @@ class TopluArastirma:
         finally:
             for t in getattr(self, "_serit_is", []):
                 t.join(60)
+            if getattr(self, "_erken_is", None) is not None:      # başlayan indirme biter, yenisi başlamaz
+                self._erken_is.join()
             self.v["adaylar"] = []
             l.sifirla(self._kitaplik()[0])
             l.kapat()
@@ -795,13 +803,15 @@ class TopluArastirma:
         self._seritler = [_Serit(k, l, sorgular, ana) for k in self.kaynaklar]
         self._serit_is = [threading.Thread(target=self._serit_kos, args=(x, l, var), daemon=True, name=f"bal-ara-{x.ad}")
                           for x in self._seritler]
+        self._erken_is = threading.Thread(target=self._erken_indir, args=(l,), daemon=True, name="bal-erken-indir")
         self._arama_yaz()
-        for t in self._serit_is:
+        for t in (*self._serit_is, self._erken_is):
             t.start()
         try:
             self._her_adim(p, "bekliyor", "tarama", lambda a: self._adim_tara(p, l, a))
         finally:
             self._serit_bitti.set()
+        self._erken_is.join()                   # iki indirme havuzu aynı anda koşmaz
 
     def _serit_kos(self, x, l, var):
         yerel.ayarla(PLAN_SORGU_BASINA, kati=True)
@@ -884,7 +894,7 @@ class TopluArastirma:
             if not saglam and all(x.kapali or x.mola >= EN_COK_MOLA for x in self._seritler):
                 raise KuyrukDur(KAYNAK_YOK)
             ham = {ad: d.get("ham", 0) for ad, d in l.say_adim().items()}
-            dolu = next((x for x in self.v["plan"]["adimlar"] if ham.get(x["id"], 0) >= 200), None)
+            dolu = next((x for x in self.v["plan"]["adimlar"] if ham.get(x["id"], 0) >= ELE_ESIK), None)
             if dolu:
                 self._ele(l, dolu, 400)
             else:
@@ -925,7 +935,7 @@ class TopluArastirma:
         while not self._dur.is_set():
             canli, ham = any(t.is_alive() for t in self._serit_is), l.say_adim()
             for a in p["adimlar"]:
-                if ham.get(a["id"], {}).get("ham", 0) >= (200 if canli else 1):
+                if ham.get(a["id"], {}).get("ham", 0) >= (ELE_ESIK if canli else 1):
                     self._ele(l, a)
             if not canli:
                 break
@@ -1001,7 +1011,38 @@ class TopluArastirma:
                 self._dur.wait(bekle)
             self._arxiv_son = time.monotonic()
 
-    def _plan_havuz(self, sec, onayli=False, ikinci=False):
+    def _erken_indir(self, l):
+        """Tarama sürerken en uygun eserleri indirir: tarama saatler sürer, korpusun işleyicisi bu sürede boş durmasın.
+
+        Buradaki sorun taramayı durdurmaz. İnmeyenler `erken` diye işaretlenir; tarama bitince sırası gelen adımla yeniden denenir.
+        """
+        from otonom_isleyici import bekleyen_say
+        basladi, bos = False, 0
+        try:
+            while not (self._dur.is_set() or self._serit_bitti.is_set()):
+                petek = self._hedef()
+                dolu = petek is not None and bekleyen_say(petek / "inbox") >= ERKEN_KUYRUK
+                sec = [] if dolu else l.indirilecek(None, ERKEN_PARCA)
+                if not sec:
+                    self._serit_bitti.wait(ERKEN_ARA)
+                    continue
+                if not basladi:
+                    basladi = True
+                    self._bildir("Tarama sürerken en uygun eserler indirilmeye başladı")
+                self._plan_havuz(sec, erken=True)
+                inmeyen = [c for c in sec if c["durum"] == "elle" or c.get("not") == LISANS_YOK]
+                l.guncelle([{**c, "durum": "elle", "erken": True} for c in inmeyen])
+                bos = bos + 1 if len(sec) >= 10 and len(inmeyen) == len(sec) else 0
+                if bos >= 3:                      # sunucular cevap vermiyor: ara verip sıradakilerle sürer
+                    bos = 0
+                    self._serit_bitti.wait(MOLA[-1])
+        except Exception as e:
+            if not self._dur.is_set():
+                self._bildir(f"İndirme tarama bitince sürecek: {_metin(str(e), 120) or type(e).__name__}")
+        finally:
+            l.sifirla(self._kitaplik()[0])
+
+    def _plan_havuz(self, sec, onayli=False, ikinci=False, erken=False):
         """Seçilen eserleri parça parça indirir; her eserin sonucu hemen listeye yazılır. İnmeyenler bir kez daha denenir."""
         from toplama import lisans_arxiv
         l, shalar, say, top = self._liste(), self._kitaplik()[1], {"n": 0, "teslim": 0}, len(sec)
@@ -1016,7 +1057,7 @@ class TopluArastirma:
                         c["lisans"], c["kullanim"] = lisans_arxiv(c["sayfa_url"], self._getir)
                         c["lisans_bakildi"] = True
                     except Exception:
-                        c.update(durum="aday", lisans_bakildi=ikinci, **{"not": "Lisansı okunamadı"})
+                        c.update(durum="aday", lisans_bakildi=ikinci, **{"not": LISANS_YOK})
                         if not onayli:
                             return False             # ikinci geçişte yeniden bakılır
                 if c["kullanim"] != "acik" and not onayli:
@@ -1031,6 +1072,14 @@ class TopluArastirma:
                 say["n"] += 1
                 say["teslim"] += c["durum"] == "teslim"
                 l.guncelle([c])
+
+        def ilerle():
+            if erken:                             # parça parça iner: parçanın değil araştırmanın toplamı gösterilir
+                self._ilerle("indirme", "tarama sürerken")
+            else:
+                self._ilerle("indirme", f"{min(say['n'], top)} / {top}")
+            self._ilerle("dogrulama", "")
+            self._ilerle("teslim", f"{l.say().get('teslim', 0) if erken else say['teslim']} eser")
         tek = ikinci or onayli                    # zaten inmemiş eserler: hepsinin inmemesi kesinti sayılmaz
         bos = []                                  # hiçbir eseri inmeyen ardışık parçalar
         for i in range(0, top, 60):
@@ -1044,9 +1093,7 @@ class TopluArastirma:
                         c.update(durum="indiriliyor", **{"not": ""})
                     self.v["adaylar"] = parca
                 l.guncelle(parca)
-                self._indir_havuz(parca, shalar, lambda: (self._ilerle("indirme", f"{min(say['n'], top)} / {top}"),
-                                                          self._ilerle("dogrulama", ""),
-                                                          self._ilerle("teslim", f"{say['teslim']} eser")), hazirla, bitti)
+                self._indir_havuz(parca, shalar, ilerle, hazirla, bitti)
                 if self._dur.is_set() or tek or len(parca) < 10 or any(c["durum"] != "elle" for c in parca):
                     bos = []
                     break
@@ -1059,7 +1106,7 @@ class TopluArastirma:
                     raise KuyrukDur(INDIRME_YOK)
         with self._kilit:
             self.v["adaylar"] = []
-        inmeyen = [] if ikinci else [c for c in sec if c["durum"] == "elle" or (c["durum"] == "aday" and c["not"] == "Lisansı okunamadı")]
+        inmeyen = [] if ikinci or erken else [c for c in sec if c["durum"] == "elle" or (c["durum"] == "aday" and c["not"] == LISANS_YOK)]
         if inmeyen and not self._dur.wait(60 if len(inmeyen) > 10 else 1):       # çoğu inmediyse sunucu dinlensin
             self._plan_havuz(inmeyen, onayli, ikinci=True)
 

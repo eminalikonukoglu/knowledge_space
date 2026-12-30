@@ -474,7 +474,7 @@ class YarimKalanTest(Temel):
         self.assertEqual((d["son_durum"], d["adimlar"]["korpus"]["durum"]), ("kismi", "bitti"))
         self.assertGreater(d["bekleme_sn"], 0)
 
-    def test_zorla_turda_gelen_yeni_ogeler_kismi_ama_korpus_tazelenir(self):
+    def test_zorla_turda_gelen_yeni_ogeler_hata_degildir_korpus_tazelenir(self):
         # "yarim" kurtarma turu gibi: inbox boşken zorla tur; tur sırasında yeni öğeler gelir.
         self._durum_yaz({"intake": {"ok": True}, "verify": {"ok": True}})
 
@@ -488,12 +488,45 @@ class YarimKalanTest(Temel):
         self.calistirici.davranis = {"kovan_grind.py": grind, "korpus_paketi.py": self._korpus_zip_uret}
         o = self._isleyici()
         r = o.tek_tur(zorla=True, sebep="yarim")
-        self.assertFalse(r["tamam"])
-        self.assertIn("inbox'ta 1 öğe işlenmeden kaldı", r["hata"])
+        self.assertTrue(r["tamam"], r)
         self.assertEqual([c["ad"] for c in self.calistirici.cagrilar],
                          ["kovan_grind.py", "space_pack.py", "korpus_paketi.py"])
         d = o.durum()
-        self.assertEqual((d["son_durum"], d["adimlar"]["korpus"]["durum"]), ("kismi", "bitti"))
+        self.assertEqual((d["son_durum"], d["ardisik_hata"], d["adimlar"]["korpus"]["durum"]), ("bitti", 0, "bitti"))
+
+    def test_indirme_surerken_gelenler_hata_sayilmaz(self):
+        # her turda bir öğe işlenir, iki yenisi gelir: kuyruk büyür ama tıkanma yoktur
+        self._dosya("0.pdf")
+        say = {"n": 0}
+
+        def grind(_k):
+            min(self.inbox.iterdir()).unlink()
+            for _ in range(2):
+                say["n"] += 1
+                self._dosya(f"{say['n']}.pdf")
+            return (0, "ok", "")
+        self.calistirici.davranis = {"kovan_grind.py": grind, "korpus_paketi.py": self._korpus_zip_uret}
+        o = self._isleyici()
+        r = o.tek_tur()
+        self.assertTrue(r["tamam"], r)
+        self.assertEqual((r["adimlar"]["grind"]["tur"], o.durum()["ardisik_hata"]), (3, 0))
+        k = self.calistirici.cagrilar[0]["komut"]
+        self.assertEqual(k[k.index("--intake-en-cok") + 1], str(oi.TUR_BASINA))
+
+    def test_eksik_asama_turu_inboxa_bakmadigi_icin_tikanma_sayilmaz(self):
+        self._dosya("a.pdf")
+        self._durum_yaz({a: {"ok": a != "vector"} for a in oi.ASAMA_SIRASI})
+
+        def grind(k):
+            if "--stages" in k:
+                self._tam_yap()
+            else:
+                (self.inbox / "a.pdf").unlink()
+            return (0, "ok", "")
+        self.calistirici.davranis = {"kovan_grind.py": grind, "korpus_paketi.py": self._korpus_zip_uret}
+        r = self._isleyici().tek_tur()
+        self.assertTrue(r["tamam"], r)
+        self.assertEqual(r["adimlar"]["grind"]["tur"], 2)
 
     def test_korpus_hatasi_sonrasi_grind_tekrarlanmadan_pack_korpus_yeniden_denenir(self):
         # Grind tamam (grind_status temiz); yalnız korpus doğrulaması hata vermiş: geri çekilme dolunca

@@ -999,6 +999,12 @@ class HttpTestleri(Temel):
         for ad in ("a", "_all", "silinmis"):              # b metne çevrildi ama dizini yok: henüz aranamaz
             (self.sp / "index" / "vector" / f"{ad}.npy").write_bytes(b"")
         self.assertEqual({p["slug"]: (p["eser"], p["hazirlanan"]) for p in kp.petek_listesi(self.sp)}, {"petek": (1, 1), "diger": (0, 0)})
+        v = self.sp / "index" / "vector"                  # b dizinlendi ama ortak dizin (_all) yazılamadı: hâlâ aranamaz
+        (v / "b.npy").write_bytes(b"")
+        os.utime(v / "b.npy", (4e9, 4e9))
+        self.assertEqual([(p["eser"], p["hazirlanan"]) for p in kp.petek_listesi(self.sp) if p["slug"] == "petek"], [(1, 1)])
+        os.utime(v / "_all.npy", (4e9, 4e9))
+        self.assertEqual([(p["eser"], p["hazirlanan"]) for p in kp.petek_listesi(self.sp) if p["slug"] == "petek"], [(2, 0)])
         self.assertEqual(self._post("/api/petek", {"slug": "yok"})[0], 404)
         self.assertEqual(self._post("/api/petek", {"slug": "../diger"})[0], 404)
         self.assertEqual(self._post("/api/petek", {"slug": "diger"}), (200, {"ok": True, "petek": "diger"}))
