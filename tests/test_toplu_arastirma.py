@@ -481,6 +481,10 @@ class KuyrukTestleri(tt.Temel):
         e = tt._eser(1, "Cooking for Winter")
         self.assertFalse(ta._deginiyor(e, "PonderNet halting"))
         self.assertTrue(ta._deginiyor({**e, "ozet": "We study halting"}, "PonderNet halting"))
+        k = {**e, "site": "Wikisource", "ozet": "an adaptive division of time"}
+        self.assertFalse(ta._deginiyor(k, "adaptive computation time"))
+        self.assertTrue(ta._deginiyor({**k, "site": "HAL"}, "adaptive computation time"))
+        self.assertFalse(ta._deginiyor({**k, "site": "HAL", "ozet": "sometimes"}, "computation time"))
         self.assertTrue(ta._deginiyor({**e, "site": "HuggingFace"}, "PonderNet"))
 
     def test_adim_hatasi_kuyrugu_durdurmaz_yeniden_denenir(self):

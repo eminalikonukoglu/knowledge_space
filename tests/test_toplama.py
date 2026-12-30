@@ -127,6 +127,10 @@ class AkisTestleri(Temel):
         son = {k: v["durum"] for k, v in self._tara(self._top(llm=None)).items()}
         self.assertEqual((son["Yaw Damper Design"], son["Bridge Damper"]), ("aday", "elendi"))
 
+    def test_llm_hicbirini_uygun_bulmazsa_kelime_eslemesine_dusulmez(self):
+        for cevap in ("{}", '{"tamam": 1}'):
+            self.assertEqual({v["durum"] for v in self._tara(self._top(llm=cevap)).values()}, {"elendi"}, cevap)
+
     def test_sira_ve_kapat(self):
         t = self._top()
         self._tara(t)

@@ -130,15 +130,17 @@ def _neden(e) -> str:
 
 
 def _deginiyor(c, sorgu) -> bool:
-    """Eserin adı ya da özeti sorgunun bir kelimesine değiniyor mu; tam metinde geçen rastgele sonuçlar elemeye gitmez.
+    """Eserin adı ya da özeti sorgunun kelimelerine değiniyor mu; tam metinde geçen rastgele sonuçlar elemeye gitmez.
 
+    Kelimelerin yarısı yeter; edebiyat ve ansiklopedi arşivlerinde (Wikisource, Gutenberg) hepsi aranır.
     HuggingFace anlamca aradığı, arXiv her kelimeyi kendisi şart koştuğu için süzülmez.
     """
     if c["site"] in tl.ARXIV:
         return True
-    metin = tl.sorgu_anahtari(f"{c['eser']} {c.get('ozet') or ''}")
+    metin = set(tl.sorgu_anahtari(f"{c['eser']} {c.get('ozet') or ''}").split())
     k = [x for x in tl.sorgu_anahtari(sorgu).split() if len(x) > 3 or re.search(r"\d", x)]
-    return not k or any(x in metin for x in k)
+    gereken = len(k) if c["site"].startswith(("Wikisource", "Gutendex")) else (len(k) + 1) // 2
+    return sum(x in metin for x in k) >= gereken
 
 
 class _Serit:
