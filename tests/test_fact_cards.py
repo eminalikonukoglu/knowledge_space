@@ -377,8 +377,13 @@ class TestSaveVectors(unittest.TestCase):
             E = rng.standard_normal((7, 16)).astype(np.float32)
             E /= np.linalg.norm(E, axis=1, keepdims=True)
             out = tmp / "cards.npy"
-            ret = BFC.save_card_vectors(out, E)
-            self.assertEqual(ret.dtype, np.float16)
+            kartlar = [{"text": f"kart {i}"} for i in range(7)]
+            eski = {f"kart {i}": i for i in range(7) if i not in (2, 5)}       # 2 ve 5 yeni gömüldü
+            with mock.patch.object(BFC, "KAYIT_BLOK", 3):
+                nan = BFC.kartlari_kaydet(tmp, kartlar, eski, E.astype(np.float16), [2, 5], E[[2, 5]])
+            self.assertEqual(nan, 0)
+            self.assertEqual([json.loads(s) for s in (tmp / "cards.jsonl").read_text(encoding="utf-8").splitlines()], kartlar)
+            self.assertEqual(out.read_bytes()[128:], E.astype(np.float16).tobytes())
             self.assertEqual(out.stat().st_size, 7 * 16 * 2 + 128)   # npy basligi 128 bayt
             L = np.load(out, mmap_mode="r")
             self.assertEqual(L.dtype, np.float16)
@@ -414,7 +419,7 @@ class TestMainLimitCli(unittest.TestCase):
 
 
 class TestAskKovanCardCompat(unittest.TestCase):
-    """ask_kovan._card_sims / _cards_data / retrieve_cards: float16 npy + esik 0.05 (model yuklemeden)."""
+    """ask_kovan._cards_data / retrieve_cards: float16 npy + esik 0.05 (model yuklemeden)."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="kovan_ak_cards_"))
@@ -424,25 +429,16 @@ class TestAskKovanCardCompat(unittest.TestCase):
         AK.CARDSD, AK._CARDS, AK.emb_model, AK.rerank_model = self._saved
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def test_card_sims_float16_matches_float32_chunked(self):
-        rng = np.random.default_rng(1)
-        n, d = 13, 8
-        E32 = rng.standard_normal((n, d)).astype(np.float32)
-        E32 /= np.linalg.norm(E32, axis=1, keepdims=True)
-        qv = rng.standard_normal(d).astype(np.float32)
-        qv /= np.linalg.norm(qv)
-        np.save(self.tmp / "cards.npy", E32.astype(np.float16))
-        E = np.load(self.tmp / "cards.npy", mmap_mode="r")
-        self.assertEqual(E.dtype, np.float16)
-        sims = AK._card_sims(E, qv, chunk=4)          # blok siniri 13'e tam bolunmez (4+4+4+1)
-        self.assertEqual(sims.dtype, np.float32)
-        self.assertEqual(sims.shape, (n,))
-        expected = np.asarray(E, dtype=np.float32) @ qv
-        np.testing.assert_allclose(sims, expected, rtol=0, atol=1e-6)
-        # eski float32 npy de ayni yoldan calisir
-        np.save(self.tmp / "cards32.npy", E32)
-        E32m = np.load(self.tmp / "cards32.npy", mmap_mode="r")
-        np.testing.assert_allclose(AK._card_sims(E32m, qv, chunk=5), E32 @ qv, rtol=0, atol=1e-6)
+    def test_kart_dosyasi_yenilenince_ve_uyusmayinca(self):
+        """Soru sorulduktan sonra dosya kilitli kalmaz; yeni kartlar görülür; uyuşmayan çift kart vermez."""
+        AK.CARDSD, AK._CARDS = self._write_cards(np.float16), None
+        self._fake_models({"card zero": 0.8, "card one": 0.7, "card two": 0.6, "yeni": 0.9})
+        self.assertEqual(AK.retrieve_cards("soru")[0][0]["name"], "Kart sifir")
+        BFC.kartlari_kaydet(AK.CARDSD, [{"name": "Yeni kart", "books": "b", "text": "yeni"}], {}, None, [0],
+                            np.array([[1.0, 0.0, 0.0, 0.0]], dtype=np.float32))
+        self.assertEqual([m["name"] for m, _s in AK.retrieve_cards("soru")], ["Yeni kart"])
+        np.save(AK.CARDSD / "cards.npy", np.eye(4, dtype=np.float16))
+        self.assertEqual(AK.retrieve_cards("soru"), [])
 
     def _write_cards(self, dtype):
         fc = self.tmp / "fact_cards"

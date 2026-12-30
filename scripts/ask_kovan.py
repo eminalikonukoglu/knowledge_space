@@ -38,6 +38,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kovan_paths as kp
+import vektor_dosya as vd
 
 ROOT = kp.space_root()
 IDXD = ROOT / "index" / "vector"
@@ -47,8 +48,7 @@ CARDSD = ROOT / "index" / "fact_cards"
 # model yuklenirken acik hata verilir.
 MODEL_EMB = kp.resolve_model_dir(kp.MODEL_EMB_REPO, default=None)
 MODEL_RR = None  # ilklemede bulunur (kp.reranker_model_dir)
-_CARDS = None     # (embeddings, meta) tembel yuklenir
-_CARD_SIM_CHUNK = 8192  # cards.npy (float16 mmap) benzerlik hesabi: blok blok float32'ye cevrilir
+_CARDS = None     # (dosya imzasi, vektorler, satirlar) tembel yuklenir
 
 # Prompt baglam butcesi (6. tur, P0-1): tam metin meta artik 500 kar degil; LLM'e giden baglam
 # chunk basina ~1800 kar ile sinirlanir ve toplam tahmini token (kar/4) hedef/sert tavanla korunur.
@@ -602,19 +602,28 @@ def _indeks_anahtari():
 
 
 def indeks_yukle():
-    """(E, meta) vektor indeksi; surec boyunca bellekte tutulur, dosyalar degisince yeniden okunur."""
+    """(vd.KucukVektor, vd.JsonSatirlari); surec boyunca bellekte tutulur, dosyalar degisince yeniden okunur."""
     anahtar = _indeks_anahtari()
     if _INDEKS["anahtar"] == anahtar:
         return _INDEKS["E"], _INDEKS["meta"]
     _INDEKS.update(anahtar=None, E=None, meta=None)   # eskisini once birak (iki kopya tutma)
-    E = np.load(IDXD / "_all.npy")
-    with open(IDXD / "_all.meta.jsonl", encoding="utf-8") as f:
-        meta = [json.loads(l) for l in f if l.strip()]
-    if len(meta) != int(E.shape[0]):
-        raise ValueError(f"_all.meta.jsonl satir sayisi ({len(meta)}) != _all.npy satir sayisi ({E.shape[0]})")
-    if _indeks_anahtari() == anahtar:                 # okurken degistiyse onbellege alma
-        _INDEKS.update(anahtar=anahtar, E=E, meta=meta)
+    E, meta = vd.KucukVektor(IDXD / "_all.npy"), vd.JsonSatirlari(IDXD / "_all.meta.jsonl", "book")
+    if _indeks_anahtari() != anahtar:
+        raise vd.DosyaDegisti("indeks okunurken yenilendi")
+    if len(meta) != len(E):
+        raise ValueError(f"_all.meta.jsonl satir sayisi ({len(meta)}) != _all.npy satir sayisi ({len(E)})")
+    _INDEKS.update(anahtar=anahtar, E=E, meta=meta)
     return E, meta
+
+
+def _yenilendiyse_tekrar(ara):
+    """Dosyalar arama sirasinda yenilendiyse yenileriyle bastan arar."""
+    for _ in range(3):
+        try:
+            return ara()
+        except vd.DosyaDegisti:
+            time.sleep(1.0)
+    return ara()
 
 
 def retrieve(q, top_k=None, cand=None):
@@ -627,54 +636,34 @@ def retrieve(q, top_k=None, cand=None):
     if top_k is None:
         top_k = ayarlar()["top_k"]
     cand = aday_sayisi(cand)
-    E, meta = indeks_yukle()
-    m = emb_model()
-    qv = m.encode([q], normalize_embeddings=True).astype(np.float32)[0]
-    sims = E @ qv
+    qv = emb_model().encode([q], normalize_embeddings=True).astype(np.float32)[0]
     dis = kullanilamaz_eserler()
-    sira = np.argsort(-sims)
-    if dis:
-        top = [int(i) for i in sira if str(meta[int(i)].get("book") or "").strip() not in dis][:cand]
-    else:
-        top = sira[:cand]
-    rr = rerank_model()
-    texts = [meta[i]["text"] for i in top]
-    scores = rerank_puanla(rr, q, texts)
+
+    def ara():
+        E, meta = indeks_yukle()
+        return meta.oku(E.yakin(qv, cand, meta.maske(lambda ad: ad not in dis) if dis else None))
+
+    adaylar = _yenilendiyse_tekrar(ara)
+    scores = rerank_puanla(rerank_model(), q, [m["text"] for m in adaylar])
     order = np.argsort(-np.asarray(scores))[:top_k]
-    return [(meta[top[i]], float(scores[i])) for i in order]
+    return [(adaylar[i], float(scores[i])) for i in order]
 
 
 def _cards_data():
-    """Kaldıraç 3: fact-card indeksi (cards.npy + cards.jsonl) — yoksa None.
-
-    cards.npy float16 (veya eski float32) olabilir; mmap ile okunur, satır sırası cards.jsonl ile aynıdır.
-    """
+    """Kaldıraç 3: fact-card indeksi (cards.npy + cards.jsonl); yoksa ya da iki dosya uyuşmuyorsa (None, None)."""
     global _CARDS
-    if _CARDS is None:
-        npy = CARDSD / "cards.npy"
-        js = CARDSD / "cards.jsonl"
-        if not (npy.exists() and js.exists()):
-            _CARDS = (None, None)
-        else:
-            E = np.load(npy, mmap_mode="r")
-            with open(js, encoding="utf-8") as f:
-                meta = [json.loads(l) for l in f]
-            _CARDS = (E, meta)
-    return _CARDS
-
-
-def _card_sims(E, qv, chunk=_CARD_SIM_CHUNK):
-    """E (n×d, mmap; float16/float32) @ qv (float32) → float32 benzerlik vektoru.
-
-    Blok blok float32'ye çevrilir: float16 mmap tümüyle belleğe yüklenmez, matmul float32'de yapılır.
-    """
-    n = int(E.shape[0])
-    out = np.empty(n, dtype=np.float32)
-    step = max(1, int(chunk))
-    for s in range(0, n, step):
-        blk = np.asarray(E[s:s + step], dtype=np.float32)
-        out[s:s + blk.shape[0]] = blk @ qv
-    return out
+    npy, js = CARDSD / "cards.npy", CARDSD / "cards.jsonl"
+    if not (npy.exists() and js.exists()):
+        return None, None
+    anahtar = [(str(p), p.stat().st_mtime_ns, p.stat().st_size) for p in (npy, js)]
+    if _CARDS is None or _CARDS[0] != anahtar:
+        _CARDS = None
+        E, meta = vd.KucukVektor(npy), vd.JsonSatirlari(js, "books")
+        if len(E) != len(meta):         # yanlış kartı göstermektense kartsız cevap
+            print(f"UYARI: bilgi kartlari uyusmuyor ({len(meta)} satir, {len(E)} vektor); kartsiz devam", file=sys.stderr)
+            return None, None
+        _CARDS = (anahtar, E, meta)
+    return _CARDS[1:]
 
 
 def retrieve_cards(q, top_k=3, cand=12, esik=0.05):
@@ -683,23 +672,23 @@ def retrieve_cards(q, top_k=3, cand=12, esik=0.05):
     Varsayilan kapsam tum: kart elenmez. KOVAN_CEVAP_KAPSAM=acik-only iken kimlikler.json'da
     kisisel/belirsiz isaretli kitaplara dayanan kartlar elenir.
     """
-    E, meta = _cards_data()
-    if E is None:
+    if _yenilendiyse_tekrar(_cards_data)[0] is None:
         return []
-    m = emb_model()
-    qv = m.encode([q], normalize_embeddings=True).astype(np.float32)[0]
-    sims = _card_sims(E, qv)
+    qv = emb_model().encode([q], normalize_embeddings=True).astype(np.float32)[0]
     dis = kullanilamaz_eserler()
-    sira = np.argsort(-sims)
-    if dis:
-        top = [int(i) for i in sira if kart_kullanilabilir(meta[int(i)], dis)][:cand]
-    else:
-        top = sira[:cand]
-    rr = rerank_model()
-    texts = [meta[i]["text"] for i in top]
-    scores = rerank_puanla(rr, q, texts)
+
+    def ara():
+        E, meta = _cards_data()
+        if E is None:
+            return []
+        return meta.oku(E.yakin(qv, cand, meta.maske(lambda b: kart_kullanilabilir({"books": b}, dis)) if dis else None))
+
+    adaylar = _yenilendiyse_tekrar(ara)
+    if not adaylar:
+        return []
+    scores = rerank_puanla(rerank_model(), q, [m["text"] for m in adaylar])
     order = np.argsort(-np.asarray(scores))[:top_k]
-    return [(meta[top[i]], float(scores[i])) for i in order if float(scores[i]) >= esik]
+    return [(adaylar[i], float(scores[i])) for i in order if float(scores[i]) >= esik]
 
 
 def _persona():

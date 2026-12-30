@@ -317,7 +317,7 @@ TR_EN_KISA = {
     "ucus kontrolu": "flight control",
 }
 
-_ONBELLEK = {}  # {(npy, meta): {"sig": (..), "E": mmap, "meta": [dict]}}
+_ONBELLEK = {}  # {(npy, meta): {"sig": (..), "E": mmap, "meta": satırlar}}
 _KANAT_KURALLARI = {"k": "g", "p": "b", "t": "d", "c": "c"}
 
 
@@ -369,7 +369,7 @@ def cpu_hizli_mi() -> bool:
 
 
 def _vektor_meta(vecdir: Path):
-    """_all.npy (mmap) + _all.meta.jsonl (liste) — mtime/boyut değişmedikçe önbellekten."""
+    """_all.npy (mmap) + _all.meta.jsonl (satırlar diskte) — mtime/boyut değişmedikçe önbellekten."""
     import numpy as np
     npy_p = vecdir / "_all.npy"
     meta_p = vecdir / "_all.meta.jsonl"
@@ -379,15 +379,8 @@ def _vektor_meta(vecdir: Path):
     if c is not None and c.get("sig") == sig:
         return c["E"], c["meta"]
     E = np.load(npy_p, mmap_mode="r")
-    meta = []
-    with open(meta_p, encoding="utf-8") as f:
-        for ln in f:
-            if not ln.strip():
-                continue
-            try:
-                meta.append(json.loads(ln))
-            except Exception:
-                meta.append({})
+    import vektor_dosya
+    meta = vektor_dosya.JsonSatirlari(meta_p, "book", bozuk_bos=True)
     if len(meta) != int(E.shape[0]):
         raise ValueError(
             f"_all.meta.jsonl satır sayısı ({len(meta)}) != _all.npy satır sayısı ({E.shape[0]}) — "

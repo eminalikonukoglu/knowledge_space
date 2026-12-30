@@ -258,6 +258,29 @@ class FailureTests(BatchExtractTestBase):
         self.assertEqual(lines2[2].split(",")[3:], ["ok", ""])
         self.assertEqual(len(self.jsonl("graph_entities.jsonl")), 4)
 
+    def test_dusen_parca_tek_basina_sorulur_azsa_tur_gecer(self):
+        be = self.load()
+
+        def handler(coz):
+            def f(n, prompt):
+                tek = not any(f"MARKER_{x}" in prompt for x in ("ALFA", "GAMA", "DELTA"))
+                return ok_response(prompt) if "MARKER_BETA" not in prompt or (coz and tek) else {"text": "", "error": None}
+            return FakeLLM(f)
+
+        with mock.patch.object(be, "TEKRAR_PAYI", 0.5):
+            llm = handler(True)
+            rc, out = self.run_main(be, llm, "--batch-size", "2")
+            self.assertEqual((rc, len(self.state())), (0, 4), out)
+            self.assertIn("2 parca tek tek yeniden deneniyor", out)
+            self.assertIn("chunk: 4/4 islendi, 0 basarisiz", out)
+            for pay, beklenen in ((0.25, 0), (0.2, 2)):         # dort parcadan biri hic islenemiyor
+                alan = make_space(self.tmp / f"pay_{beklenen}")
+                with mock.patch.object(be, "HATA_PAYI", pay):
+                    rc, out = self.run_main(be, handler(False), "--batch-size", "2", space=alan)
+                self.assertEqual((rc, len(self.state(alan))), (beklenen, 3), out)
+                self.assertNotIn(chunk_hash("beta"), self.state(alan))
+                self.assertEqual("1 parca islenemedi; sonraki kosuda yeniden denenecek" in out, beklenen == 0, out)
+
     def test_ask_exception_counts_failed_with_retry_and_no_crash(self):
         be = self.load()
         calls = {"beta": 0}

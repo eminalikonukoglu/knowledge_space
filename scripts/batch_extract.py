@@ -14,8 +14,9 @@ extract_metrics.csv (mevcut 5 sutun; baslik yok):
   bnum, chunk_sayisi, sure_sn, durum(ok|err), hata (bos ya da orn. hata:None / json:JSONDecodeError /
   ask-istisna:RuntimeError / eksik-chunk:1/5)
 
-Cikis kodu: 0 = tum batch'ler basarili; 2 = en az bir batch basarisiz (bos yanit, istisna, JSON/sema
-hatasi ya da eksik chunk). Basarisiz batch'lerin chunk'lari extract_state.json'a YAZILMAZ; sonraki
+Cikis kodu: 0 = tum chunk'lar islendi ya da islenemeyenler korpusun %1'ini (HATA_PAYI) asmiyor; 2 = daha
+cogu islenemedi (bos yanit, istisna, JSON/sema hatasi ya da eksik chunk). Az sayida dusen chunk ayni kosuda
+tek tek bir kez daha sorulur. Islenemeyenler extract_state.json'a YAZILMAZ; sonraki
 calistirmada resume ile otomatik yeniden denenir. Boylece eksik sessiz kalmaz (kovan_grind rc=2'yi
 hata olarak isler).
 
@@ -410,7 +411,9 @@ def parse_json(s):
 
 LOCK = threading.Lock()
 RETRY_DELAY_S = 2.0  # gecici ag/servis hatalarina karsi tek retry oncesi bekleme (sn)
-RC_FAIL = 2          # en az bir batch basarisiz -> CLI cikis kodu
+RC_FAIL = 2          # HATA_PAYI'ndan cok parca islenemedi -> CLI cikis kodu
+HATA_PAYI = 0.01     # korpusun bu oranina kadar islenemeyen parca turu durdurmaz; sonraki kosuda yeniden denenir
+TEKRAR_PAYI = 0.2    # dusen parca bundan coksa sorun servistedir, hemen yeniden sorulmaz
 
 
 def _dict_items(v):
@@ -475,7 +478,7 @@ def run_batch(llm, batch, ents, rels):
 
 
 def main(argv=None, llm=None):
-    """Toplu çıkarım. Dönüş: 0 (tüm batch'ler ok) ya da RC_FAIL=2 (en az bir başarısız batch)."""
+    """Toplu çıkarım. Dönüş: 0 ya da RC_FAIL=2 (chunk'ların HATA_PAYI'ndan çoğu işlenemedi)."""
     global PETEK_ROOT
     ap = argparse.ArgumentParser()
     ap.add_argument("--petek", default="", help="petek adi (bos: KOVAN_SPACE / varsayilan petek)")
@@ -533,13 +536,16 @@ def main(argv=None, llm=None):
     print(f"budanan={budanan}", flush=True)
     todo = [c for c in chunks
             if (h := hashlib.sha1(c["text"].encode()).hexdigest()[:12]) not in st]
+    def kalanlar():
+        return [c for c in todo if hashlib.sha1(c["text"].encode()).hexdigest()[:12] not in st]
+
     batches = [todo[i:i + args.batch_size] for i in range(0, len(todo), args.batch_size)]
     print(f"chunk={len(chunks)} todo={len(todo)} batch={len(batches)} workers={workers}", flush=True)
 
     kp.ensure_dir(PETEK_ROOT / "outputs" / "logs")
     metrics = open(PETEK_ROOT / "outputs" / "logs" / "extract_metrics.csv", "a", encoding="utf-8")
     done = [0]
-    stats = {"ok": 0, "fail": 0, "chunk_ok": 0, "chunk_fail": 0}
+    stats = {"ok": 0, "fail": 0, "chunk_ok": 0}
     fail_reasons = {}
 
     def work(bnum, batch):
@@ -579,7 +585,6 @@ def main(argv=None, llm=None):
             else:
                 stats["fail"] += 1
                 stats["chunk_ok"] += ok_n
-                stats["chunk_fail"] += len(batch) - ok_n
                 fail_reasons[err] = fail_reasons.get(err, 0) + 1
                 metrics.write(f"{bnum},{len(batch)},{dt:.1f},err,{err}\n")
             metrics.flush()
@@ -591,16 +596,24 @@ def main(argv=None, llm=None):
     try:
         with cf.ThreadPoolExecutor(max_workers=workers) as ex:
             list(ex.map(lambda t: work(*t), enumerate(batches)))
+            kalan = kalanlar()
+            if 0 < len(kalan) <= TEKRAR_PAYI * len(todo):       # atlanan parca tek basina sorulunca cogunlukla gelir
+                print(f"  {len(kalan)} parca tek tek yeniden deneniyor", flush=True)
+                list(ex.map(lambda t: work(*t), enumerate([[c] for c in kalan], len(batches))))
+                kalan = kalanlar()
     finally:
         state_save(st)
         metrics.close()
-    print(f"batch: {len(batches)} | ok: {stats['ok']} | basarisiz: {stats['fail']} | "
-          f"chunk: {stats['chunk_ok']}/{len(todo)} islendi, {stats['chunk_fail']} basarisiz", flush=True)
+    print(f"batch: {stats['ok'] + stats['fail']} | ok: {stats['ok']} | basarisiz: {stats['fail']} | "
+          f"chunk: {stats['chunk_ok']}/{len(todo)} islendi, {len(kalan)} basarisiz", flush=True)
     if fail_reasons:
         print("basarisiz nedenler: " + ", ".join(f"{k}={v}" for k, v in sorted(fail_reasons.items())),
               flush=True)
     print("BITTI. state:", len(st), "chunk islendi.", flush=True)
-    return RC_FAIL if stats["fail"] else 0
+    if kalan and len(kalan) <= HATA_PAYI * len(chunks):
+        print(f"{len(kalan)} parca islenemedi; sonraki kosuda yeniden denenecek", flush=True)
+        return 0
+    return RC_FAIL if kalan else 0
 
 if __name__ == "__main__":
     sys.exit(main())

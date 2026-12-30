@@ -494,3 +494,16 @@ Başka araştırma varsa toplu iş sıraya girer. Testler: `test_toplu_arastirma
   ertelenenler art arda 100 kez boş dönerse kalanı aranmaz. DataCite yavaş olduğu için orada yalnız terimlerin kendisi aranır.
 - **PDF görselleri:** tasvirler aynı anda 8 istekle alınır (`marker_runner.GORSEL_PARALEL`).
 - **Korpus sayısı:** panel yalnız aranabilen eseri sayar; dizini henüz yazılmayanlar "hazırlanıyor" diye ayrı görünür.
+
+## Bellek ve tur bekleme (30 Ara 2026, üçüncü güncelleme)
+
+- **Arama belleği (`vektor_dosya.py`):** `_all.npy` ve `cards.npy` bellekte int8 tutulur, metinler diskten okunur; en yakın
+  72 aday asıl dosyadaki vektörle yeniden puanlanır. Uçuş Kontrol'de 1.774 MB yerine 183 MB; dört gerçek dosyada 160 sorguda aynı
+  sonuçlar geldi (birinde sıra farklı). 22.000 eser için tahmin: 13 GB yerine 2 GB.
+- **İndeks ve kart yazımı (`CiftYazici`):** iki dosya parça parça geçici adla yazılır, bitince birlikte yerine konur; bütün
+  korpus belleğe alınmaz. Okuyan süreç dosyayı açık bırakmaz: Windows'ta açık `cards.npy`'nin üstüne yazılamıyor, yeni kart
+  metinleri eski vektörlerle kalıyordu. İki dosyanın satır sayısı uyuşmazsa kart kullanılmaz.
+- **Hata sonrası bekleme (`otonom_isleyici._geri_cekiliyor`):** kuyruk doluyken 480 sn'lik bekleme 6,5 saate çıkıyordu; artık
+  yazan süre kadar.
+- **Haritada düşen parçalar (`batch_extract`):** modelin atladığı parçalar aynı koşuda tek tek yeniden sorulur
+  (`TEKRAR_PAYI`). Korpusun %1'ine kadarı (`HATA_PAYI`) yine olmazsa tur hata sayılmaz; o parçalar sonraki turda denenir.

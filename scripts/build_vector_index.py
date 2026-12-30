@@ -42,6 +42,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kovan_paths as kp
+import vektor_dosya as vd
 
 ROOT = kp.space_root()
 CLEAN = ROOT / "cleaned"
@@ -593,7 +594,7 @@ def _all_ekle(all_meta, all_emb, seen, satirlar, E):
 
 # ------------------------------------------------------------------- indeks kurma
 
-def _eval_raporu(model, qy: Path, E_all, all_meta, kitap_sayisi: int, t0: float, rapor_yolu: Path):
+def _eval_raporu(model, qy: Path, idxd: Path, kitap_sayisi: int, t0: float, rapor_yolu: Path):
     """Altin sorulari butun indekse karsi kosar -> retrieval_full.md (mevcut bicim korunur)."""
     try:
         with open(qy, encoding="utf-8") as f:
@@ -606,25 +607,26 @@ def _eval_raporu(model, qy: Path, E_all, all_meta, kitap_sayisi: int, t0: float,
                     if qid not in _ids]
         Q = model.encode([q for _, q in queries], batch_size=8, normalize_embeddings=True,
                          show_progress_bar=False).astype(np.float32)
-        S = Q @ E_all.T
+        E_all, all_meta = vd.KucukVektor(idxd / "_all.npy"), vd.JsonSatirlari(idxd / "_all.meta.jsonl", "book")
+        ilkler = []
+        for qv in Q:
+            top = E_all.yakin(qv, 5)
+            ilkler.append(list(zip(all_meta.oku(top), E_all.kesin(top, qv))))
         lines = ["# Tam Korpus Retrieval Testi (API'siz)", "",
                  f"Kitap: {kitap_sayisi} | Chunk: {E_all.shape[0]} | Boyut: {E_all.shape[1]} | Sure: {time.time()-t0:.0f} sn", ""]
-        for (qid, q), row in zip(queries, S):
-            top = np.argsort(-row)[:5]
+        for (qid, q), ilk in zip(queries, ilkler):
             lines += [f"## [{qid}] {q}", ""]
-            for rank, idx in enumerate(top, 1):
-                m = all_meta[idx]
+            for rank, (m, skor) in enumerate(ilk, 1):
                 snip = re.sub(r"\s+", " ", m["text"])[:260]
-                lines.append(f"{rank}. **{m['book']}** s.{m['p0']}-{m['p1']} skor={row[idx]:.3f} — {snip}...")
+                lines.append(f"{rank}. **{m['book']}** s.{m['p0']}-{m['p1']} skor={skor:.3f} — {snip}...")
             lines.append("")
         rapor_yolu = Path(rapor_yolu)
         rapor_yolu.parent.mkdir(parents=True, exist_ok=True)
         rapor_yolu.write_text("\n".join(lines), encoding="utf-8")
         print("rapor:", rapor_yolu, flush=True)
-        for (qid, q), row in zip(queries, S):
-            i = int(np.argmax(row))
-            m = all_meta[i]
-            print(f"  [{qid}] {m['book']} s.{m['p0']}-{m['p1']} {row[i]:.3f}", flush=True)
+        for (qid, q), ilk in zip(queries, ilkler):
+            m, skor = ilk[0]
+            print(f"  [{qid}] {m['book']} s.{m['p0']}-{m['p1']} {skor:.3f}", flush=True)
     except Exception as e:
         print(f"UYARI: eval raporu uretilemedi: {e}", flush=True)
 
@@ -648,7 +650,34 @@ def _indeksle(model, idxd: Path, clean: Path, root: Path | None = None, yenile=(
     ozet = {"kitap_sayisi": 0, "gomulen": [], "atlanan": [], "bos_kitaplar": [], "hatalar": [],
             "all_satir": 0, "all_boyut": None, "bos": False, "all_yazildi": False, "all_korundu": False}
     books = sorted(d for d in clean.iterdir() if d.is_dir()) if clean.is_dir() else []
-    all_meta, all_emb = [], []
+    with vd.CiftYazici(idxd / "_all.npy", idxd / "_all.meta.jsonl") as cift:      # yarida kalirsa eski _all durur
+        _eserleri_isle(model, idxd, books, yenile, t0, ozet, cift)
+        if not len(cift):
+            ozet["bos"] = True
+        # H12: bir eser bile basarisizsa _all'a DOKUNMA; eski _all korunur, hatali eserler listelenir.
+        if ozet["hatalar"]:
+            hatali_adlar = [h["kitap"] for h in ozet["hatalar"]]
+            print(f"HATA: eski _all korundu, hatali eserler: [{', '.join(hatali_adlar)}] "
+                  f"({len(hatali_adlar)} eser basarisiz; _all yazilmadi)", flush=True)
+            ozet["all_korundu"] = True
+            return ozet
+        if ozet["bos"]:
+            print("HATA: _all icin gecerli kitap/chunk yok; _all yazilmadi", flush=True)
+            return ozet
+        cift.bitir()
+    ozet.update(all_satir=cift.n, all_boyut=[cift.n, cift.d], all_yazildi=True)
+    print(f"INDEX TAMAM: {(cift.n, cift.d)} | {time.time()-t0:.0f} sn", flush=True)
+
+    # altin sorular butun indekse karsi (eval/questions.yaml yoksa atlanir)
+    qy = Path(root) / "eval" / "questions.yaml" if rapor and root is not None else None
+    if qy is not None and qy.is_file():
+        rp = Path(rapor_yolu) if rapor_yolu else (Path(root) / "outputs" / "testler" / "retrieval_full.md")
+        _eval_raporu(model, qy, idxd, len(books), t0, rp)
+    return ozet
+
+
+def _eserleri_isle(model, idxd, books, yenile, t0, ozet, cift):
+    """Her eseri gomer ya da hazir vektorunu okur, dogrulananlari cift'e ekler; sonuclari ozet'e yazar."""
     seen = set()  # tam metin sha1 kumesi (eski 500-kar onek dedupe'u yerine)
     for bi, d in enumerate(books, 1):
         md = d / f"{d.name}.md"
@@ -720,44 +749,7 @@ def _indeksle(model, idxd: Path, clean: Path, root: Path | None = None, yenile=(
             except Exception as e:
                 print(f"[{bi}/{len(books)}] UYARI: {slug}: stamp yazilamadi ({e})", flush=True)
         (ozet["atlanan"] if atlandi else ozet["gomulen"]).append(slug)
-        _all_ekle(all_meta, all_emb, seen, satirlar, E)
-
-    # H12: bir eser bile basarisizsa _all'a DOKUNMA; eski _all korunur, hatali eserler listelenir.
-    if ozet["hatalar"]:
-        hatali_adlar = [h["kitap"] for h in ozet["hatalar"]]
-        print(f"HATA: eski _all korundu, hatali eserler: [{', '.join(hatali_adlar)}] "
-              f"({len(hatali_adlar)} eser basarisiz; _all yazilmadi)", flush=True)
-        ozet["all_yazildi"] = False
-        ozet["all_korundu"] = True
-        ozet["all_satir"] = 0
-        ozet["all_boyut"] = None
-        if not all_emb:
-            ozet["bos"] = True
-        return ozet
-    if not all_emb:
-        print("HATA: _all icin gecerli kitap/chunk yok; _all yazilmadi", flush=True)
-        ozet["bos"] = True
-        ozet["all_boyut"] = None
-        return ozet
-    E_all = np.vstack(all_emb).astype(np.float32, copy=False)
-    if E_all.ndim != 2 or E_all.shape[0] == 0:
-        print("HATA: _all bos; _all yazilmadi", flush=True)
-        ozet["bos"] = True
-        return ozet
-    atomik_kaydet_npy(idxd / "_all.npy", E_all)
-    atomik_yaz_metin(idxd / "_all.meta.jsonl", jsonl_metni(all_meta))
-    ozet["all_satir"] = int(E_all.shape[0])
-    ozet["all_boyut"] = [int(x) for x in E_all.shape]
-    ozet["all_yazildi"] = True
-    print(f"INDEX TAMAM: {E_all.shape} | {time.time()-t0:.0f} sn", flush=True)
-
-    # altin sorular butun indekse karsi (eval/questions.yaml yoksa atlanir)
-    if rapor:
-        qy = (Path(root) / "eval" / "questions.yaml") if root is not None else None
-        if qy is not None and qy.is_file():
-            rp = Path(rapor_yolu) if rapor_yolu else (Path(root) / "outputs" / "testler" / "retrieval_full.md")
-            _eval_raporu(model, qy, E_all, all_meta, len(books), t0, rp)
-    return ozet
+        _all_ekle(cift, cift, seen, satirlar, E)
 
 
 def main(argv=None) -> int:

@@ -62,7 +62,7 @@ GENERATOR = "tasina_paket"
 # runtime/scripts icine kopyalanan arama programi (bu script'in yanindaki guncel surumler)
 TASINABILIR_SCRIPTS = (
     "space_explore.py", "lexical_indeks.py", "ask_kovan.py", "hybrid_ask.py",
-    "kovan_llm.py", "kovan_paths.py", "tasinabilir_ara.py",
+    "kovan_llm.py", "kovan_paths.py", "tasinabilir_ara.py", "vektor_dosya.py",
 )
 SABLONLAR = ("BASLAT.bat", "BENIOKU.txt", "ayarlar.env")
 _SABLON_DIZINI = _SCRIPT_DIZINI.parent / "templates" / "tasinabilir"

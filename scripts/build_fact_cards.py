@@ -34,11 +34,13 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kovan_paths as kp
+import vektor_dosya as vd
 
 ROOT = kp.space_root()
 LOGS = ROOT / "outputs" / "logs"
 OUT = ROOT / "index" / "fact_cards"
 MODEL = kp.resolve_model_dir(kp.MODEL_EMB_REPO, default=None)
+KAYIT_BLOK = 4096
 EMB_DTYPE = np.float16          # cards.npy dtype'i (float32 → float16: ~340 MB → ~170 MB)
 META_ADI = "cards.meta.json"
 # D33/S-1: varsayılan boş (lisans bilgi amaçlı; kisisel/belirsiz de kartlara girer).
@@ -293,11 +295,24 @@ def build_cards(max_edges=5, edge_chars=110, desc_chars=260, logs_dir=None, hari
     return cards
 
 
-def save_card_vectors(path, E):
-    """Kart vektörlerini EMB_DTYPE (float16) olarak kaydeder; kaydedilen diziyi döndürür."""
-    E16 = np.asarray(E, dtype=EMB_DTYPE)
-    np.save(path, E16)
-    return E16
+def kartlari_kaydet(dizin, cards, eski, E_eski, yeni, Y):
+    """cards.jsonl + cards.npy (float16): metni eskide olan kartın vektörü E_eski'den, yeni[j]. kartınki Y[j]'den.
+
+    Çift birlikte yerine konur; yarıda kesilirse eskisi durur. Dönen: vektörü bozuk (NaN) kart sayısı.
+    """
+    yeni_yeri, nan = {i: j for j, i in enumerate(yeni)}, 0
+    boyut = Y.shape[1] if Y is not None else E_eski.shape[1] if E_eski is not None else 1024
+    with vd.CiftYazici(Path(dizin) / "cards.npy", Path(dizin) / "cards.jsonl", EMB_DTYPE) as cift:
+        cift.append(np.empty((0, boyut), dtype=EMB_DTYPE))
+        for a in range(0, len(cards), KAYIT_BLOK):
+            blok = cards[a:a + KAYIT_BLOK]
+            E = np.stack([Y[yeni_yeri[i]] if i in yeni_yeri else E_eski[eski[c["text"]]]
+                          for i, c in enumerate(blok, a)]).astype(EMB_DTYPE)
+            nan += int(np.isnan(E).any(axis=1).sum())
+            cift.append(E)
+            cift.extend(blok)
+        cift.bitir()
+    return nan
 
 
 def eski_vektorler(dizin):
@@ -345,13 +360,10 @@ def main(argv=None):
     print(f"kart: {len(cards)} | metin ort. {sum(len(c['text']) for c in cards)//max(1,len(cards))} kar "
           f"| hazirlik {time.time()-t0:.0f} sn", flush=True)
 
-    def kartlari_yaz():
+    if args.limit:
         with open(OUT / "cards.jsonl", "w", encoding="utf-8") as f:
             for c in cards:
                 f.write(json.dumps(c, ensure_ascii=False) + "\n")
-
-    if args.limit:
-        kartlari_yaz()
         print("limit modu: embedding atlandi", flush=True)
         return
     eski, E_eski = ({}, None) if args.hepsini_gom else eski_vektorler(OUT)
@@ -374,23 +386,11 @@ def main(argv=None):
         m.max_seq_length = 512
         Y = m.encode([texts[i] for i in yeni], batch_size=args.batch_size, normalize_embeddings=True,
                      show_progress_bar=False).astype(np.float32)
-    boyut = Y.shape[1] if Y is not None else E_eski.shape[1] if E_eski is not None else 1024
-    E = np.empty((len(texts), boyut), dtype=np.float32)
-    if Y is not None:
-        E[yeni] = Y
-    korunan = [i for i, t in enumerate(texts) if t in eski]
-    if korunan:
-        E[korunan] = E_eski[[eski[texts[i]] for i in korunan]]
-    # metin ve vektör art arda yazılır: gömme sırasında kesilirse eski çift bozulmadan kalır
-    kartlari_yaz()
-    E16 = save_card_vectors(OUT / "cards.npy", E)
+    nan = kartlari_kaydet(OUT, cards, eski, E_eski, yeni, Y)
     meta_yaz(OUT, graf_imzasi(LOGS), kart_sayisi=len(cards))
     npy_mb = (OUT / "cards.npy").stat().st_size / 1048576
-    nan = int(np.isnan(E16).sum())
-    print(f"embedding: {E16.shape} dtype {E16.dtype} | {npy_mb:.1f} MB | NaN {nan} | "
+    print(f"embedding: {len(cards)} kart | {npy_mb:.1f} MB | NaN {nan} | "
           f"{time.time()-t1:.0f} sn | toplam {time.time()-t0:.0f} sn", flush=True)
-    print(f"dogrulama: cards.jsonl {len(cards)} satir · cards.npy {E16.shape[0]} satir · esit={len(cards) == E16.shape[0]}",
-          flush=True)
     print("BITTI:", OUT / "cards.npy", flush=True)
 
 

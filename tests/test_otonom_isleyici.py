@@ -5,9 +5,11 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
@@ -147,7 +149,6 @@ class TekTurTest(Temel):
 
     def test_grind_stage_timeout_env_ile_aktarilir(self):
         import os
-        from unittest import mock
         self._dosya("a.pdf")
         self.calistirici.davranis = {
             "kovan_grind.py": lambda k: ((self.inbox / "a.pdf").unlink(), (0, "ok", ""))[1],
@@ -636,7 +637,6 @@ class YarimKalanTest(Temel):
         self.assertIn("bekleyen", d)
 
     def test_zaman_asimi_ortamdan_uzatilir(self):
-        from unittest import mock
         varsayilan = float(oi.KOMUT_ZAMAN_ASIMI["grind"])
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("KOVAN_OTONOM_GRIND_TIMEOUT", None)
@@ -682,6 +682,29 @@ class YarimKalanTest(Temel):
             self.assertEqual(deneme["n"], 1)
         finally:
             o.durdur(15.0)
+
+    def test_kuyruk_doluyken_yazilan_sure_kadar_beklenir(self):
+        """Kalan süre döngünün döndüğü aralıkla azalır; 480 sn'lik bekleme kuyruk doluyken 6,5 saate çıkıyordu."""
+        self._dosya("a.pdf")
+        denemeler = []
+
+        def grind(_k):
+            denemeler.append(time.monotonic())
+            return (1, "", "olmadı")
+
+        self.calistirici.davranis = {"kovan_grind.py": grind}
+        o = oi.OtonomIsleyici(self.space, komut_calistir=self.calistirici)
+        o.poll = 0.2
+        with mock.patch.object(o, "_hata_isle", side_effect=lambda a, h: (
+                setattr(o, "_ardisik_hata", 1), o._guncelle(son_durum="hata", asama=a, bekleme_sn=10 * o.poll))):
+            o.basla()
+            try:
+                self.assertTrue(self._bekle(lambda: len(denemeler) >= 3, 15.0), denemeler)
+            finally:
+                o.durdur(15.0)
+        for a, b in zip(denemeler, denemeler[1:]):
+            self.assertGreater(b - a, 9 * o.poll)
+            self.assertLess(b - a, 30 * o.poll)         # eski hesap: 65 kat
 
     def test_hata_sonrasi_yarim_yoksa_bekler(self):
         # Hata var, geri çekilme doldu ama yarım tur yok: grind kendiliğinden başlatılmaz.

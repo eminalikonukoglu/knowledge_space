@@ -76,10 +76,10 @@ class VektorTestleri(unittest.TestCase):
             t = Path(t)
             self.assertEqual(fc.eski_vektorler(t), ({}, None))
             (t / "cards.jsonl").write_text('{"text": "a"}\n{"text": "b"}\n', encoding="utf-8")
-            fc.save_card_vectors(t / "cards.npy", np.eye(2))
+            np.save(t / "cards.npy", np.eye(2, dtype=np.float16))
             m, E = fc.eski_vektorler(t)
             self.assertEqual((m, E.shape), ({"a": 0, "b": 1}, (2, 2)))
-            fc.save_card_vectors(t / "cards.npy", np.eye(3))       # satır sayısı uymuyor
+            np.save(t / "cards.npy", np.eye(3, dtype=np.float16))  # satır sayısı uymuyor
             self.assertEqual(fc.eski_vektorler(t), ({}, None))
 
 

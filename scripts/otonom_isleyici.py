@@ -611,6 +611,14 @@ class OtonomIsleyici:
             self._sira.release()
 
     # ---- döngü
+    def _geri_cekiliyor(self) -> bool:
+        """Hata sonrası bekleme sürüyor mu? Döngü poll aralığıyla döner, kalan süre her dönüşte o kadar azalır."""
+        kalan = float(self.v.get("bekleme_sn") or 0)
+        if not self._ardisik_hata or kalan <= 0:
+            return False
+        self._guncelle(bekleme_sn=max(0, kalan - self.poll))
+        return True
+
     def _dongu(self) -> None:
         self._olay("dongu_basladi", poll=self.poll)
         while not self._dur.is_set():
@@ -627,37 +635,24 @@ class OtonomIsleyici:
                 n = bekleyen_say(inbox)
                 if n > 0 and not grinder_calisiyor(self.space):
                     self._guncelle(bekleyen=n)
-                    if self._ardisik_hata:
-                        bekle = max(bekle, float(self.v.get("bekleme_sn") or 30))
-                    # geri çekilme süresi dolduysa dene
-                    if not self._ardisik_hata or (self.v.get("bekleme_sn") or 0) <= 0:
+                    if not self._geri_cekiliyor():
                         r = self._sirayla(self.tek_tur)
-                        if not r.get("tamam") and not r.get("atlandi"):
-                            bekle = max(self.poll, float(self.v.get("bekleme_sn") or 30))
-                        elif r.get("tamam") and not r.get("atlandi"):
+                        if r.get("tamam") and not r.get("atlandi"):
                             bekle = min(self.poll, 1.0)
-                    else:
-                        self._guncelle(bekleme_sn=max(0, float(self.v.get("bekleme_sn") or 0) - self.poll))
                 elif n <= 0 and not grinder_calisiyor(self.space) and yarim_kalmis_mi(self.space):
                     # Süreç yarıda kalmış (ör. convert sırasında öldü ya da zaman aşımına uğradı): inbox boş
                     # olsa da kalan aşamaları otomatik sürdür. Önceki deneme hata verdiyse geri çekilme
                     # süresi (bekleme_sn) dolunca yeniden denenir; hata sonrası sonsuza dek takılı kalmaz.
-                    if self._ardisik_hata and float(self.v.get("bekleme_sn") or 0) > 0:
-                        self._guncelle(bekleme_sn=max(0, float(self.v.get("bekleme_sn") or 0) - self.poll))
-                    else:
+                    if not self._geri_cekiliyor():
                         self._guncelle(bekleyen=0)
-                        r = self._sirayla(lambda: self.tek_tur(zorla=True, sebep="yarim"))
-                        bekle = max(self.poll, 2.0) if r.get("tamam") else max(self.poll, float(self.v.get("bekleme_sn") or 30))
+                        self._sirayla(lambda: self.tek_tur(zorla=True, sebep="yarim"))
                 elif (n <= 0 and not grinder_calisiyor(self.space) and not yarim_kalmis_mi(self.space)
                       and self.v.get("son_durum") in ("kismi", "hata")
                       and self.v.get("asama") in ("pack", "korpus") and self.otomatik_korpus):
                     # Grind tamam (grind_status temiz); yalnız pack/korpus hatası kaldı (ör. korpus doğrulaması).
                     # Geri çekilme süresi dolunca grind tekrarlanmadan pack + korpus yeniden denenir.
-                    if float(self.v.get("bekleme_sn") or 0) > 0:
-                        self._guncelle(bekleme_sn=max(0, float(self.v.get("bekleme_sn") or 0) - self.poll))
-                    else:
-                        r = self._sirayla(self._yeniden_pack_korpus)
-                        bekle = max(self.poll, 2.0) if r.get("tamam") else max(self.poll, float(self.v.get("bekleme_sn") or 30))
+                    if not self._geri_cekiliyor():
+                        self._sirayla(self._yeniden_pack_korpus)
                 elif self.v.get("son_durum") in ("suruyor",):
                     self._guncelle(aktif=False, son_durum="bekliyor", asama=None)
             except Exception as e:  # döngü asla çökmesin
