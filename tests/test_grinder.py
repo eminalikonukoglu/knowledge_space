@@ -899,7 +899,7 @@ class PipelineTests(GrinderTestBase):
             self.assertEqual(Path(t["cwd"]).resolve(), fake.resolve())
         by = {t["script"]: t for t in tr}
         self.assertEqual(by["metin_donustur.py"]["argv"], [str(space.resolve())])
-        self.assertEqual(by["batch_extract.py"]["argv"], ["--batch-size", "5", "--workers", "12"])
+        self.assertEqual(by["batch_extract.py"]["argv"], ["--batch-size", "5", "--workers", "48"])
         self.assertEqual(by["space_pack.py"]["argv"], [str(space.resolve())])
 
         st = read_status(space)

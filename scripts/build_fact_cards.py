@@ -383,6 +383,8 @@ def main(argv=None):
             print(f"HATA: {bellek_mesaji}", file=sys.stderr, flush=True)
             raise SystemExit(3)
         m = SentenceTransformer(str(MODEL or kp.embedding_model_dir()), device=kp.device())
+        if kp.device() == "cuda":
+            m.half()
         m.max_seq_length = 512
         Y = m.encode([texts[i] for i in yeni], batch_size=args.batch_size, normalize_embeddings=True,
                      show_progress_bar=False).astype(np.float32)

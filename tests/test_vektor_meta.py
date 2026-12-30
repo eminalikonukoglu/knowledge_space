@@ -446,6 +446,23 @@ class TestDedupeVeAll(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def test_tasan_vektor_tam_hassasiyette_yeniden_gomulur(self):
+        class Model:
+            tam = False
+
+            def float(self):
+                self.tam = True
+
+            def encode(self, texts, **_ayar):
+                E = np.ones((len(texts), 4), dtype=np.float32)
+                if not self.tam and "zor" in texts:
+                    E[texts.index("zor"), 0] = np.nan
+                return E
+
+        m = Model()
+        self.assertTrue(np.isfinite(BVI._gom(m, ["a"])).all() and not m.tam)
+        self.assertTrue(np.isfinite(BVI._gom(m, ["a", "zor"])).all() and m.tam)
+
     def test_all_ekle_saf(self):
         seen, all_meta, all_emb = set(), [], []
         E = np.arange(12, dtype=np.float32).reshape(3, 4)

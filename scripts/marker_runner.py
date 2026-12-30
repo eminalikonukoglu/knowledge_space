@@ -19,6 +19,7 @@ reddeden PDF'leri OCR yoluna planlar/işler. Hata loglanır, koşu devam eder.
 Ortam değişkenleri:
   KOVAN_GOMULU_GORSEL_TASVIR=0   gömülü görsel tasvirini kapatır (varsayılan açık)
   KOVAN_GOMULU_GORSEL_MAX=N      kitap başına en fazla tasvir (varsayılan 40)
+  KOVAN_CEVIRME_PARALEL=N        aynı anda metne çevrilen PDF (varsayılan: işlemci ve boş belleğe göre en çok 6)
 
 Kullanım:
   py marker_runner.py [--limit N] [--parca N] [--redo <slug>] [--ocr-zorla <slug>]
@@ -29,7 +30,8 @@ kovan_grind convert aşaması bunu çağrı başına parça olarak kullanır (0 
 """
 import argparse, csv, io, os, re, shutil, subprocess, sys, time
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -443,6 +445,7 @@ TABLO_BASLIK = "### Tablolar"
 GORSEL_TASVIR_ENV = "KOVAN_GOMULU_GORSEL_TASVIR"
 GORSEL_MAX_ENV = "KOVAN_GOMULU_GORSEL_MAX"
 GORSEL_PARALEL = 8
+NATIVE_PARALEL = 6              # ayni anda metin katmanindan cevrilen PDF
 GORSEL_TASVIR_VARSAYILAN_MAX = 40
 GORSEL_MIN_KENAR = 64           # herhangi bir kenarı bundan küçük görseller atlanır
 
@@ -528,6 +531,7 @@ def tablolari_cikar(pdf: Path):
                 except Exception:
                     tablolar = []
                 sonuc.append([t for t in tablolar if t])
+                sayfa.close()           # sayfa nesneleri bellekte birikmesin
             return sonuc
     except Exception:
         return []
@@ -780,6 +784,55 @@ def kuru_kosu(pdfs, redo: bool = False, out=print, ocr_zorla: str = "",
     return 0
 
 
+def _native_paralel(n: int) -> int:
+    """Aynı anda metne çevrilecek PDF: işlemcinin dörtte biri, boş belleğin 2 GB'ına bir süreç, en çok NATIVE_PARALEL."""
+    elle = os.environ.get("KOVAN_CEVIRME_PARALEL", "").strip()
+    if elle.isdigit():
+        return max(1, min(int(elle), n))
+    bos = _bos_ram_gb()
+    return max(1, min(NATIVE_PARALEL, n, (os.cpu_count() or 1) // 4, int(bos // 2) if bos is not None else 1))
+
+
+def _native_dene(pdf: Path, zorla: bool = False) -> tuple:
+    """Tek PDF'i metin katmanından çevirir: (durum, metin skoru, sayfa sayısı, sn). Durum boşsa OCR gerekir."""
+    t0, stat, sayfalar = time.time(), "", None
+    try:
+        sayfalar = extract_pages(pdf)
+        ms = metin_skoru(sayfalar)
+    except Exception as e:
+        ms = {"uygun": False, "skor": 0.0, "kar_sayfa": 0.0, "neden": f"red: extract-hata: {type(e).__name__}"}
+    if ms.get("uygun") and not zorla:
+        try:
+            native_extract(pdf, sayfalar)
+            stat = f"native-ok (kare/sayfa {float(ms.get('kar_sayfa') or 0):.0f}; {ms['neden']})"
+        except Exception as e:
+            print(f"  native hata: {type(e).__name__} -> OCR'a dusecek", flush=True)
+    return stat, ms, len(sayfalar) if sayfalar is not None else _sayfa_sayisi(pdf), time.time() - t0
+
+
+def _native_hepsi(isler, zorla: bool, paralel: int):
+    """(iş, _native_dene sonucu) çiftleri, bittikçe. Bir PDF süreci çökertirse kalanlar kendi süreçlerinde yinelenir."""
+    if paralel <= 1:
+        for x in isler:
+            yield x, _native_dene(x[1], zorla)
+        return
+    yarim = []
+    with ProcessPoolExecutor(paralel) as havuz:
+        bekleyen = {havuz.submit(_native_dene, x[1], zorla): x for x in isler}
+        for f in as_completed(bekleyen):
+            try:
+                yield bekleyen[f], f.result()
+            except BrokenProcessPool:
+                yarim.append(bekleyen[f])
+    for x in yarim:
+        with ProcessPoolExecutor(1) as havuz:
+            try:
+                sonuc = havuz.submit(_native_dene, x[1], zorla).result()
+            except BrokenProcessPool:
+                sonuc = "", {"uygun": False, "skor": 0.0, "kar_sayfa": 0.0, "neden": "red: surec-coktu"}, _sayfa_sayisi(x[1]), 0.0
+        yield x, sonuc
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=0)
@@ -818,82 +871,74 @@ def main(argv=None):
     logf = open(LOG, "a", newline="", encoding="utf-8")
     wr = csv.writer(logf)
     hatali = 0
+
+    def bitti(pdf, stat, sn):
+        nonlocal hatali
+        if not _basarili_mi(stat):
+            hatali += 1
+        mins = round(sn / 60, 1)
+        wr.writerow([pdf.stem, mins, stat])
+        logf.flush()
+        print(f"    -> {stat} ({mins} dk) {pdf.stem}", flush=True)
+
+    denenecek, ocr = [], []             # ocr: (sira, pdf, metin skoru, sayfa sayisi, gecen sn)
     for i, pdf in enumerate(pdfs, 1):
-        zorla = bool(args.ocr_zorla) and pdf.stem == args.ocr_zorla
-        t0 = time.time()
-        sayfalar = None
-        ms = None
-        if not args.redo and not zorla and done(pdf):
-            if not args.bozuklari_dene:
-                print(f"[{i}/{len(pdfs)}] ZATEN VAR: {pdf.stem}", flush=True)
-                continue
-            uygun, skor, neden = _bozuk_ocr_karari(pdf)
+        if not args.redo and not (args.ocr_zorla and pdf.stem == args.ocr_zorla) and done(pdf):
+            uygun, skor, neden = _bozuk_ocr_karari(pdf) if args.bozuklari_dene else (True, 0.0, "")
             if uygun:
                 print(f"[{i}/{len(pdfs)}] ZATEN VAR: {pdf.stem}", flush=True)
                 continue
-            ms = {"uygun": False, "skor": skor, "kar_sayfa": skor, "neden": neden}
             print(f"[{i}/{len(pdfs)}] BOZUK-OCR: {pdf.stem} ({neden}) -> OCR", flush=True)
-        if ms is None:
-            try:
-                sayfalar = extract_pages(pdf)
-                ms = metin_skoru(sayfalar)
-            except Exception as e:
-                ms = {"uygun": False, "skor": 0.0, "kar_sayfa": 0.0,
-                      "neden": f"red: extract-hata: {type(e).__name__}"}
+            ocr.append((i, pdf, {"uygun": False, "skor": skor, "kar_sayfa": skor, "neden": neden}, _sayfa_sayisi(pdf), 0.0))
+        else:
+            denenecek.append((i, pdf))
+    for (i, pdf), (stat, ms, sayfa, sn) in _native_hepsi(denenecek, bool(args.ocr_zorla), _native_paralel(len(denenecek))):
+        if stat:
+            bitti(pdf, stat, sn)
+        else:
+            ocr.append((i, pdf, ms, sayfa, sn))
+    for i, pdf, ms, sayfa, once in sorted(ocr, key=lambda x: x[0]):       # ekran karti ister: tek tek
+        t0 = time.time() - once
+        zorla = bool(args.ocr_zorla)
         q = float(ms.get("kar_sayfa", 0.0) or 0.0)
-        stat = ""
-        if ms.get("uygun") and not zorla:
+        guard = _ram_guard_acik()
+        bos = _bos_ram_gb() if guard else None
+        limit = kp.ram_limit_gb() if guard else None
+        plan = ocr_plani(pdf, sayfa, bos, limit, _min_ram_env(), DILIMLI, zorla=zorla)
+        if plan["yol"] == "hata":
+            stat = f"dilimli-yok ({plan['neden']})"
+            print(f"[{i}/{len(pdfs)}] HATA: {pdf.stem}: {plan['neden']}", flush=True)
+        else:
+            etiket = "MARKER_DILIMLI" if plan["yol"] == "marker_dilimli" else "MARKER"
+            print(f"[{i}/{len(pdfs)}] {etiket}: {pdf.stem} "
+                  f"(kar/sayfa={q:.0f}; {plan['neden']}; native: {ms.get('neden', '')}) ...",
+                  flush=True)
             try:
-                native_extract(pdf, sayfalar)
-                stat = f"native-ok (kare/sayfa {q:.0f}; {ms['neden']})"
-            except Exception as e:
-                stat = ""
-                print(f"  native hata: {type(e).__name__} -> OCR'a dusecek", flush=True)
-        if not stat:
-            sayfa = len(sayfalar) if sayfalar is not None else _sayfa_sayisi(pdf)
-            guard = _ram_guard_acik()
-            bos = _bos_ram_gb() if guard else None
-            limit = kp.ram_limit_gb() if guard else None
-            plan = ocr_plani(pdf, sayfa, bos, limit, _min_ram_env(), DILIMLI, zorla=zorla)
-            if plan["yol"] == "hata":
-                stat = f"dilimli-yok ({plan['neden']})"
-                print(f"[{i}/{len(pdfs)}] HATA: {pdf.stem}: {plan['neden']}", flush=True)
-            else:
-                etiket = "MARKER_DILIMLI" if plan["yol"] == "marker_dilimli" else "MARKER"
-                print(f"[{i}/{len(pdfs)}] {etiket}: {pdf.stem} "
-                      f"(kar/sayfa={q:.0f}; {plan['neden']}; native: {ms.get('neden', '')}) ...",
-                      flush=True)
-                try:
-                    r = subprocess.run(
-                        plan["cmd"], env=plan["env"], capture_output=True, text=True,
-                        timeout=_ocr_zaman_asimi(sayfa, plan["yol"]),
-                        encoding="utf-8", errors="replace")
-                    if plan["yol"] == "marker_dilimli":
-                        if done(pdf) and r.returncode == 0:
-                            stat = "dilimli-ok"
-                        elif r.returncode == 2:
-                            stat = "dilimli-kismi rc=2"
-                        else:
-                            stat = f"dilimli-hata rc={r.returncode}"
-                        if stat != "dilimli-ok" and r.stderr:
-                            _hata_stderr_yaz(pdf, "marker_dilimli", r.stderr)
+                r = subprocess.run(
+                    plan["cmd"], env=plan["env"], capture_output=True, text=True,
+                    timeout=_ocr_zaman_asimi(sayfa, plan["yol"]),
+                    encoding="utf-8", errors="replace")
+                if plan["yol"] == "marker_dilimli":
+                    if done(pdf) and r.returncode == 0:
+                        stat = "dilimli-ok"
+                    elif r.returncode == 2:
+                        stat = "dilimli-kismi rc=2"
                     else:
-                        if done(pdf):
-                            stat = "marker-ok"
-                        else:
-                            stat = f"cikti-yok rc={r.returncode}"
-                            if r.stderr:
-                                _hata_stderr_yaz(pdf, "marker", r.stderr)
-                except subprocess.TimeoutExpired:
-                    stat = "timeout"
-                except OSError as e:
-                    stat = f"calistirilamadi: {type(e).__name__}"
-        if not _basarili_mi(stat):
-            hatali += 1
-        mins = round((time.time() - t0) / 60, 1)
-        wr.writerow([pdf.stem, mins, stat])
-        logf.flush()
-        print(f"    -> {stat} ({mins} dk)", flush=True)
+                        stat = f"dilimli-hata rc={r.returncode}"
+                    if stat != "dilimli-ok" and r.stderr:
+                        _hata_stderr_yaz(pdf, "marker_dilimli", r.stderr)
+                else:
+                    if done(pdf):
+                        stat = "marker-ok"
+                    else:
+                        stat = f"cikti-yok rc={r.returncode}"
+                        if r.stderr:
+                            _hata_stderr_yaz(pdf, "marker", r.stderr)
+            except subprocess.TimeoutExpired:
+                stat = "timeout"
+            except OSError as e:
+                stat = f"calistirilamadi: {type(e).__name__}"
+        bitti(pdf, stat, time.time() - t0)
     logf.close()
     print(f"MARKER BITTI hata={hatali}", flush=True)
     return RC_HATA if hatali else 0

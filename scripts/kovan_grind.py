@@ -2049,7 +2049,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--skip-vector", action="store_true", help="vektor indeks asamasini atla")
     ap.add_argument("--skip-graph", action="store_true", help="graf cikarim asamasini atla")
     ap.add_argument("--skip-cards", action="store_true", help="kart uretim asamasini atla")
-    ap.add_argument("--workers", type=int, default=12, help="batch_extract paralel isci sayisi (varsayilan 12)")
+    ap.add_argument("--workers", type=int, default=48, help="batch_extract paralel istek sayisi (varsayilan 48)")
     ap.add_argument("--status", action="store_true", help="asama kosmadan durum ozeti bas ve cik")
     ap.add_argument("--stages", default="",
                     help="virgullu asama listesi (varsayilan hepsi: " + ",".join(ALL_STAGES) + ")")

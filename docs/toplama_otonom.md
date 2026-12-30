@@ -507,3 +507,14 @@ Başka araştırma varsa toplu iş sıraya girer. Testler: `test_toplu_arastirma
   yazan süre kadar.
 - **Haritada düşen parçalar (`batch_extract`):** modelin atladığı parçalar aynı koşuda tek tek yeniden sorulur
   (`TEKRAR_PAYI`). Korpusun %1'ine kadarı (`HATA_PAYI`) yine olmazsa tur hata sayılmaz; o parçalar sonraki turda denenir.
+
+## İşleme hızı (30 Ara 2026, dördüncü güncelleme)
+
+150 eserlik tur yaklaşık 2 saat sürüyordu; süre üç yerde gidiyordu:
+
+- **Metne çevirme (`marker_runner._native_hepsi`):** metin katmanı olan PDF'ler ayrı süreçlerde yan yana çevrilir (en çok 6;
+  işlemciye ve boş belleğe göre, `KOVAN_CEVIRME_PARALEL` ile değişir). Eser başına 27 sn yerine 6 sn; çıktı bayt bayt aynı.
+  Taranmış PDF'ler ekran kartını kullandığı için sonra, tek tek işlenir. Bir PDF süreci çökertirse diğerleri etkilenmez.
+- **Harita (`kovan_grind --workers`):** 12 yerine 48 istek aynı anda gider. Ölçüm (deepseek-v4.1-flash): 64 eş zamanlı istekte
+  hata yok, medyan cevap 27 sn'den 34 sn'ye, toplam hız saniyede 0,3 istekten 1,1'e.
+- **Arama vektörleri:** bge-m3 ekran kartında yarım hassasiyette çalışır: saniyede 50 yerine 154 parça.

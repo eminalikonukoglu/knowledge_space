@@ -9,6 +9,7 @@ cikis kodlari test edilir.
 Kosu: python -m unittest tests.test_marker_dilimli -v
 """
 import contextlib
+import csv
 import io
 import os
 import shutil
@@ -334,6 +335,12 @@ def _iyi_sayfalar(n=15):
         "motion are written in body axes and then linearised about a trim state for analysis. "
         "Wind tunnel tests and flight test data are used to validate the models before release. ")
     return [paragraf * 2 for _ in range(n)]
+
+
+def _coken_deneme(pdf, zorla=False):
+    if "cokme" in pdf.name:
+        os._exit(9)
+    return "native-ok", {"uygun": True}, 1, 0.1
 
 
 def _bozuk_sayfalar(n=15, adet=8):
@@ -920,6 +927,44 @@ class KuruKosuTest(unittest.TestCase):
         self.assertEqual(log[0], "file,minutes,status")
         self.assertIn("dilimli-yok", log[1])
         self.assertFalse(mr._log_ok("kitap"))    # eski gibi rc=0 "OK" degil
+
+    def test_cok_pdf_yan_yana_cevrilir_taranmis_olan_ocr_yoluna_kalir(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("KOVAN_") and k != "HF_HOME"}
+        env.update({"PYTHONIOENCODING": "utf-8", "KOVAN_SPACE": str(self.tmp), "KOVAN_ENV_FILE": str(self.tmp / "yok.env"),
+                    "KOVAN_CEVIRME_PARALEL": "3"})
+        for i in range(5):
+            (self.raw / f"k{i}.pdf").write_bytes(_minimal_pdf(f"eser {i} " + _iyi_sayfalar(1)[0], 3))
+        (self.raw / "taranmis.pdf").write_bytes(_minimal_pdf("az", 1))
+        kod = ("import sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; import marker_runner as mr\n"
+               "if __name__ == '__main__':\n    mr.DILIMLI = Path('yok.py')\n"
+               "    mr.ram_yeterli = lambda *a, **k: (False, 'ram-yetersiz')\n    sys.exit(mr.main(['--parca', '40']))\n")
+        (self.tmp / "kos.py").write_text(kod, encoding="utf-8")
+        r = subprocess.run([sys.executable, str(self.tmp / "kos.py"), str(SCRIPTS)], env=env, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=120)
+        self.assertEqual(r.returncode, mr.RC_HATA, r.stdout + r.stderr)
+        for i in range(5):
+            md = (self.clean / f"k{i}" / f"k{i}.md").read_text(encoding="utf-8")
+            self.assertTrue(md.startswith(f"# k{i}\n") and "<!-- s.3 -->" in md and f"eser {i} " in md, md[:200])
+        with open(mr.LOG, encoding="utf-8", newline="") as f:
+            durum = {s["file"]: s["status"].split(" ")[0] for s in csv.DictReader(f)}
+        self.assertEqual(durum, {**{f"k{i}": "native-ok" for i in range(5)}, "taranmis": "dilimli-yok"})
+
+    def test_sureci_cokerten_pdf_digerlerini_etkilemez(self):
+        isler = [(i, Path(f"{'cokme' if i == 2 else 'iyi'}{i}.pdf")) for i in range(6)]
+        with mock.patch.object(mr, "_native_dene", _coken_deneme), mock.patch.object(mr, "_sayfa_sayisi", return_value=7):
+            for paralel in (2, 3):
+                r = {x[0]: s for x, s in mr._native_hepsi(isler, False, paralel)}
+                self.assertEqual({i: s[0] for i, s in r.items()}, {i: "" if i == 2 else "native-ok" for i in range(6)})
+                self.assertEqual((r[2][1]["neden"], r[2][2]), ("red: surec-coktu", 7))
+
+    def test_paralel_sayisi(self):
+        with mock.patch.dict(os.environ, {"KOVAN_CEVIRME_PARALEL": ""}), mock.patch.object(mr.os, "cpu_count", return_value=28), \
+                mock.patch.object(mr, "_bos_ram_gb") as bos:
+            for gb, n, beklenen in ((32, 40, 6), (32, 2, 2), (5, 40, 2), (1, 40, 1), (32, 0, 1), (None, 40, 1)):
+                bos.return_value = gb
+                self.assertEqual(mr._native_paralel(n), beklenen, (gb, n))
+            os.environ["KOVAN_CEVIRME_PARALEL"] = "4"
+            self.assertEqual(mr._native_paralel(40), 4)
 
     # ---- yeni: --bozuklari-dene / --ocr-zorla (dry-run; gerçek OCR yok) ----
     def _taze_pdf_md(self, ad="kitap", sayfa=1):
