@@ -165,6 +165,9 @@ class GenisletmeTestleri(unittest.TestCase):
         self.assertEqual(ta.acik_sorgu("NPU / DSP Offloading"), [])
         self.assertEqual(ta.acik_sorgu("Adaptive Computation Time (ACT)"), ["Adaptive Computation Time"])
         self.assertEqual(ta.acik_sorgu("QuIP# quantization"), ["QuIP# quantization"])
+        self.assertEqual(ta.acik_sorgu("H2O (Heavy-Hitter Oracle)"), ["H2O Heavy-Hitter Oracle"])
+        self.assertEqual(ta._sorgu("NPU and DSP offloading for LLM inference"), "NPU DSP offloading LLM inference")
+        self.assertEqual(ta._sorgu("SWIFT vs Kangaroo"), "SWIFT Kangaroo")
 
 
 class ListeTestleri(unittest.TestCase):

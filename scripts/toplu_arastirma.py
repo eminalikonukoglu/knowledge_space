@@ -71,6 +71,10 @@ _BASLIK_ISTEM = (
 )
 
 
+# Arama kelimesi olmayan sözcükler: arXiv her kelimeyi şart koşar ("and" ayrıca işleç), 5 kelimelik sınırı da boşa doldururlar
+_DOLGU = {"a", "an", "and", "or", "not", "the", "for", "of", "in", "on", "to", "with", "via", "by", "from", "vs", "versus"}
+
+
 class KuyrukDur(Exception):
     """Adımın değil kuyruğun sorunu (yapay zekâ kapalı, disk dolu): adım hatalı sayılmaz, "Devam" ile sürer."""
 
@@ -87,7 +91,7 @@ def _dizi(d, ad) -> list:
 def _sorgu(s) -> str:
     """Arama sorgusu (en çok 5 kelime, İngilizce) ya da "". Tek kelime yalnız ayırt edici bir ad ise geçer (PonderNet, p-diff)."""
     from toplama import sorgu_kelimeleri
-    k = sorgu_kelimeleri(re.sub(r"\([^)]*\)", " ", str(s or "")))
+    k = [x for x in sorgu_kelimeleri(re.sub(r"\([^)]*\)", " ", str(s or ""))) if x.lower() not in _DOLGU]
     s = " ".join(k[:5])
     if not s.isascii() or len(s) < 3 or (len(k) == 1 and not re.search(r"[a-z][A-Z]|[A-Z]{2}[a-z]|\d|\w-\w", s)):
         return ""
@@ -99,7 +103,12 @@ def acik_sorgu(terim) -> list:
 
     "a / b" ve "a + b" birleşimleri tek sorguda sonuç vermez; onları LLM ayrı sorgulara açar.
     """
-    return [] if re.search(r"\s[/+×]\s", terim) or len(terim.split()) > 6 else [q for q in [_sorgu(terim)] if q]
+    if re.search(r"\s[/+×]\s", terim) or len(terim.split()) > 6:
+        return []
+    m = re.match(r"^(\S+)\s*\((.+)\)$", terim)
+    if m:                       # "H2O (Heavy-Hitter Oracle)": kısaltma açılımıyla aranır, tek başına su demektir
+        return [q for q in [_sorgu(" ".join(m.groups()))] if q]
+    return [q for q in [_sorgu(terim)] if q]
 
 
 def genisletme_coz(d, terim):
