@@ -821,6 +821,9 @@ class Toplama(TopluArastirma):
             from kovan_llm import KovanLLM
             self._llm = KovanLLM(poll_timeout=90)
         r = self._llm.ask(metin) or {}
+        if not r.get("error") and not r.get("text") and r.get("session"):
+            # Model bazen cevabı yalnızca düşünüp yazmadan bitiriyor; aynı oturumda sonucu yazması istenir
+            r = self._llm.ask("Cevabı yazmadın. Yeniden düşünmeden, istenen JSON'u şimdi yaz.", session_id=r["session"]) or {}
         if r.get("error") or not r.get("text"):
             raise ToplamaHatasi(f"LLM cevap vermedi: {r.get('error') or 'boş'}")
         return _json_bul(r["text"])

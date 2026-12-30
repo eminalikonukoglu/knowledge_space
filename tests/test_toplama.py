@@ -6,6 +6,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -126,6 +127,16 @@ class AkisTestleri(Temel):
     def test_llm_yoksa_kelimeyle_eler(self):
         son = {k: v["durum"] for k, v in self._tara(self._top(llm=None)).items()}
         self.assertEqual((son["Yaw Damper Design"], son["Bridge Damper"]), ("aday", "elendi"))
+
+    def test_llm_cevabi_yazmadan_bitirirse_ayni_oturumda_istenir(self):
+        t = tp.Toplama(self.sp)
+        t._llm = mock.Mock()
+        t._llm.ask.side_effect = [{"text": "", "session": "s1"}, {"text": '{"a": 1}', "session": "s1"}]
+        self.assertEqual(t._sor("x"), {"a": 1})
+        self.assertEqual(t._llm.ask.call_args.kwargs, {"session_id": "s1"})
+        t._llm.ask.side_effect = [{"text": "", "session": "s1", "error": "timeout"}]     # hata yinelenmez
+        with self.assertRaises(tp.ToplamaHatasi):
+            t._sor("x")
 
     def test_llm_hicbirini_uygun_bulmazsa_kelime_eslemesine_dusulmez(self):
         for cevap in ("{}", '{"tamam": 1}'):

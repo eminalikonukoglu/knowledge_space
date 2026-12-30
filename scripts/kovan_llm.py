@@ -483,6 +483,8 @@ class KovanLLM:
         if files:
             govde["files"] = files
         self._req(f"/api/session/{sid}/prompt", govde)
+        # Süren oturumda pay bırakılmaz: yarım saniye önce biten ÖNCEKİ cevap yenisi sanılıyordu
+        esik = t0 * 1000 - (0 if session_id else 500)
         deadline = time.time() + self.poll_timeout
         while time.time() < deadline:
             time.sleep(self.poll_interval)
@@ -492,12 +494,12 @@ class KovanLLM:
                 continue
             lst = msgs.get("data", msgs) if isinstance(msgs, dict) else msgs
             idle_after = [m for m in lst if m.get("type") == "idle"
-                          and m.get("time", {}).get("created", 0) > t0 * 1000 - 500]
+                          and m.get("time", {}).get("created", 0) > esik]
             if idle_after:
                 idle = idle_after[0]
                 if idle.get("outcome") == "succeeded":
                     assistants = [m for m in lst if m.get("type") == "assistant"
-                                  and m.get("time", {}).get("created", 0) > t0 * 1000 - 500]
+                                  and m.get("time", {}).get("created", 0) > esik]
                     if assistants:
                         last = assistants[-1]
                         texts = [c.get("text", "") for c in last.get("content", [])

@@ -317,6 +317,21 @@ class KuyrukTestleri(tt.Temel):
         t.bekle(30)
         self.assertEqual([x["durum"] for x in t.toplu_terimler()["kayitlar"][:3]], ["tamam"] * 3)
 
+    def test_tek_tuk_cevapsiz_terim_yeniden_sorulur(self):
+        say = {"n": 0}
+
+        def llm(m):
+            if "HER BİRİNİ" in m and "GRACE" in m:
+                say["n"] += 1
+                if say["n"] <= 2:
+                    return "cevap bozuk"
+            return _llm(m)
+        t = self._kur(llm)
+        t.toplu_baslat("K", [{"baslik": "L", "metin": "Grup: yaw damper, GRACE"}], hedef="yeni")
+        t.bekle(30)
+        self.assertEqual({x["terim"]: x["durum"] for x in t.toplu_terimler()["kayitlar"] if x["durum"] != "ek"},
+                         {"yaw damper": "tamam", "GRACE": "tamam"})
+
     def test_llm_yoksa_genisletmeden_taramaz(self):
         t = self._kur(None)
         t.toplu_baslat("K", [{"baslik": "L", "metin": "Grup: yaw damper, dutch roll"}], hedef="yeni")
