@@ -12,6 +12,7 @@ Terimler, sorgular ve eserler `outputs/collecting/toplu/<id>.sqlite` içindedir 
 """
 import concurrent.futures as cf
 import hashlib
+import json
 import re
 import shutil
 import threading
@@ -98,6 +99,11 @@ def _sorgu(s) -> str:
     if not s.isascii() or len(s) < 3 or (len(k) == 1 and not re.search(r"[a-z][A-Z]|[A-Z]{2}[a-z]|\d|\w-\w", s)):
         return ""
     return s
+
+
+def _imza(hedef, metinler) -> str:
+    """Aynı listenin ikinci kez kuyruğa girmesini tanıyan imza."""
+    return hashlib.sha1("\n".join([hedef or "", *sorted({" ".join(m.lower().split()) for m in metinler})]).encode("utf-8")).hexdigest()
 
 
 def acik_sorgu(terim) -> list:
@@ -270,7 +276,7 @@ class TopluArastirma:
         plan = {"id": f"{time.time_ns():x}", "baslik": _metin(baslik, 90) or ad[0]["baslik"][:90],
                 "baglam": _metin(baglam, 1500), "hedef": hedef, "petek": None if hedef == tp.YENI else hedef,
                 "durum": "suruyor", "adimlar": ad,
-                "imza": hashlib.sha1("\n".join([hedef or "", *sorted(var)]).encode("utf-8")).hexdigest()}
+                "imza": _imza(hedef, [a["metin"] for a in ad])}
         with self._kilit:
             p = self.v.get("plan") or {}
             if any(x.get("imza") == plan["imza"] for x in [p if p.get("durum") != "bitti" else {}]
@@ -429,7 +435,58 @@ class TopluArastirma:
                 "baslangic": datetime.now().strftime("%Y-%m-%d %H:%M"),
                 "adimlar": {x: {"durum": "bekliyor"} for x in ADIMLAR}, **ek}
 
+    def _eski_plan_tasi(self):
+        """Önceki sürümün kuyruğu (adım başına en çok 40 sorgu, liste JSON'da) yeni düzene geçer.
+
+        Eklenen ve onay bekleyen eserler listeye taşınır; bitmemiş kuyruğun adımları bu kez bütün terimleriyle taranır.
+        Yarıda kesilirse yeniden koşar (aynı eser iki kez yazılmaz); eski dosyalar silinmez.
+        """
+        p = self.v.get("plan")
+        if not p or p.get("imza") or not isinstance(p.get("adimlar"), list):
+            return
+
+        def oku(yol):
+            try:
+                return json.loads(yol.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return None
+        adimlar = [a["id"] for a in p["adimlar"]]
+        su_an = str((self.v.get("aktif") or {}).get("id") or "").removeprefix(f"{p['id']}-")
+        eser = [(c.get("adim") or su_an, c) for c in self.v["adaylar"]]
+        for i in adimlar:
+            eser += [(i, c) for c in (oku(self.dizin / "gecmis" / f"{p['id']}-{i}.json") or {}).get("adaylar") or []
+                     if c.get("durum") == "teslim"]
+        eser += [(c.get("adim"), c) for c in oku(self.dizin / "toplu_bekleyen.json") or [] if isinstance(c, dict)]
+        eser = [(i if i in adimlar else adimlar[0], c) for i, c in eser if c.get("durum") in tl.LISTE
+                and all(k in c for k in ("id", "eser", "yazar", "site", "url", "kullanim"))]
+        l, n = self._liste(), 0
+        l.ac()
+        try:
+            for eklenmis in (True, False):                  # eklenmiş kaydı önce yazılır, beklemede bir daha görünmez
+                for i in adimlar:
+                    sec = {c["id"]: c for x, c in eser if x == i and (c["durum"] == "teslim") == eklenmis}
+                    l.sonuc_yaz("Önceki tarama", f"{p['id']} {i} {eklenmis}", i, list(sec.values()))
+                    yeni = [x for x in l.ham(i, -1) if x["id"] in sec]
+                    l.guncelle([{**x, "durum": "aday" if sec[x["id"]]["durum"] == "indiriliyor" else sec[x["id"]]["durum"]} for x in yeni])
+                    n += len(yeni)
+        finally:
+            l.kapat()
+        yedek = self.dizin / "onceki_surum" / f"arastirma-{p['id']}.json"
+        if self.yol.is_file() and not yedek.exists():
+            yedek.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(self.yol, yedek)
+        bitti = p.get("durum") == "bitti"
+        p["adimlar"] = [{"id": a["id"], "baslik": a["baslik"], "metin": a.get("metin") or a["baslik"], "tarandi": bitti,
+                         "durum": a["durum"] if bitti else "bekliyor", "not": ""} for a in p["adimlar"]]
+        p["imza"] = _imza(p["hedef"], [a["metin"] for a in p["adimlar"]])
+        ak = self._plan_aktif(p)
+        ak["durum"] = "durdu" if not bitti else "onay" if l.onay_bekleyen() else "bitti"
+        self.v.update(aktif=ak, adaylar=[], bulunan={})
+        self._olay(f"Önceki sürümün listesi taşındı: {n} eser" + ("" if bitti else "; adımlar bütün anahtar kelimeleriyle taranacak"))
+        self._yaz()
+
     def _plan_basla(self, plan):
+        plan.setdefault("imza", _imza(plan["hedef"], [a["metin"] for a in plan["adimlar"]]))
         self._arsivle()
         self.v.update(plan=plan, adaylar=[], gunluk=[], bulunan={}, otonom=None, aktif=self._plan_aktif(plan))
         self._olay(f"Toplu araştırma başladı: {len(plan['adimlar'])} adım")

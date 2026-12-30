@@ -724,6 +724,10 @@ class Toplama(TopluArastirma):
             if yarim:                     # kullanıcı durdurmadı: panel açılınca `kendisi_devam` sürdürür
                 self.v["plan"]["otomatik"] = True
                 self._yaz()
+        try:
+            self._eski_plan_tasi()
+        except Exception as e:                  # panel yine açılsın; eski dosyalar yerinde, sonraki açılışta yeniden denenir
+            self._olay(f"Önceki sürümün listesi taşınamadı: {type(e).__name__}: {str(e)[:120]}")
         o = self.v.get("otonom")
         if isinstance(o, dict) and o.get("durum") == "suruyor":       # otomatik hat panel kapanırken yarıda kalmış
             o["durum"] = "hata"

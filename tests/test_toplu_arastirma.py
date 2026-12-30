@@ -522,6 +522,43 @@ class KuyrukTestleri(tt.Temel):
             t.bekle(60)
         self.assertEqual((t.durum()["plan"]["durum"], t.durum()["plan"]["liste"]), ("bitti", 0))
 
+    def test_onceki_surumun_kuyrugu_kayipsiz_tasinir(self):
+        def e(i, durum, adim=None, **ek):
+            return {"id": f"e{i}", "eser": f"Yaw Damper Study {i}", "yazar": f"A {i}", "yil": 2020, "site": "Zenodo", "url": f"https://z/{i}",
+                    "sayfa_url": f"https://z/s{i}", "lisans": "", "kullanim": "izin", "ozet": "", "puan": 2, "durum": durum, "not": "",
+                    **({"adim": adim} if adim else {}), **ek}
+        d = self.sp / "outputs" / "collecting"
+        (d / "gecmis").mkdir(parents=True)
+        adimlar = [{"id": "1", "baslik": "Bir", "metin": "Grup: yaw damper, roll damper, flutter", "durum": "bitti", "not": "", "eklenen": 1, "konular": []},
+                   {"id": "2", "baslik": "İki", "metin": "Grup: gust load, flutter, dutch roll", "durum": "suruyor", "not": ""},
+                   {"id": "3", "baslik": "Üç", "metin": "Grup: aileron, rudder, elevator", "durum": "bekliyor", "not": ""}]
+        plan = {"id": "18f5", "baslik": "Eski", "baglam": "", "hedef": "yeni", "petek": None, "durum": "suruyor", "adimlar": adimlar}
+        aktif = {"id": "18f5-2", "konu": "İki", "konular": [], "anahtar_kelimeler": [], "hedef": "yeni", "petek": None,
+                 "korpus_adi": "Eski", "durum": "suruyor", "baslangic": "", "adimlar": {x: {"durum": "bekliyor"} for x in tp.ADIMLAR}}
+        v = {"aktif": aktif, "sira": [], "gunluk": [], "bulunan": {}, "otonom": None, "plan": plan,
+             "adaylar": [e(5, "teslim"), e(6, "indiriliyor"), e(7, "ham"), e(8, "elendi")]}
+        (d / "arastirma.json").write_text(json.dumps(v), encoding="utf-8")
+        (d / "gecmis" / "18f5-1.json").write_text(json.dumps({"adaylar": [e(1, "teslim"), e(2, "aday"), e(9, "elendi")]}), encoding="utf-8")
+        bek = json.dumps([e(1, "aday", "1"), e(2, "aday", "1"), e(3, "kontrol", "1", dosya="x.pdf"), e(4, "elle", "1")])
+        (d / "toplu_bekleyen.json").write_text(bek, encoding="utf-8")
+        for _ in range(2):                                      # ikinci açılış yeniden taşımaz
+            t = self._kur()
+            p = t.durum()["plan"]
+            self.assertEqual(p["sayilar"], {"teslim": 2, "aday": 2, "kontrol": 1, "elle": 1})
+            self.assertEqual([(a["durum"], a["eklenen"], a["onay"]) for a in p["adimlar"]],
+                             [("bekliyor", 1, 3), ("bekliyor", 1, 1), ("bekliyor", 0, 0)])
+            self.assertEqual((p["durum"], p["otomatik"]), ("durdu", True))
+            self.assertEqual(sum("taşındı: 6 eser" in o["metin"] for o in t.durum()["gunluk"]), 1)
+        self.assertEqual((d / "toplu_bekleyen.json").read_text("utf-8"), bek)
+        self.assertEqual(json.loads((d / "onceki_surum" / "arastirma-18f5.json").read_text("utf-8"))["plan"]["adimlar"][0]["eklenen"], 1)
+        self.assertTrue(t.kendisi_devam())
+        t.bekle(60)
+        p = t.durum()["plan"]
+        self.assertEqual(p["durum"], "bitti")
+        self.assertEqual(t.toplu_terimler()["toplam"] >= 8, True)          # 9 terim, "flutter" ortak
+        self.assertGreaterEqual(p["sayilar"]["teslim"], 2)
+        self.assertEqual(p["sayilar"]["kontrol"], 1)
+
     def test_kaynak_seridi_hizi(self):
         l = mock.Mock(sorulan=lambda ad: {"b"}, kaynak_sayilari=dict)
         x = ta._Serit(("K", "", None, (), 3.0), l, [("a", "1"), ("b", "1"), ("c", "2")])
