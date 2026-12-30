@@ -763,6 +763,8 @@ class TopluArastirma:
             saglam = [x for x in self._seritler if not x.kapali and not x.mola]
             if saglam and not any(x.bekletir(a["id"]) for x in saglam):
                 return
+            if all(x.reddetti and x.basari for x in self._seritler):
+                return                          # hepsi cevap verdi ama konuyu hiçbiri tutmuyor: kesinti değil
             if not saglam and all(x.kapali or x.mola >= EN_COK_MOLA for x in self._seritler):
                 raise KuyrukDur(KAYNAK_YOK)
             ham = {ad: d.get("ham", 0) for ad, d in l.say_adim().items()}

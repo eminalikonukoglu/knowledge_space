@@ -496,11 +496,16 @@ class KuyrukTestleri(tt.Temel):
             return iter([])
         t = self._iki_kaynak(ikinci)
         with mock.patch.object(ta, "BOS_SORGU", 5):
-            t.toplu_baslat("K", t.adimla(LISTE)["adimlar"], hedef="yeni")
+            t.toplu_baslat("K", self.ADIMLAR, hedef="yeni")
             t.bekle(60)
-        self.assertEqual((len(bos), t.durum()["plan"]["durum"], t.durum()["plan"]["eksik"]), (5, "bitti", 0))
-        self.assertGreater(len(self.sorulan), 20)
-        self.assertTrue(any("sonuç vermiyor (5 sorgu)" in o["metin"] for o in t.durum()["gunluk"]))
+            self.assertEqual((len(bos), t.durum()["plan"]["durum"], t.durum()["plan"]["eksik"]), (5, "bitti", 0))
+            self.assertGreater(len(self.sorulan), 5)
+            self.assertTrue(any("sonuç vermiyor (5 sorgu)" in o["metin"] for o in t.durum()["gunluk"]))
+            t = self._iki_kaynak(ikinci)                 # hiçbir kaynak konuyu tutmuyor: kesinti sanılıp beklenmez
+            t.kapat()
+            t.toplu_baslat("Boş", t.adimla(LISTE)["adimlar"], hedef="yeni")
+            t.bekle(60)
+        self.assertEqual((t.durum()["plan"]["durum"], t.durum()["plan"]["liste"]), ("bitti", 0))
 
     def test_kaynak_seridi_hizi(self):
         l = mock.Mock(sorulan=lambda ad: {"b"}, kaynak_sayilari=dict)
