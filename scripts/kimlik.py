@@ -44,6 +44,8 @@ DOLGU = frozenset({
 # OCR'da tek tek boşlukla ayrılmış harf dizileri: "V E N K A T E S A N" → "venkatesan".
 # En az 4 tek harf art arda (ve öncesi/sonrası harf değil) birleştirilir.
 _OCR_RUN = re.compile(r"(?<![a-z0-9])([a-z](?: [a-z]){3,})(?![a-z0-9])")
+# Soyadından sonra gelen baş harfler: "Abraham DR; Cao X." → "Abraham; Cao"
+_BAS_HARFLER = re.compile(r"(?<=[^\W\d_A-Z])[ ]+(?:[A-Z]\.?[ -]?){1,3}(?=\s*(?:[;,&]|$))")
 _SAYFA_RE = re.compile(r"<!--\s*s\.(\d+)\s*-->")
 
 
@@ -117,6 +119,14 @@ def soyadlar(yazar) -> list:
     return out
 
 
+def _soyad_adaylari(yazar) -> list:
+    """Sondaki baş harfler atlanınca kalan soyadlar. PubMed biçimi: 'Wang S; Abraham DR' → ['wang', 'abraham']."""
+    if isinstance(yazar, (list, tuple)):
+        yazar = "; ".join(str(y) for y in yazar)
+    adlar = norm_yazarlar(_BAS_HARFLER.sub("", str(yazar or "")))
+    return [s for s in (next((k for k in reversed(ad.split()) if len(k) >= 2), None) for ad in adlar) if s]
+
+
 # --------------------------------------------------------------------------- #
 # Karar
 # --------------------------------------------------------------------------- #
@@ -138,6 +148,11 @@ def kimlik_karari_detay(baslik, yazar, ilk_sayfalar) -> dict:
         # OCR harf aralığı yedeği: "V E N K A T E S A N" → "venkatesan" (yalnız >=5 harfli soyadlar)
         bitisik = metin.replace(" ", "")
         bulunan = [s for s in soy if len(s) >= 5 and s in bitisik]
+    if baslik_tam and not bulunan:
+        # Başlık birebir geçiyorsa soyadı daha esnek aranır: "Wang S" biçimi ve bitişik kurum numarası ("Hu1").
+        # Başlık yalnız kelime kelime tutuyorsa aranmaz: kısa soyadlar başka makalede de rastlanır.
+        rakamsiz = {k.rstrip("0123456789") for k in kelimeler}
+        bulunan = [s for s in _soyad_adaylari(yazar) if s in rakamsiz]
     yazar_var = bool(bulunan)
     if yazar_var and (baslik_tam or oran >= 0.8):
         karar = "dogrulandi"

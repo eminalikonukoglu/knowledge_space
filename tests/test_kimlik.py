@@ -151,6 +151,20 @@ class TestNorm(unittest.TestCase):
 # --------------------------------------------------------------------------- #
 # 2) kimlik_karari
 # --------------------------------------------------------------------------- #
+class TestYazarBicimleri(unittest.TestCase):
+    """PubMed "Wang S" biçimi ve PDF'te ada bitişen kurum numarası ("Hu1") doğru eseri kontrole düşürmesin."""
+    METIN = "TYPE Original Research Low Bit Neural Quantization Survey Shan Wang1,2, Tie Hu1* and Dan Abraham3 Abstract we study"
+
+    def test_birebir_baslikta_soyad_esnek_aranir(self):
+        for yazar in ("Wang S", "Wang S; Zhou Q", "Tie Hu; Bob Jones", "Abraham DR", "Hu T.", ["Hu T", "X Y"]):
+            self.assertEqual(km.kimlik_karari("Low-Bit Neural Quantization: Survey", yazar, self.METIN), "dogrulandi", yazar)
+        self.assertEqual(km.kimlik_karari("Low-Bit Neural Quantization: Survey", "Zhou Q", self.METIN), "insan-baksin")
+
+    def test_baslik_birebir_degilse_kisa_soyad_yetmez(self):
+        for yazar in ("Wang S", "Tie Hu"):
+            self.assertEqual(km.kimlik_karari("Neural Survey of Low Bit Quantization", yazar, self.METIN), "insan-baksin", yazar)
+
+
 class TestKimlikKarari(unittest.TestCase):
     def test_plan_ornegi_dogrulandi(self):
         d = km.kimlik_karari("Robust Control Theory", "Andrzej Bartoszewicz",

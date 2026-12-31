@@ -348,6 +348,9 @@ class Liste:
             out += self._sec(f"id IN ({_soru(len(p))})", p)
         return out
 
+    def kontrol_bekleyen(self) -> list:
+        return self._sec("durum='kontrol'")
+
     def onay_bekleyen(self) -> list:
         """Kullanıcı isterse toptan indirilecekler (dosyası inmiş "kontrol" kayıtları tek tek onaylanır)."""
         return self._sec("durum IN ('aday','elle')")

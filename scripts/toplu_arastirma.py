@@ -44,6 +44,7 @@ KAYNAK_YOK = "Kaynaklara ulaşılamıyor; internet bağlantısı gelince kaldı�
 INDIRME_YOK = "İndirme sunucuları cevap vermiyor; bağlantı gelince kaldığı yerden devam edin"
 LLM_YOK = "Yapay zekâ cevap vermiyor; bağlantı gelince kaldığı yerden devam edin"
 LISANS_YOK = "Lisansı okunamadı"
+KIMLIK = 2                   # başlık ve yazar denetiminin sürümü: artınca kontrol bekleyen dosyalar bir kez yeniden denetlenir
 YENIDEN_SN = 600             # kesinti yüzünden duran kuyruk bu kadar sonra kendiliğinden yeniden dener (sn)
 EN_AZ_DISK_GB = 10
 ELE_ESIK = 200               # kaynaklar aranırken bu kadar eser birikince puanlanır
@@ -559,6 +560,8 @@ class TopluArastirma:
             self._disk_bak()
             l.sifirla(self._kitaplik()[0])
             self._eleme_yenile(p, l)
+            self._kontrol_is = threading.Thread(target=self._kontrol_yenile, args=(p, l), daemon=True)
+            self._kontrol_is.start()
             while not self._dur.is_set():
                 self._plan_algila(p, l)
                 self._plan_genislet(p, l)
@@ -568,6 +571,7 @@ class TopluArastirma:
                 self._her_adim(p, "tarandi", "indirme", lambda a: self._adim_indir(l, a))
                 if not any(a["durum"] in ("bekliyor", "tarandi") for a in p["adimlar"]):
                     break
+            self._kontrol_is.join()
             if not self._dur.is_set():
                 self._plan_bitir(p)
         except Exception as e:
@@ -581,6 +585,8 @@ class TopluArastirma:
                 t.join(60)
             if getattr(self, "_erken_is", None) is not None:      # başlayan indirme biter, yenisi başlamaz
                 self._erken_is.join()
+            if getattr(self, "_kontrol_is", None) is not None:
+                self._kontrol_is.join()
             self.v["adaylar"] = []
             l.sifirla(self._kitaplik()[0])
             l.kapat()
@@ -1010,6 +1016,28 @@ class TopluArastirma:
             if bekle > 0:
                 self._dur.wait(bekle)
             self._arxiv_son = time.monotonic()
+
+    def _kontrol_yenile(self, p, l):
+        """Başlık ve yazar denetimi değiştiyse kontrol bekleyen dosyalar indirme sürerken bir kez yeniden denetlenir.
+
+        Yarıda kesilirse sonraki açılışta kalanlarla sürer: doğrulananlar listeden çıkmıştır."""
+        if p.get("kimlik") == KIMLIK:
+            return
+        n = 0
+        for c in l.kontrol_bekleyen():
+            if self._dur.is_set():
+                return
+            try:
+                if self._yeniden_denetle(c):
+                    l.guncelle([c])
+                    n += 1
+            except Exception:
+                continue                # okunamayan dosya kullanıcının kontrolünde kalır
+        with self._kilit:
+            p["kimlik"] = KIMLIK
+            if n:
+                self._olay(f"Kontrol bekleyen {n} eserin başlığı ve yazarı doğrulandı, kitaplık kuyruğuna eklendi")
+            self._yaz()
 
     def _erken_indir(self, l):
         """Tarama sürerken en uygun eserleri indirir: tarama saatler sürer, korpusun işleyicisi bu sürede boş durmasın.

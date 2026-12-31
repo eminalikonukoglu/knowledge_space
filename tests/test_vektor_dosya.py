@@ -86,6 +86,23 @@ class VektorDosyaTestleri(unittest.TestCase):
             c.append(_birim(2, 5))
         self.assertEqual((self.npy.read_bytes(), os.listdir(self.t)), (b"eski", ["_all.npy"]))
 
+    def test_onden_oku_sirayi_korur_ve_ilerideki_isleri_okur(self):
+        okunan = []
+
+        def dosyalar(i):
+            okunan.append(i)
+            return [self.npy, Path(self.t) / "olmayan"]
+        self.npy.write_bytes(b"x")
+        g = vd.onden_oku(range(50), dosyalar, isci=4, ileri=10)
+        self.assertEqual(next(g), 0)
+        self.assertLessEqual(len(okunan), 11)               # bütün listeyi birden belleğe çekmez
+        self.assertEqual(list(g), list(range(1, 50)))
+        self.assertEqual(sorted(okunan), list(range(50)))
+        g = vd.onden_oku(range(50), dosyalar, isci=2, ileri=5)
+        next(g)
+        g.close()                                           # yarıda bırakılınca iş parçacıkları kapanır
+        self.assertEqual(list(vd.onden_oku([], dosyalar)), [])
+
     def test_yuklu_indeks_yenilenebilir(self):
         """Windows'ta asıl sorun: arama servisi açıkken yeni indeks yazılabilmeli, eski yükleme bunu fark etmeli."""
         def yaz(n):

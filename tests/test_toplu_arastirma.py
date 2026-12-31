@@ -306,12 +306,32 @@ class KuyrukTestleri(tt.Temel):
         self.assertEqual({tl.sorgu_anahtari(s) for x in k["kayitlar"] for s in x["sorgular"]},
                          set(map(tl.sorgu_anahtari, self.sorulan)))
 
+    def test_kontrol_bekleyenler_yeni_kuralla_bir_kez_yeniden_denetlenir(self):
+        import kimlik
+        self.eserler = [tt._eser(1, "Yaw Damper Design", "Smith A"), tt._eser(2, "Yaw Damper Study", "Jones B")]
+        self.icerik.update({"1": "Yaw Damper Design by Ann Smith1", "2": "Yaw Damper Study by somebody else"})
+        t = self._kur()
+        with mock.patch.object(kimlik, "_soyad_adaylari", return_value=[]):         # eski kural
+            t.toplu_baslat("K", self.ADIMLAR[:1], hedef="yeni")
+            t.bekle(60)
+        durum = lambda: {c["eser"]: c["durum"] for c in t.toplu_eserler()["kayitlar"]}      # noqa: E731
+        self.assertEqual(durum(), {"Yaw Damper Design": "kontrol", "Yaw Damper Study": "kontrol"})
+        p, l = t.v["plan"], t._liste()
+        t._dur.clear()
+        t._kontrol_yenile(p, l)
+        self.assertEqual(durum()["Yaw Damper Design"], "kontrol")                   # bu sürümle zaten denetlendi
+        p["kimlik"] = ta.KIMLIK - 1
+        t._kontrol_yenile(p, l)
+        self.assertEqual(durum(), {"Yaw Damper Design": "teslim", "Yaw Damper Study": "kontrol"})
+        self.assertTrue((t._hedef() / "inbox" / "yaw-damper-design.pdf").is_file())
+        self.assertEqual(p["kimlik"], ta.KIMLIK)
+
     def test_adim_basina_eser_siniri_yok(self):
         self.eserler = [tt._eser(i, f"Yaw Damper Study {i}") for i in range(100, 170)]
         self.icerik = {str(i): f"Yaw Damper Study {i} by Ann Smith" for i in range(100, 170)}
         t = self._kur(lambda m: _llm(m) if "KAYITLAR" not in m else json.dumps({str(i): 3 for i in range(1, 26)}))
         t.toplu_baslat("K", self.ADIMLAR[:1], hedef="yeni")
-        t.bekle(60)
+        t.bekle(240)            # dolu işlemcide 70 indirme bir dakikayı aşabilir; bitince hemen döner
         self.assertEqual(t.durum()["plan"]["adimlar"][0]["eklenen"], 70)
 
     def test_llm_eksik_birakirsa_terim_tek_basina_sorulur(self):

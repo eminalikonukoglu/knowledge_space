@@ -36,8 +36,10 @@ from pathlib import Path
 
 SURUM = "1.1"
 VARSAYILAN_POLL = 5.0
-TUR_BASINA = 150        # bir turda işlenen eser: binlerce eserlik kuyrukta da eserler tur tur aranabilir olsun
-KOMUT_ZAMAN_ASIMI = {"grind": 3 * 3600, "pack": 900, "korpus": 1800}
+TUR_BASINA = 150        # bir turda işlenen en az eser: binlerce eserlik kuyrukta da eserler tur tur aranabilir olsun
+TUR_PAYI = 4            # her tur bütün korpusu da gözden geçirir; tur, hazır eserlerin dörtte birinden küçük olmaz
+KORPUS_ARASI = 12 * 3600  # sırada eser varken indirilebilir paket en sık bu arayla (sn) yenilenir
+KOMUT_ZAMAN_ASIMI = {"grind": 24 * 3600, "pack": 3 * 3600, "korpus": 3 * 3600}
 # Öğütücünün bir turda tamamlaması beklenen aşamalar (grind_status.json'daki "status" hariç)
 ASAMA_SIRASI = ("intake", "verify", "convert", "vector", "graph", "norm", "cards", "pack")
 
@@ -277,6 +279,15 @@ def aktif_sorgu(space: Path) -> str | None:
     return None
 
 
+def tur_boyu(space) -> int:
+    """Bu turda alınacak eser. Sabit 150'de turun değişmeyen yükü (dizin, kartlar, paket) korpusla birlikte büyürdü."""
+    try:
+        hazir = sum(1 for e in os.scandir(Path(space) / "cleaned") if e.is_dir())
+    except OSError:
+        hazir = 0
+    return max(TUR_BASINA, hazir // TUR_PAYI)
+
+
 def _son_korpus_zip(space: Path) -> dict | None:
     d = Path(space) / "outputs" / "korpus"
     if not d.is_dir():
@@ -453,7 +464,9 @@ class OtonomIsleyici:
 
     @staticmethod
     def _kisa(metin: str, n: int = 240) -> str:
-        return " ".join(str(metin or "").split())[:n]
+        """Tek satır; uzunsa sonu kalır (hatanın asıl nedeni son satırdadır)."""
+        s = " ".join(str(metin or "").split())
+        return s if len(s) <= n else "…" + s[1 - n:]
 
     # ---- pack + korpus (ortak adımlar)
     def _pack_korpus(self, adimlar: dict) -> str | None:
@@ -465,6 +478,11 @@ class OtonomIsleyici:
         komut = [self.python, str(self.scripts_dir / "space_pack.py"), str(self.space)]
         rc, out, err = self._calistir(komut, _zaman_asimi("pack"))
         adimlar["pack"] = {"durum": "bitti" if rc == 0 else "hata", "rc": int(rc), "not": self._kisa(err or out)}
+        son = _son_korpus_zip(self.space)
+        if (adimlar["pack"]["durum"] == "bitti" and son and bekleyen_say(self.space / "inbox")
+                and time.time() - datetime.fromisoformat(son["zaman"]).timestamp() < KORPUS_ARASI):
+            adimlar["korpus"] = {"durum": "bitti", "rc": 0, "not": "sırada eser var; paket sonra yenilenecek", "zip": son}
+            return None
         self._guncelle(asama="korpus")
         # --eksikleri-atla: henüz işlenmemiş (sıradaki) açık eserler korpusu engellemez.
         komut = [self.python, str(self.scripts_dir / "korpus_paketi.py"), "--space", str(self.space),
@@ -529,7 +547,7 @@ class OtonomIsleyici:
                 # uzatsın; aksi halde dış süreç beklemesi artırılsa bile grind 10800 sn'de kesiliyordu.
                 komut = [self.python, str(self.scripts_dir / "kovan_grind.py"), "--space", str(self.space),
                          "--inbox", str(inbox), "--once",
-                         "--stage-timeout", str(int(_zaman_asimi("grind"))), "--intake-en-cok", str(TUR_BASINA)]
+                         "--stage-timeout", str(int(_zaman_asimi("grind"))), "--intake-en-cok", str(tur_boyu(self.space))]
                 # S-7: yarım kalmış turda yalnız eksik aşamalar koşar (eksik yoksa komut değişmez).
                 # status: grind_status.json bu koşudan sonra da yazılsın (yoksa yarım tur algısı sürer).
                 eksik = eksik_asamalar(self.space)

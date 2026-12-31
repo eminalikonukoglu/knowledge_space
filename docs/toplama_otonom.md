@@ -518,3 +518,20 @@ Başka araştırma varsa toplu iş sıraya girer. Testler: `test_toplu_arastirma
 - **Harita (`kovan_grind --workers`):** 12 yerine 48 istek aynı anda gider. Ölçüm (deepseek-v4.1-flash): 64 eş zamanlı istekte
   hata yok, medyan cevap 27 sn'den 34 sn'ye, toplam hız saniyede 0,3 istekten 1,1'e.
 - **Arama vektörleri:** bge-m3 ekran kartında yarım hassasiyette çalışır: saniyede 50 yerine 154 parça.
+
+## Büyüyen korpus: tur boyu ve paket (31 Ara 2026)
+
+- **Tur boyu (`otonom_isleyici.tur_boyu`):** her tur dizini, kartları ve paketi bütün korpus için gözden geçirir; bu yük korpusla
+  büyür. Tur 150 eserde sabit kalsaydı binlerce eserden sonra zamanın çoğu bu yüke giderdi. Tur artık en az 150 eser, büyük
+  korpusta hazır eserlerin dörtte biridir. Adım süre sınırları da buna göre uzundur (`KOMUT_ZAMAN_ASIMI`).
+- **İndirilebilir paket:** eser adları 70 karaktere kadar uzadığından uzun adlı korpusta yollar Windows'un 260 karakter sınırını
+  aşıyor, paket üretilemiyordu. Paket klasörünün adı en çok 24 karakterlik korpus adıyla kurulur (`klasor_adi`); yine sığmayacak
+  bir hedef kopyalamadan önce açık bir hatayla durur (`tasinabilir_paket.yol_siniri`). Sırada eser varken paket en sık 12 saatte
+  bir yenilenir (`KORPUS_ARASI`); paneldeki düğme her zaman hemen üretir.
+- **Hata metni:** uzun hatanın başı değil sonu saklanır; asıl neden son satırdadır.
+- **Önden okuma (`vektor_dosya.onden_oku`):** dizin adımı her tur her eserin dört küçük dosyasını okur. Sabit diskte bunlar 16 iş
+  parçacığıyla önden okunur: eser başına 385 ms yerine 75 ms. Paketler de eser klasörlerini yan yana kopyalar.
+- **Yazar denetimi (`kimlik.py`):** "Kontrol gerekli" 599 esere çıkmıştı; 150 örneğin 127'sinde başlık dosyada birebir vardı ama soyadı
+  bulunamıyordu. PubMed biçimi ("Wang S") ve ada bitişen kurum numarası ("Hu1") artık tanınır, yalnız başlık birebir geçiyorsa.
+  Örneklerin 114'ü doğrulandı; 3.600 yanlış eşlemede yeni yanlış kabul çıkmadı. Kural değişince (`toplu_arastirma.KIMLIK`) bekleyen
+  dosyalar indirme sürerken bir kez yeniden denetlenir; tutmayanlar kullanıcının kontrolünde kalır.

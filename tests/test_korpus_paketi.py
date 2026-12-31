@@ -310,6 +310,44 @@ class KorpusPaketiTestleri(unittest.TestCase):
         self.assertEqual([p.name for p in self.hedef.iterdir() if p.name.startswith(".tmp")], [])
         self.assertEqual([p.name for p in self.hedef.iterdir() if p.name.startswith(".eski")], [])
 
+    def test_uzun_adli_korpus_yol_sinirina_sigar(self):
+        """70 karakterlik eser adları: eski klasör adlarıyla yol 260'ı aşıyor, paket hiç üretilemiyordu."""
+        if not _fts5_var():
+            self.skipTest("sqlite FTS5 yok")
+        uzun = "bir-iki-" * 8 + "uc-dort"
+        sp = self.sp.rename(self.sp.with_name("k"))
+        (sp / "cleaned" / "kitap-b" / "kitap-b.md").rename(sp / "cleaned" / "kitap-b" / f"{uzun}.md")
+        (sp / "cleaned" / "kitap-b").rename(sp / "cleaned" / uzun)
+        for p in (sp / "kimlikler.json", sp / "index" / "vector" / "_all.meta.jsonl", *sp.rglob("*cards.jsonl"), *sp.glob("outputs/logs/*.jsonl")):
+            p.write_text(p.read_text(encoding="utf-8").replace("kitap-b", uzun), encoding="utf-8")
+        for p in (sp / "config.yaml", sp / "manifest.json"):
+            p.write_text(p.read_text(encoding="utf-8").replace("aero-test", "looped-transformers-recurrent-depth"), encoding="utf-8")
+        kok = self.hedef
+        pay = 259 - len(str(kok)) - len("//looped-transformers-korpus/cleaned//") - 2 * len(uzun) - 4
+        if pay > 1:
+            kok = kok / ("d" * (pay - 1))       # sınırın hemen altı: tek karakter uzasa sığmaz
+        rapor = kk.korpus_uret(sp, hedef=kok, sessiz=True)
+        self.assertEqual(Path(rapor["hedef"]).name, "looped-transformers-korpus")
+        self.assertTrue((Path(rapor["hedef"]) / "cleaned" / uzun / f"{uzun}.md").is_file())
+        with zipfile.ZipFile(rapor["zip"]) as zf:
+            self.assertIn(f"looped-transformers-korpus/cleaned/{uzun}/{uzun}.md", zf.namelist())
+            self.assertIn("looped-transformers-korpus/arac/space_explore.py", zf.read("SKILL.md").decode("utf-8"))
+        self.assertEqual([p.name for p in kok.iterdir() if p.name.startswith(".")], [])
+        if os.name == "nt":
+            with self.assertRaisesRegex(kk.KorpusHatasi, "çok uzun"):
+                kk.korpus_uret(sp, hedef=kok.with_name(kok.name + "d" * 40), sessiz=True)
+
+    def test_yasak_ad_taramasi(self):
+        adlar = {"gizli-kitap", "v1.2 notlari"} | {f"baska-{i}" for i in range(5000)}
+        for metin, bulunan in (("x gizli-kitap, y", "gizli-kitap"), ("cok-gizli-kitap gizli-kitap-2 gizli", None),
+                               ('{"b": "v1.2 notlari"}', "v1.2 notlari"), ("baska-4999", "baska-4999"), ("", None)):
+            self.assertEqual(kk._yasak_ad(metin, adlar), bulunan, metin)
+
+    def test_klasor_adi(self):
+        for slug, ad in (("aero-control", "aero-control"), ("gizli-latent-iletisim", "gizli-latent-iletisim"),
+                         ("looped-transformers-recurrent-depth", "looped-transformers"), ("a" * 40, "a" * 24)):
+            self.assertEqual(kk.klasor_adi(slug), ad + "-korpus")
+
     def test_eksik_eser_varsayilan_hata_eksikleri_atla_ile_uretilir(self):
         # Collecting ile yeni eklenmiş ama henüz öğütülmemiş (cleaned'i olmayan) eser senaryosu
         if not _fts5_var():

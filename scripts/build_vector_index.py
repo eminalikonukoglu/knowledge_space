@@ -689,7 +689,9 @@ def _gom(model, texts):
 def _eserleri_isle(model, idxd, books, yenile, t0, ozet, cift):
     """Her eseri gomer ya da hazir vektorunu okur, dogrulananlari cift'e ekler; sonuclari ozet'e yazar."""
     seen = set()  # tam metin sha1 kumesi (eski 500-kar onek dedupe'u yerine)
-    for bi, d in enumerate(books, 1):
+    def dosyalar(d):
+        return (d / f"{d.name}.md", *(idxd / f"{d.name}{ek}" for ek in (".stamp.json", ".npy", ".meta.jsonl")))
+    for bi, d in enumerate(vd.onden_oku(books, dosyalar), 1):
         md = d / f"{d.name}.md"
         if not md.exists():
             continue

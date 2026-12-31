@@ -77,6 +77,7 @@ def _tasi(kaynak, hedef):
 FORMAT = "kovan-korpus/1"
 GENERATOR = "korpus_paketi.py"
 SON_EK = "-korpus"
+AD_EN_UZUN = 24         # klasör adındaki korpus adı: eser yolları Windows'un 260 karakter sınırına sığsın
 KORPUS_DIR_ENV = "KOVAN_KORPUS_DIR"
 SABLON_YOLU = _SCRIPT_DIZINI.parent / "templates" / "korpus" / "SKILL.template.md"
 ARAC_DOSYALARI = ("space_explore.py", "lexical_indeks.py")
@@ -124,16 +125,23 @@ def _slug_baslik(space: Path) -> tuple:
     return tp._petek_slug(space), tp._petek_baslik(space)
 
 
+def klasor_adi(slug: str) -> str:
+    """Paket klasörünün (ve zip'in) adı; uzun korpus adı kelime sınırından kısaltılır."""
+    if len(slug) > AD_EN_UZUN:
+        slug = slug[:AD_EN_UZUN + 1].rpartition("-")[0] or slug[:AD_EN_UZUN]
+    return slug + SON_EK
+
+
 def korpus_klasor_yolu(space) -> Path:
     space = Path(space).expanduser()
     slug, _ = _slug_baslik(space)
-    return korpus_dizini(space) / f"{slug}{SON_EK}"
+    return korpus_dizini(space) / klasor_adi(slug)
 
 
 def korpus_zip_yolu(space) -> Path:
     space = Path(space).expanduser()
     slug, _ = _slug_baslik(space)
-    return korpus_dizini(space) / f"{slug}{SON_EK}.zip"
+    return korpus_dizini(space) / f"{klasor_adi(slug)}.zip"
 
 
 def kaynak_imza(space) -> dict:
@@ -462,6 +470,16 @@ def _sizinti_tara(kok: Path, skill_metni: str = "") -> list:
     return sorunlar
 
 
+def _yasak_ad(metin: str, adlar: set) -> str | None:
+    """Metinde tam sözcük olarak geçen ilk yasak ad. Süre ad sayısına bağlı değildir."""
+    for m in re.finditer(r"[\w-]+", metin):
+        if m.group() in adlar:
+            return m.group()
+    ozel = [s for s in sorted(adlar) if not re.fullmatch(r"[\w-]+", s)]       # nokta, boşluk vb. içeren adlar
+    m = re.search(r"(?<![\w-])(?:" + "|".join(map(re.escape, ozel)) + r")(?![\w-])", metin) if ozel else None
+    return m.group() if m else None
+
+
 def dogrula(petek, kapsam_set: set, yasak_set: set | None = None, skill_metni: str = "") -> dict:
     """Korpus klasörü doğrulaması: kapsam sızıntısı + şifre/yerel iz + lexical. {tamam, kontroller, sorunlar}."""
     petek = Path(petek)
@@ -550,7 +568,6 @@ def dogrula(petek, kapsam_set: set, yasak_set: set | None = None, skill_metni: s
 
     # 5) kapsam dışı slug taraması (index dosyalarında ad geçiyor mu)
     if yasak_set:
-        rx = re.compile(r"(?<![\w-])(" + "|".join(re.escape(s) for s in sorted(yasak_set)) + r")(?![\w-])")
         hedefler = ["manifest.json", "index/space_map.json", "index/toc.jsonl", "index/entity_index.tsv",
                     "index/fact_cards/cards.jsonl", "index/fact_cards/cards.pages.tsv",
                     "outputs/logs/graph_entities_clean.jsonl", "outputs/logs/graph_edges_clean.jsonl"]
@@ -563,9 +580,9 @@ def dogrula(petek, kapsam_set: set, yasak_set: set | None = None, skill_metni: s
                 metin = p.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
-            m = rx.search(metin)
-            if m:
-                bulunan.append(f"{rel}: {m.group(1)}")
+            ad = _yasak_ad(metin, yasak_set)
+            if ad:
+                bulunan.append(f"{rel}: {ad}")
         kontrol("yasak_slug_taramasi", not bulunan, "; ".join(bulunan[:4]))
 
     # 6) lexical indeks
@@ -624,8 +641,9 @@ def korpus_uret(space, kapsam: str = KAPSAM_VARSAYILAN, hedef=None, sessiz: bool
     eksik = [s for s in sorted(kapsam_set) if not (space / "cleaned" / s / f"{s}.md").is_file()]
     if eksik and eksikleri_atla:
         # Henüz işlenmemiş (inbox/kuyrukta bekleyen) eserler korpusa alınmaz; işlenmiş kalanlarla üretilir.
+        # Gizli değildirler: adları kapsam dışı taramasına girmez (binlerce ad taramayı saatlere çıkarır, tek kelimelik
+        # bir ad da başka eserin metninde geçip paketi haksız yere reddettirirdi). Verileri zaten kapsam_set ile süzülür.
         kapsam_set -= set(eksik)
-        yasak_set |= set(eksik)
         # Uyarıya eser adları YAZILMAZ: manifest.json'a girer ve kapsam dışı slug taramasını (dogrula) takardı.
         uyarilar.append(f"{len(eksik)} eser henüz işlenmedi (cleaned/<eser>/<eser>.md yok); korpusa alınmadı")
         if not kapsam_set:
@@ -655,17 +673,21 @@ def korpus_uret(space, kapsam: str = KAPSAM_VARSAYILAN, hedef=None, sessiz: bool
     if kok.is_file():
         raise KorpusHatasi(f"hedef bir dosya: {kok}")
     kok.mkdir(parents=True, exist_ok=True)
-    son_ad = f"{slug}{SON_EK}"
+    son_ad = klasor_adi(slug)
     son_hedef = kok / son_ad
     zip_yolu = kok / f"{son_ad}.zip"
     pid = os.getpid()
-    tmp_hedef = kok / f".tmp-{son_ad}-{pid}"
+    tmp_hedef = kok / f".tmp-{pid}"
     tmp_zip = zip_yolu.with_name(zip_yolu.name + f".tmp{pid}")
 
     def log(*a):
         if not sessiz:
             print(*a, flush=True)
 
+    try:
+        tp.yol_siniri(space / "cleaned", kapsam_set, son_hedef / "cleaned")
+    except tp.PaketHatasi as e:
+        raise KorpusHatasi(str(e))
     if tmp_hedef.exists():
         shutil.rmtree(tmp_hedef, ignore_errors=True)
     try:
@@ -673,9 +695,7 @@ def korpus_uret(space, kapsam: str = KAPSAM_VARSAYILAN, hedef=None, sessiz: bool
             (tmp_hedef / d).mkdir(parents=True, exist_ok=True)
 
         # 1) cleaned (kapsam içi; log/pycache kopyalanmaz)
-        for s in sorted(kapsam_set):
-            shutil.copytree(space / "cleaned" / s, tmp_hedef / "cleaned" / s,
-                            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", "*.log"))
+        tp.cleaned_kopyala(space / "cleaned", kapsam_set, tmp_hedef / "cleaned")
         log(f"cleaned: {len(kapsam_set)} eser")
 
         # 2) filtrelenmiş chunk meta
@@ -717,7 +737,7 @@ def korpus_uret(space, kapsam: str = KAPSAM_VARSAYILAN, hedef=None, sessiz: bool
         sp = subprocess.run([sys.executable, str(_SCRIPT_DIZINI / "space_pack.py"), str(tmp_hedef),
                              "--kapsam", "tum"],
                             capture_output=True, text=True, encoding="utf-8", errors="replace",
-                            env=_sub_env(), timeout=900)
+                            env=_sub_env(), timeout=3 * 3600)
         if sp.returncode != 0:
             raise KorpusHatasi(f"space_pack başarısız (rc={sp.returncode}): "
                                f"{(sp.stderr or sp.stdout or '')[-400:]}")
@@ -801,7 +821,7 @@ def korpus_uret(space, kapsam: str = KAPSAM_VARSAYILAN, hedef=None, sessiz: bool
                     "Bu Python'un sqlite3'ünde FTS5 yok/indeks hazır değil; `search` otomatik olarak yavaş "
                     "BM25 yolundan çalışır (yine doğru sonuç verir, biraz yavaştır).")
         temel = {
-            "BASLIK": baslik, "SLUG": slug, "KAPSAM": plan["kapsam"], "KAPSAM_NOTU": plan["kapsam_notu"],
+            "BASLIK": baslik, "SLUG": slug, "KLASOR": son_ad, "KAPSAM": plan["kapsam"], "KAPSAM_NOTU": plan["kapsam_notu"],
             "ESER_SAYISI": str(counts.get("books", len(kapsam_set))),
             "CHUNK": str(counts.get("chunks", mv["satir"])),
             "KART": str(counts.get("cards", kr["satir"])),
@@ -847,7 +867,7 @@ def korpus_uret(space, kapsam: str = KAPSAM_VARSAYILAN, hedef=None, sessiz: bool
             skill = skill2
 
         # 13) atomik yayım: eski klasörü kenara al → yeni klasörü koy → zip'i değiştir
-        eski = kok / f".eski-{son_ad}-{pid}"
+        eski = kok / f".eski-{pid}"
         if eski.exists():
             shutil.rmtree(eski, ignore_errors=True)
         if son_hedef.exists():
@@ -922,8 +942,8 @@ def korpus_durum(space) -> dict:
             src_man = {}
         counts = src_man.get("counts") if isinstance(src_man.get("counts"), dict) else {}
         kor_kok = korpus_dizini(space)
-        klasor = kor_kok / f"{slug}{SON_EK}"
-        zip_y = kor_kok / f"{slug}{SON_EK}.zip"
+        klasor = kor_kok / klasor_adi(slug)
+        zip_y = kor_kok / f"{klasor_adi(slug)}.zip"
         bilgi = {
             "slug": slug, "baslik": baslik, "yol": str(space), "kapsam": plan["kapsam"],
             "kapsam_notu": plan["kapsam_notu"], "uyarilar": plan["uyarilar"],

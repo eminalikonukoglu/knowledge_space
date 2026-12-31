@@ -1,11 +1,11 @@
 ---
 name: kovan-korpus-@@SLUG@@
-description: "@@BASLIK@@ — KOVAN bilgi korpusu (RAG): @@ESER_SAYISI@@ eser, @@CHUNK@@ chunk, @@KART@@ kavram kartı, @@VARLIK@@ varlık. Bir soruyu bu korpustan kaynaklı yanıtlamak, alıntılı arama yapmak veya kavram/ilişki bulmak gerektiğinde kullan. Klasör: @@SLUG@@-korpus/ (çevrimdışı; Python 3 stdlib yeterli)."
+description: "@@BASLIK@@ — KOVAN bilgi korpusu (RAG): @@ESER_SAYISI@@ eser, @@CHUNK@@ chunk, @@KART@@ kavram kartı, @@VARLIK@@ varlık. Bir soruyu bu korpustan kaynaklı yanıtlamak, alıntılı arama yapmak veya kavram/ilişki bulmak gerektiğinde kullan. Klasör: @@KLASOR@@/ (çevrimdışı; Python 3 stdlib yeterli)."
 ---
 
 # KOVAN Korpus Skill — @@BASLIK@@
 
-Bu dosya bir **kullanım kılavuzudur (skill)**: yanındaki `@@SLUG@@-korpus/` klasöründeki bilgi korpusunu bir yapay zekâ ajanı olarak **en verimli nasıl arayacağını, okuyacağını ve kaynak göstereceğini** anlatır. Korpus çevrimdışıdır; arama için gereken **her şey** (metinler, lexical indeks, kavram kartları, graf, arama aracı) klasörün içindedir. İnternet, GPU, LLM anahtarı veya ek paket gerekmez — yalnız **Python 3** (standart kütüphane; `sqlite3` FTS5 varsa hızlı, yoksa otomatik yavaş yol) yeterlidir.
+Bu dosya bir **kullanım kılavuzudur (skill)**: yanındaki `@@KLASOR@@/` klasöründeki bilgi korpusunu bir yapay zekâ ajanı olarak **en verimli nasıl arayacağını, okuyacağını ve kaynak göstereceğini** anlatır. Korpus çevrimdışıdır; arama için gereken **her şey** (metinler, lexical indeks, kavram kartları, graf, arama aracı) klasörün içindedir. İnternet, GPU, LLM anahtarı veya ek paket gerekmez — yalnız **Python 3** (standart kütüphane; `sqlite3` FTS5 varsa hızlı, yoksa otomatik yavaş yol) yeterlidir.
 
 > **İlk kural:** Bu dosyayı okuduysan işe `overview` ile başla, soruyu `search` ile ara, bulduğun sayfayı `read` ile **tam metinden doğrula**, cevabı kaynak göstererek yaz. Korpusun söylemediğini uydurma.
 
@@ -13,20 +13,20 @@ Bu dosya bir **kullanım kılavuzudur (skill)**: yanındaki `@@SLUG@@-korpus/` k
 
 ```bash
 # 1) Korpusun özeti (eser sayısı, katmanlar, komutlar)
-python @@SLUG@@-korpus/arac/space_explore.py @@SLUG@@-korpus overview
+python @@KLASOR@@/arac/space_explore.py @@KLASOR@@ overview
 
 # 2) Sorunun anahtar kelimeleriyle lexical arama (Türkçe-duyarlı BM25; en iyi 5 parça)
-python @@SLUG@@-korpus/arac/space_explore.py @@SLUG@@-korpus search "uçak kararlılığı stability" --k 5
+python @@KLASOR@@/arac/space_explore.py @@KLASOR@@ search "uçak kararlılığı stability" --k 5
 
 # 3) Bulduğun sayfanın TAM metnini oku (kitap = slug, sayfa = aramadaki s.N)
-python @@SLUG@@-korpus/arac/space_explore.py @@SLUG@@-korpus read <kitap> <sayfa>
+python @@KLASOR@@/arac/space_explore.py @@KLASOR@@ read <kitap> <sayfa>
 
 # 4) Kavram özeti ve ilişkiler
-python @@SLUG@@-korpus/arac/space_explore.py @@SLUG@@-korpus card "kararlılık"
-python @@SLUG@@-korpus/arac/space_explore.py @@SLUG@@-korpus entity "Uçak"
+python @@KLASOR@@/arac/space_explore.py @@KLASOR@@ card "kararlılık"
+python @@KLASOR@@/arac/space_explore.py @@KLASOR@@ entity "Uçak"
 ```
 
-- Windows'ta `python` çalışmazsa `py` ya da `python3` deneyin (komutlar aynıdır). Yolu tırnak içine almak için: `"C:\...\@@SLUG@@-korpus\arac\space_explore.py" "C:\...\@@SLUG@@-korpus" search "..."`.
+- Windows'ta `python` çalışmazsa `py` ya da `python3` deneyin (komutlar aynıdır). Yolu tırnak içine almak için: `"C:\...\@@KLASOR@@\arac\space_explore.py" "C:\...\@@KLASOR@@" search "..."`.
 - Bu klasör nerede olursa olsun çalışır (taşınabilir; mutlak yol gömülü değildir).
 
 ## 1. Bu korpusta ne var?
@@ -48,10 +48,10 @@ python @@SLUG@@-korpus/arac/space_explore.py @@SLUG@@-korpus entity "Uçak"
 |---|---:|---:|---:|
 @@ESER_TABLOSU@@
 
-## 2. Klasör yapısı — her şey `@@SLUG@@-korpus/` içinde
+## 2. Klasör yapısı — her şey `@@KLASOR@@/` içinde
 
 ```text
-@@SLUG@@-korpus/
+@@KLASOR@@/
 ├─ arac/space_explore.py        ← arama/okuma aracı (tek dosya; yalnız stdlib)
 ├─ arac/lexical_indeks.py       ← FTS5 hızlı arama modülü (space_explore otomatik kullanır)
 ├─ manifest.json                ← sayılar, eserler, katmanlar, kapsam/paylaşım bilgisi
@@ -70,7 +70,7 @@ python @@SLUG@@-korpus/arac/space_explore.py @@SLUG@@-korpus entity "Uçak"
 └─ README.md                    ← kısa özet (bu dosyaya ve araca işaret eder)
 ```
 
-`SKILL.md` (bu dosya) zip kökünde, `@@SLUG@@-korpus/` klasörünün **yanındadır**. Klasörü taşısanız da çalışır; komutlarda klasör yolunu güncel tutun.
+`SKILL.md` (bu dosya) zip kökünde, `@@KLASOR@@/` klasörünün **yanındadır**. Klasörü taşısanız da çalışır; komutlarda klasör yolunu güncel tutun.
 
 ## 3. Arama stratejisi — en verimli kullanım
 
@@ -98,7 +98,7 @@ Anlamsal (embedding) arama bu korpusta **yoktur**. Onun yerine sorguyu zenginle�
 2. **`search "<sorgu>"`** → en iyi 5 chunk: skor, `kitap s.N` (p0–p1) ve ~300 karakter bağlam.
 3. En umut verici 1–2 sonucu **`read <kitap> <sayfa>`** ile **tam sayfa bloğunda** okuyun (arama yalnız özet gösterir; karar için tam sayfa gerekir; uzun sayfada `--parca 2` ile devam).
 4. Kavram tanımı için **`card "<kavram>"`** (özet + kaynak kitaplar + sayfa önerisi), kavramın komşuları için **`entity "<ad>"`**.
-5. Gerekirse `cleaned/<kitap>/<kitap>.md` dosyasını doğrudan açın / `rg -i "terim" @@SLUG@@-korpus/cleaned` ile grep'leyin.
+5. Gerekirse `cleaned/<kitap>/<kitap>.md` dosyasını doğrudan açın / `rg -i "terim" @@KLASOR@@/cleaned` ile grep'leyin.
 6. Cevabı yazın ve **her iddia için kaynak gösterin** (§3.4).
 
 ### 3.3 Token disiplini
@@ -126,7 +126,7 @@ Kaynaklar:
 
 ## 4. Komut kartı — `space_explore.py`
 
-Kullanım: `python @@SLUG@@-korpus/arac/space_explore.py @@SLUG@@-korpus <komut> [seçenekler]`
+Kullanım: `python @@KLASOR@@/arac/space_explore.py @@KLASOR@@ <komut> [seçenekler]`
 
 | Komut | Ne yapar | Örnek |
 |---|---|---|
@@ -151,12 +151,12 @@ Seçenekler: `--max-tokens N` (çıktı bütçesi, varsayılan 1200), `--kind K`
 **Örnek soru:** "@@ORNEK_SORU@@"
 
 ```text
-$ python @@SLUG@@-korpus/arac/space_explore.py @@SLUG@@-korpus search "@@ORNEK_SORU@@" --k 3
+$ python @@KLASOR@@/arac/space_explore.py @@KLASOR@@ search "@@ORNEK_SORU@@" --k 3
 @@ORNEK_ARAMA@@
 ```
 
 ```text
-$ python @@SLUG@@-korpus/arac/space_explore.py @@SLUG@@-korpus read @@ORNEK_KITAP@@ @@ORNEK_SAYFA@@ --max-tokens 400
+$ python @@KLASOR@@/arac/space_explore.py @@KLASOR@@ read @@ORNEK_KITAP@@ @@ORNEK_SAYFA@@ --max-tokens 400
 @@ORNEK_OKUMA@@
 ```
 

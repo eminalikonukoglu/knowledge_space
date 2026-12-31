@@ -41,6 +41,7 @@ import stat
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -1727,6 +1728,26 @@ def paketi_dogrula(hedef, kaynak=None) -> dict:
     return _sonuc()
 
 
+def cleaned_kopyala(kaynak_cleaned: Path, adlar, hedef_cleaned: Path) -> None:
+    """Eser klasörlerini yan yana kopyalar (sabit diskte binlerce küçük dosya tek tek çok yavaş); hata olursa yükseltir."""
+    disla = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", "*.log", "*.tmp")
+    with ThreadPoolExecutor(16) as havuz:
+        for _ in havuz.map(lambda s: shutil.copytree(Path(kaynak_cleaned) / s, Path(hedef_cleaned) / s, ignore=disla),
+                           sorted(adlar)):
+            pass
+
+
+def yol_siniri(kaynak_cleaned: Path, adlar, hedef_cleaned: Path, sinir: int = 260) -> None:
+    """Windows'ta 260 karakteri aşan yol yazılamaz ve paketi alan bilgisayarda açılamaz: kopyalamadan önce denetlenir."""
+    if os.name != "nt":
+        return
+    en_uzun = max((len(ad) + 1 + len(e.name) for ad in adlar for e in os.scandir(Path(kaynak_cleaned) / ad)), default=0)
+    fazla = len(str(hedef_cleaned)) + 1 + en_uzun - (sinir - 1)
+    if fazla > 0:
+        raise PaketHatasi(f"hedef klasörün yolu çok uzun: en uzun eser dosyası Windows'un {sinir} karakter sınırını "
+                          f"{fazla} karakter aşıyor. Daha kısa bir klasör seçin: {hedef_cleaned}")
+
+
 # =========================================================================== #
 # Ana akış
 # =========================================================================== #
@@ -1786,6 +1807,7 @@ def paket_uret(kaynak, hedef, kapsam: str = KAPSAM_VARSAYILAN, runtime: str = "c
         })
         return plan
 
+    yol_siniri(kaynak / "cleaned", kapsam_set, hedef / "runtime" / "spaces" / slug / "cleaned")
     # ---------------------------------------------------------------- hedef hazırlığı
     if hedef.exists() and dolu and uzerine_yaz:
         _rmtree(hedef)
@@ -1807,9 +1829,7 @@ def paket_uret(kaynak, hedef, kapsam: str = KAPSAM_VARSAYILAN, runtime: str = "c
         _script_kopyala(s, runtime_dir / "scripts")
 
     # cleaned (yerel log / bytecode kalıntıları kopyalanmaz)
-    for s in sorted(kapsam_set):
-        shutil.copytree(kaynak / "cleaned" / s, petek / "cleaned" / s,
-                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", "*.log"))
+    cleaned_kopyala(kaynak / "cleaned", kapsam_set, petek / "cleaned")
 
     # vektör + meta (satır sırası korunur)
     mv = _meta_filtrele(kaynak / "index" / "vector" / "_all.meta.jsonl", vec_dst / "_all.meta.jsonl", kapsam_set)

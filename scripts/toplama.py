@@ -77,6 +77,9 @@ _BOS_KELIME = set("""nedir nasıl neden niçin niye hangi hangisi kaç mıdır m
  is are of and for with from does between""".split())
 
 
+BASLIK_YOK = "Başlık dosyadan doğrulanamadı"
+
+
 class ToplamaHatasi(Exception):
     """Kullanıcıya gösterilecek hata."""
 
@@ -1499,8 +1502,19 @@ class Toplama(TopluArastirma):
             c.update(durum="elendi", **{"not": "Dosyanın içi başlıkla uyuşmuyor"})
             self._olay(f"Reddedildi, içerik başka: {c['eser']}")
         else:           # taranmış/okunamayan sayfa ya da yarım eşleşme: kullanıcı baksın
-            c.update(durum="kontrol", **{"not": "Başlık dosyadan doğrulanamadı"})
+            c.update(durum="kontrol", **{"not": BASLIK_YOK})
             self._olay(f"Kontrol gerekiyor: {c['eser']}")
+
+    def _yeniden_denetle(self, c) -> bool:
+        """Kontrol bekleyen PDF'in başlık ve yazarını yeniden denetler; tutuyorsa kitaplık kuyruğuna ekler."""
+        yol = Path(c.get("dosya") or "")
+        if c.get("not") != BASLIK_YOK or yol.suffix.lower() != ".pdf" or not yol.is_file():
+            return False
+        b = kv.pdf_bilgi(yol, kopya_sayfa=1, ornek_oranlar=())
+        if pbi.kimlik_karari(c["eser"], c["yazar"], b["ilk3"], b["ilk8"])[0] != "dogrulandi":
+            return False
+        self._teslim(c, "dogrulandi")
+        return True
 
     def _teslim(self, c, karar):
         """Dosyayı inbox'a taşır (uzantısı korunur), kimlik ve lisansını kimlikler.json'a yazar."""

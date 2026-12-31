@@ -147,6 +147,30 @@ class TekTurTest(Temel):
         self.assertIn("basladi", olaylar)
         self.assertIn("bitti", olaylar)
 
+    def test_tur_boyu_korpusla_buyur(self):
+        self.assertEqual(oi.tur_boyu(self.space), oi.TUR_BASINA)
+        for i in range(4 * oi.TUR_BASINA + 40):
+            (self.space / "cleaned" / str(i)).mkdir(parents=True)
+        self.assertEqual(oi.tur_boyu(self.space), oi.TUR_BASINA + 10)
+
+    def test_sirada_eser_varken_taze_paket_yeniden_uretilmez(self):
+        self._korpus_zip_uret(None)
+        zip_yolu = self.space / "outputs" / "korpus" / "petek-korpus.zip"
+        o = self._isleyici()
+        for sirada, yas, uretilir in ((True, 60, False), (True, oi.KORPUS_ARASI + 60, True), (False, 60, True)):
+            self.calistirici.cagrilar.clear()
+            self._dosya("b.pdf") if sirada else (self.inbox / "b.pdf").unlink()
+            os.utime(zip_yolu, (time.time() - yas,) * 2)
+            adimlar = {}
+            self.assertIsNone(o._pack_korpus(adimlar))
+            self.assertEqual("korpus_paketi.py" in [c["ad"] for c in self.calistirici.cagrilar], uretilir, (sirada, yas))
+            self.assertEqual(adimlar["korpus"]["zip"]["ad"], "petek-korpus.zip")
+
+    def test_uzun_hatanin_sonu_kalir(self):
+        k = oi.OtonomIsleyici._kisa("Traceback (most recent call last):\n" + "  satir\n" * 90 + "OSError: asil neden")
+        self.assertTrue(k.startswith("…") and k.endswith("OSError: asil neden") and len(k) == 240)
+        self.assertEqual(oi.OtonomIsleyici._kisa("a\n b"), "a b")
+
     def test_grind_stage_timeout_env_ile_aktarilir(self):
         import os
         self._dosya("a.pdf")

@@ -1465,7 +1465,6 @@ class PanelHandler(BaseHTTPRequestHandler):
             if petek is None:
                 self._json_gonder(404, {"ok": False, "hata": f"korpus bulunamadı: {ad or '(varsayılan)'}"})
                 return
-            slug = kk.tp._petek_slug(petek)
             zip_y = kk.korpus_zip_yolu(petek)
             if yenile or not zip_y.is_file():
                 with _KORPUS_KILIT:
@@ -1476,7 +1475,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             if not zip_y.is_file():
                 self._json_gonder(404, {"ok": False, "hata": "korpus zip üretilemedi"})
                 return
-            self._dosya_gonder(zip_y, f"{slug}-korpus.zip")
+            self._dosya_gonder(zip_y, zip_y.name)
         except Exception as e:
             self._json_gonder(500, {"ok": False, "hata": f"{type(e).__name__}: {e}"}, kapat=True)
 
@@ -2655,9 +2654,9 @@ async function korpusIndir(slug, btn){
     // kaynak petek değiştiyse (durum: eski) indirmeden önce otomatik tazele
     const r = await fetch('/api/korpus/indir?ad=' + encodeURIComponent(slug) + (bayat ? '&yenile=1' : ''), {cache:'no-store', headers: apiBaslik()});
     if (!r.ok || (r.headers.get('Content-Type') || '').indexOf('application/zip') < 0){ let j = null; try { j = await r.json(); } catch(e) { j = {}; } throw new Error(j.hata || ('HTTP ' + r.status)); }
-    const blob = await r.blob(), a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = slug + '-korpus.zip';
+    const blob = await r.blob(), a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = ((r.headers.get('Content-Disposition') || '').match(/filename="([^"]+)"/) || [0, slug + '-korpus.zip'])[1];
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-    dur.textContent = 'İndirildi: ' + slug + '-korpus.zip'; await yenile();
+    dur.textContent = 'İndirildi: ' + a.download; await yenile();
   } catch(e){ dur.textContent = 'İndirilemedi: ' + e.message; } finally { btn.disabled = false; }
 }
 async function korpusUret(slug, btn){
