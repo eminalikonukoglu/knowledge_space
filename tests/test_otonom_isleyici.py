@@ -718,17 +718,31 @@ class YarimKalanTest(Temel):
 
         self.calistirici.davranis = {"kovan_grind.py": grind}
         o = oi.OtonomIsleyici(self.space, komut_calistir=self.calistirici)
-        o.poll = 0.2
+        o.poll = 0.5        # bekleme 5 sn: güvenlik taramasıyla yavaşlayan dosya yazımının yanında büyük kalsın
         with mock.patch.object(o, "_hata_isle", side_effect=lambda a, h: (
                 setattr(o, "_ardisik_hata", 1), o._guncelle(son_durum="hata", asama=a, bekleme_sn=10 * o.poll))):
             o.basla()
             try:
-                self.assertTrue(self._bekle(lambda: len(denemeler) >= 3, 15.0), denemeler)
+                self.assertTrue(self._bekle(lambda: len(denemeler) >= 3, 45.0), denemeler)
             finally:
                 o.durdur(15.0)
         for a, b in zip(denemeler, denemeler[1:]):
             self.assertGreater(b - a, 9 * o.poll)
             self.assertLess(b - a, 30 * o.poll)         # eski hesap: 65 kat
+
+    def test_bekleme_gecen_sureyle_azalir(self):
+        """Dosya yazımı yavaşlayınca döngü seyrek döner; bekleme döngü sayısıyla değil saatle azalmalı."""
+        o = self._isleyici()
+        o._ardisik_hata = 1
+        o._guncelle(bekleme_sn=60)
+        with mock.patch.object(oi.time, "monotonic", side_effect=[100.0, 140.0, 170.0]):
+            self.assertTrue(o._geri_cekiliyor())
+            self.assertAlmostEqual(o.v["bekleme_sn"], 60 - o.poll, places=1)
+            self.assertTrue(o._geri_cekiliyor())
+            self.assertAlmostEqual(o.v["bekleme_sn"], 20 - o.poll, places=1)
+            self.assertTrue(o._geri_cekiliyor())
+        self.assertFalse(o._geri_cekiliyor())
+        self.assertIsNone(o._bekleme_ani)
 
     def test_hata_sonrasi_yarim_yoksa_bekler(self):
         # Hata var, geri çekilme doldu ama yarım tur yok: grind kendiliğinden başlatılmaz.

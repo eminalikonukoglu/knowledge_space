@@ -343,6 +343,7 @@ class OtonomIsleyici:
         self._kilit = threading.RLock()
         self._kilit_benim = False
         self._ardisik_hata = 0
+        self._bekleme_ani = None
         self._son_bekleyen = 0
         self._son_denenen_mtime = None
         self.v = {
@@ -602,6 +603,7 @@ class OtonomIsleyici:
 
     def _hata_isle(self, asama: str, hata: str) -> None:
         self._ardisik_hata += 1
+        self._bekleme_ani = None
         bekleme = min(600, 30 * (2 ** min(4, self._ardisik_hata - 1)))
         self._guncelle(aktif=False, son_durum="hata", asama=asama, son_hata=self._kisa(hata), ardisik_hata=self._ardisik_hata,
                        bekleme_sn=bekleme, uyari=f"{asama} hatası; {bekleme} sn sonra yeniden denenecek")
@@ -631,11 +633,15 @@ class OtonomIsleyici:
 
     # ---- döngü
     def _geri_cekiliyor(self) -> bool:
-        """Hata sonrası bekleme sürüyor mu? Döngü poll aralığıyla döner, kalan süre her dönüşte o kadar azalır."""
+        """Hata sonrası bekleme sürüyor mu? Kalandan gerçekten geçen süre düşülür: dosya yazımı yavaşsa döngü uzar, bekleme uzamaz."""
         kalan = float(self.v.get("bekleme_sn") or 0)
         if not self._ardisik_hata or kalan <= 0:
+            self._bekleme_ani = None
             return False
-        self._guncelle(bekleme_sn=max(0, kalan - self.poll))
+        simdi = time.monotonic()
+        gecen = self.poll if self._bekleme_ani is None else simdi - self._bekleme_ani
+        self._bekleme_ani = simdi
+        self._guncelle(bekleme_sn=round(max(0, kalan - gecen), 1))
         return True
 
     def _dongu(self) -> None:
