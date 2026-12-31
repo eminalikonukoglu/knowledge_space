@@ -1918,7 +1918,7 @@ def stage_pack(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
     script = ctx.scripts_dir / "space_pack.py"
     if not script.is_file():
         return {"ok": True, "rc": None, "note": "space_pack.py yok, atlandi", "error": False}
-    return run_script(script, [str(ctx.space)], ctx.env, ctx.timeout, ctx.log, f"[tur {cycle_no}]")
+    return run_script(script, [str(ctx.space), "--onbellek"], ctx.env, ctx.timeout, ctx.log, f"[tur {cycle_no}]")
 
 
 STAGES = {

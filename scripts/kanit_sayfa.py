@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""KOVAN — kanıt → sayfa eşlemesi (sadece stdlib; GPU/torch/numpy GEREKMEZ).
+"""KOVAN — kanıt → sayfa eşlemesi (GPU/torch GEREKMEZ).
 
 `outputs/logs/graph_edges_clean.jsonl` içindeki her kenarın `evidence` metnini,
 `cleaned/<kitap>/<kitap>.md` içinde arar ve eşleşmenin bulunduğu yere kadarki
@@ -23,6 +23,7 @@ Kullanım:
 """
 import argparse
 import bisect
+import hashlib
 import json
 import re
 import sys
@@ -33,12 +34,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import vektor_dosya as vd
+from onbellek import Onbellek
 
 PAGE_RE = re.compile(r"<!--\s*s\.(\d+)\s*-->")
 TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
 PREFIX_LENGTHS = (10, 9, 8, 7, 6)   # ilk deneme: kanıtın ilk k token'ı (uzundan kısaya)
 SHIFT_WINDOW = 8                    # yedek: kaydırılmış pencere uzunluğu
 SHIFT_OFFSETS = (1, 2, 3, 4)        # kaydırma miktarları (token)
+# Eşleştirme bunlara bağlı: fold/tokens/locate mantığı değişirse baştaki sayı artırılmalı
+ESLEME_SURUM = [1, list(PREFIX_LENGTHS), SHIFT_WINDOW, list(SHIFT_OFFSETS)]
 TSV_HEADER = "edge_idx\tbook\tpage\tmatch_len"
 
 
@@ -172,8 +176,11 @@ def _safe_book(book):
     return bool(book) and "/" not in book and "\\" not in book and ".." not in book
 
 
-def build_edge_pages(space, edges_path=None, out_path=None):
-    """Kenarları okuyup index/edge_pages.tsv yazar; özet sözlüğü döndürür."""
+def build_edge_pages(space, edges_path=None, out_path=None, onbellek=None):
+    """Kenarları okuyup index/edge_pages.tsv yazar; özet sözlüğü döndürür.
+
+    onbellek: metni ve kanıtları değişmemiş eserin eşlemesinin saklandığı JSON (None: hepsi yeniden aranır).
+    """
     t0 = time.time()
     space = Path(space)
     edges_path = Path(edges_path) if edges_path is not None else space / "outputs" / "logs" / "graph_edges_clean.jsonl"
@@ -205,8 +212,18 @@ def build_edge_pages(space, edges_path=None, out_path=None):
     results = {}                 # edge_idx -> (book, page|None, match_len)
     missing_books = []
     per_book = {}
+    onb, anahtar = Onbellek(onbellek, ESLEME_SURUM), {}
+    for book, items in edges_by_book.items():
+        kanit = hashlib.sha1("\0".join(ev for _ei, ev in items).encode("utf-8", "surrogatepass")).hexdigest()
+        md = space / "cleaned" / book / f"{book}.md" if _safe_book(book) else None
+        anahtar[book] = [Onbellek.iz(md), len(items), kanit]
+
     def dosyalar(book):
-        return [space / "cleaned" / book / f"{book}.md"] if _safe_book(book) else []
+        return [space / "cleaned" / book / f"{book}.md"] if _safe_book(book) and not onb.var(book, anahtar[book]) else []
+
+    def esle(md, items):
+        idx = BookIndex(md.read_text(encoding="utf-8", errors="replace"))
+        return [list(idx.locate(ev)) for _ei, ev in items]
 
     for book in vd.onden_oku(sorted(edges_by_book), dosyalar):
         items = edges_by_book[book]
@@ -217,16 +234,16 @@ def build_edge_pages(space, edges_path=None, out_path=None):
                 results[ei] = (book, None, 0)
             per_book[book] = {"edges": len(items), "matched": 0, "paged": 0}
             continue
-        idx = BookIndex(md.read_text(encoding="utf-8", errors="replace"))
         matched = paged = 0
-        for ei, ev in items:
-            page, k = idx.locate(ev)
+        for (ei, _ev), (page, k) in zip(items, onb.al(book, anahtar[book], lambda: esle(md, items))):
             results[ei] = (book, page, k)
             if k > 0:
                 matched += 1
                 if page is not None:
                     paged += 1
         per_book[book] = {"edges": len(items), "matched": matched, "paged": paged}
+
+    onb.kaydet()
 
     # TSV: edge_idx artan sırada
     lines = [TSV_HEADER]
@@ -276,7 +293,7 @@ def main(argv=None):
     if not edges_path.is_file():
         sys.stderr.write(f"hata: kenar dosyası yok: {edges_path}\n")
         return 1
-    st = build_edge_pages(space)
+    st = build_edge_pages(space, onbellek=space / "outputs" / "cache" / "kanit_sayfa.json")
     n = max(1, st["edges"])
     print(f"kenar: {st['edges']:,} (satır {st['lines']:,}; bozuk atlanan {st['bad_lines']})".replace(",", "."))
     print(f"eşleşen: {st['matched']:,} (%{st['matched'] / n * 100:.1f}) · sayfalı: {st['paged']:,} (%{st['paged'] / n * 100:.1f})"

@@ -37,6 +37,9 @@ from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from onbellek import Onbellek
+
 FORMAT_VERSION = "kovan-space/2"
 GENERATOR = "space_pack.py"
 TOP_N = 100  # space_map.json'daki en yüksek dereceli varlık sayısı
@@ -934,16 +937,17 @@ def merge_toc_rows(md_rows, meta_rows):
     return rows
 
 
-def scan_toc(space, book_slugs):
-    toc, info = [], {}
-    for slug in sorted(book_slugs):
-        p = md_path(space, slug)
-        if not p.exists():
-            continue
+TOC_SURUM = 1       # başlık çıkarma kuralları (extract_toc, extract_meta_toc, merge_toc_rows) değişirse artırılmalı
+
+
+def scan_toc(space, book_slugs, onbellek=None):
+    """(toc satırları, {slug: özet}). onbellek: dosyaları değişmemiş eserin başlıklarının saklandığı JSON (None: saklama)."""
+    toc, info, onb = [], {}, Onbellek(onbellek, TOC_SURUM)
+
+    def tara(p, mp):
         text = p.read_text(encoding="utf-8", errors="replace")
         md_rows = extract_toc(text)
         meta_rows = []
-        mp = meta_toc_path(space, slug)
         if mp is not None:
             try:
                 meta = json.loads(mp.read_text(encoding="utf-8", errors="replace"))
@@ -951,14 +955,22 @@ def scan_toc(space, book_slugs):
             except Exception:
                 meta_rows = []
         rows = merge_toc_rows(md_rows, meta_rows)
-        info[slug] = {
+        return [[list(r[:3]) for r in rows], {
             "rows": len(rows),
             "sections": sum(1 for r in rows if not r[3]),
             "has_pages": PAGE_RE.search(text) is not None,
             "meta_rows": len(meta_rows),
-        }
-        for page, level, title, _dt in rows:
+        }]
+
+    for slug in sorted(book_slugs):
+        p = md_path(space, slug)
+        if not p.exists():
+            continue
+        mp = meta_toc_path(space, slug)
+        rows, info[slug] = onb.al(slug, [Onbellek.iz(p, mp), mp.name if mp else None], lambda: tara(p, mp))
+        for page, level, title in rows:
             toc.append({"book": slug, "page": page, "level": level, "title": title})
+    onb.kaydet()
     return toc, info
 
 
@@ -1123,6 +1135,8 @@ def main(argv=None):
     ap.add_argument("--kapsam", choices=list(KAPSAM_GECERLI), default=PAYLASIM_KAPSAM,
                     help="tum (varsayılan): tüm eserler (kullanım/lisans etiketi bilgi amaçlı); "
                          "acik: eski davranış, yalnız kullanim=acik eserler")
+    ap.add_argument("--onbellek", action="store_true",
+                    help="değişmemiş eserin başlıklarını outputs/cache/baslik.json'da sakla (işleme hattı kullanır)")
     args = ap.parse_args(argv)
     if args.max_entities < 0:
         ap.error("--max-entities negatif olamaz")
@@ -1220,7 +1234,8 @@ def main(argv=None):
         print(f"uyarı: {len(meta_warnings)} bozuk _meta.json → 'book' sayıldı: " + "; ".join(meta_warnings), flush=True)
 
     # --- 4) TOC --------------------------------------------------------------
-    toc_rows, toc_info = scan_toc(space, all_slugs)
+    toc_rows, toc_info = scan_toc(space, all_slugs,
+                                  space / "outputs" / "cache" / "baslik.json" if args.onbellek else None)
     section_books = sorted(b for b, i in toc_info.items() if i["sections"] > 0)
     title_only_books = sorted(b for b, i in toc_info.items() if i["rows"] > 0 and i["sections"] == 0)
     no_toc_books = sorted(b for b in all_slugs if toc_info.get(b, {}).get("rows", 0) == 0)

@@ -40,6 +40,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kovan_paths as kp
+from onbellek import Onbellek
 
 PETEK_ROOT = kp.space_root()
 # D33/S-1: varsayılan boş (lisans/kullanım bilgi amaçlı; kisisel/belirsiz de grafa girer).
@@ -70,6 +71,9 @@ Döndür: {{"chunks":[{{"index":0,"entities":[{{"name":"...","type":"...","desc"
 
 PARÇALAR:
 {chunks}"""
+
+PARCA_SURUM = 1     # chunk_file'ın böldüğü yerler değişirse artırılmalı
+
 
 def chunk_file(path, size=4000, overlap=200):
     text = path.read_text(encoding="utf-8", errors="ignore")
@@ -194,9 +198,30 @@ def load_chunks(book=None):
     return out
 
 
+def parca_hash(c):
+    """Chunk'ın state anahtarı: sha1(text)[:12]."""
+    return hashlib.sha1(c["text"].encode()).hexdigest()[:12]
+
+
 def chunk_hashleri(chunks):
     """Chunk listesinden sha1(text)[:12] hash kümesi (state anahtarları)."""
-    return {hashlib.sha1(c["text"].encode()).hexdigest()[:12] for c in chunks}
+    return {parca_hash(c) for c in chunks}
+
+
+def parca_dizini():
+    """`load_chunks()` ile aynı eserler, aynı sırayla: [(md yolu, [chunk hash'leri])].
+
+    Değişmemiş md okunmaz (outputs/cache/parca_ozet.json): sabit diskte 2.300 eseri okumak 140 sn sürüyordu.
+    """
+    kok, izinli, haric = PETEK_ROOT / "cleaned", aktif_graf_kinds(), kimlik_haric_sluglar()
+    onb, out = Onbellek(PETEK_ROOT / "outputs" / "cache" / "parca_ozet.json", PARCA_SURUM), []
+    for f in sorted(kok.rglob("*.md")):
+        tur, hashler = onb.al(f.relative_to(kok).as_posix(), Onbellek.iz(f, f.parent / "_meta.json"),
+                              lambda: [_chunk_kind(f), [parca_hash(c) for c in chunk_file(f)]])
+        if f.parent.name not in haric and tur in izinli:
+            out.append((f, hashler))
+    onb.kaydet()
+    return out
 
 
 def state_buda(state, gecerli_hashler):
@@ -519,28 +544,29 @@ def main(argv=None, llm=None):
         from kovan_llm import KovanLLM
         llm = KovanLLM(poll_interval=0.5)
     workers = args.workers or int(os.environ.get("KOVAN_MAX_CONCURRENCY", "8"))
-    chunks = load_chunks(args.book or None)
-    if args.limit:
-        chunks = chunks[: args.limit]
+    dizin = parca_dizini()
     ents, rels = load_ontology()
     st = state_load()
     # State budama: mevcut TUM chunk hash'leri disindaki (eski md surumlerinden kalan)
     # anahtarlar silinir. --book/--limit filtresi budamayi daraltmaz.
-    if not args.book and not args.limit:
-        gecerli_hashler = chunk_hashleri(chunks)
-    else:
-        gecerli_hashler = chunk_hashleri(load_chunks(None))
-    st, budanan = state_buda(st, gecerli_hashler)
+    st, budanan = state_buda(st, {h for _f, hashler in dizin for h in hashler})
     if budanan > 0:
         state_save(st)
     print(f"budanan={budanan}", flush=True)
-    todo = [c for c in chunks
-            if (h := hashlib.sha1(c["text"].encode()).hexdigest()[:12]) not in st]
-    def kalanlar():
-        return [c for c in todo if hashlib.sha1(c["text"].encode()).hexdigest()[:12] not in st]
+    if args.book or args.limit:
+        chunks = load_chunks(args.book or None)[: args.limit or None]
+        toplam = len(chunks)
+    else:                       # yalnız işlenmemiş parçası olan eserin metni okunur
+        chunks = [c for f, hashler in dizin if any(h not in st for h in hashler) for c in chunk_file(f)]
+        toplam = sum(len(hashler) for _f, hashler in dizin)
+
+    def kalanlar(parcalar):
+        return [c for c in parcalar if parca_hash(c) not in st]
+
+    todo = kalanlar(chunks)
 
     batches = [todo[i:i + args.batch_size] for i in range(0, len(todo), args.batch_size)]
-    print(f"chunk={len(chunks)} todo={len(todo)} batch={len(batches)} workers={workers}", flush=True)
+    print(f"chunk={toplam} todo={len(todo)} batch={len(batches)} workers={workers}", flush=True)
 
     kp.ensure_dir(PETEK_ROOT / "outputs" / "logs")
     metrics = open(PETEK_ROOT / "outputs" / "logs" / "extract_metrics.csv", "a", encoding="utf-8")
@@ -596,11 +622,11 @@ def main(argv=None, llm=None):
     try:
         with cf.ThreadPoolExecutor(max_workers=workers) as ex:
             list(ex.map(lambda t: work(*t), enumerate(batches)))
-            kalan = kalanlar()
+            kalan = kalanlar(todo)
             if 0 < len(kalan) <= TEKRAR_PAYI * len(todo):       # atlanan parca tek basina sorulunca cogunlukla gelir
                 print(f"  {len(kalan)} parca tek tek yeniden deneniyor", flush=True)
                 list(ex.map(lambda t: work(*t), enumerate([[c] for c in kalan], len(batches))))
-                kalan = kalanlar()
+                kalan = kalanlar(todo)
     finally:
         state_save(st)
         metrics.close()
@@ -610,7 +636,7 @@ def main(argv=None, llm=None):
         print("basarisiz nedenler: " + ", ".join(f"{k}={v}" for k, v in sorted(fail_reasons.items())),
               flush=True)
     print("BITTI. state:", len(st), "chunk islendi.", flush=True)
-    if kalan and len(kalan) <= HATA_PAYI * len(chunks):
+    if kalan and len(kalan) <= HATA_PAYI * toplam:
         print(f"{len(kalan)} parca islenemedi; sonraki kosuda yeniden denenecek", flush=True)
         return 0
     return RC_FAIL if kalan else 0

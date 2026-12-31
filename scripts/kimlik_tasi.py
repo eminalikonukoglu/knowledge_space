@@ -48,6 +48,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kimlik as km
+from kaynak_veri import replace_dayanikli
 
 _DOSYA_ADI = re.compile(rb'^(\{"book": ")([^"]+)(")')
 _FILE_RX = re.compile(r'^\{"h": "[0-9a-f]+", "file": "([^"]*)"')
@@ -93,7 +94,7 @@ def _npy_satir_sec(src: Path, keep_mask, uygula: bool, log=print) -> dict:
     out.flush()
     del out
     del arr
-    os.replace(tmp, src)
+    replace_dayanikli(tmp, src)
     sonuc["yazildi"] = True
     return sonuc
 
@@ -159,7 +160,7 @@ class Tasima:
         tmp = hedef.with_name(hedef.name + f".tmp_tasima_{os.getpid()}")
         with open(tmp, "wb") as f:
             f.write(veri)
-        os.replace(tmp, hedef)
+        replace_dayanikli(tmp, hedef)
 
     def _slug_yollari(self, slug):
         raw = self.space / "sources" / "raw"
@@ -257,7 +258,7 @@ class Tasima:
                         tmp = vp.with_name(vp.name + f".tmp_tasima_{os.getpid()}")
                         with open(tmp, "wb") as f:
                             f.write(b"".join(parcalar))
-                        os.replace(tmp, hedef)
+                        replace_dayanikli(tmp, hedef)
                         vp.unlink()
                     else:
                         os.replace(vp, hedef)
@@ -370,7 +371,7 @@ class Tasima:
             if changed:
                 self._degisti(path)
                 if uygula:
-                    os.replace(tmp, path)
+                    replace_dayanikli(tmp, path)
                 self._all_keep = keep
         finally:
             if fout:
@@ -657,7 +658,7 @@ class Tasima:
             if changed:
                 self._degisti(path)
                 if uygula:
-                    os.replace(tmp, path)
+                    replace_dayanikli(tmp, path)
                 self._cards_keep = keep
         finally:
             if fout:

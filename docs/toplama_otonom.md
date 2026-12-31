@@ -547,6 +547,10 @@ Başka araştırma varsa toplu iş sıraya girer. Testler: `test_toplu_arastirma
 - **Değişmeyen eser açılmaz** (`build_vector_index.OncekiAll`, `index/vector/_all.iz.npz`): dosyaları son koşudan beri
   değişmemiş eserin satırları önceki `_all`dan kopyalanır. 2.441 eserde ~580 sn yerine 31 sn; sonuç bayt bayt aynıdır. İz
   dosyası silinirse ya da `_all`ı başka bir araç yenilerse sonraki koşu her eseri dosyalarından okur ve izi yeniden kurar.
+- **Değişmeyen metin yeniden okunmaz** (`onbellek.py`): bilgi haritasının parça listesi, kanıtların sayfa eşlemesi ve
+  paketin başlık dizini eser başına `outputs/cache/{parca_ozet,kanit_sayfa,baslik}.json` içinde tutulur. Eserin dosyası ya
+  da kanıtları değişince yalnız o eser yeniden hesaplanır; dosyalar silinirse yalnız hız kaybolur. Paketleyici bunu
+  `--onbellek` ile kullanır (işleyici verir), taşınabilir paketlere girmez.
 - **Model yalnız gerekince yüklenir** (`build_vector_index.GecModel`): gömülecek yeni eser yoksa torch hiç açılmaz.
 - **Kart hazırlığı:** harf tablosu bir kez kurulur (246.905 kart: 298 sn yerine 34 sn, çıktı aynı).
 - **Yapay zekâ servisi doluysa** (429/503/529) istek düşmez, en çok 8 kez beklenip yinelenir. Önceden o görselin
