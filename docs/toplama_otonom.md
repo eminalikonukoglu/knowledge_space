@@ -551,5 +551,8 @@ Başka araştırma varsa toplu iş sıraya girer. Testler: `test_toplu_arastirma
 - **Yarım karakterli metin** (`UnicodeEncodeError`) artık yazılır; metni sağlam olan bu PDF'ler taramaya düşüyordu
   (87 taramanın 10'u).
 - **Bir tur en çok 4.000 eser** alır; 24 saatlik süre sınırına sığsın.
+- **Program klasörü (venv) hızlı diskte dursun.** Vektör, kart ve her OCR ayrı süreçtir, her biri `sentence_transformers`
+  ya da `marker` için binlerce küçük dosya açar. Sabit diskte bu açılış turun kart adımında 283 sn sürdü, SSD kopyasından
+  39 sn. Korpuslar sabit diskte kalabilir.
 - **Denenip alınmadı:** taramaya düşen PDF'leri pypdfium2 ile okumak. 75 eserin 44'ünde metin kabul ediliyor ve kelimelerin
   %96'sı tutuyor, ama taramanın LaTeX olarak yazdığı formüller (eser başına ortanca 84) kayboluyor.
