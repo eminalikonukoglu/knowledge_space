@@ -763,25 +763,42 @@ def _eserleri_isle(model, idxd, books, yenile, t0, ozet, cift):
         _all_ekle(cift, cift, seen, satirlar, E)
 
 
+class GecModel:
+    """Embedding modeli ilk gömmede yüklenir: gömülecek eser yoksa yavaş diskte yalnız torch'u açmak dakikalar sürer."""
+
+    def __init__(self):
+        self._model = None
+
+    def _al(self):
+        if self._model is None:
+            t0 = time.time()
+            uygun, bellek_mesaji = kp.agir_is_denetimi("vektor indeksi")
+            if not uygun:
+                print(f"HATA: {bellek_mesaji}", file=sys.stderr, flush=True)
+                raise SystemExit(3)
+            from sentence_transformers import SentenceTransformer
+            m = SentenceTransformer(str(MODELDIR or kp.embedding_model_dir()), device=kp.device())
+            if kp.device() == "cuda":
+                m.half()        # 3 kat hizli; 384 gercek parcada en yakin 10 sonucun %99,9'u ayni
+            m.max_seq_length = MAX_SEQ
+            self._model = m
+            print(f"model yuklendi {time.time()-t0:.0f} sn (seq={MAX_SEQ}, cihaz={kp.device()})", flush=True)
+        return self._model
+
+    def encode(self, *a, **k):
+        return self._al().encode(*a, **k)
+
+    def float(self):
+        return self._al().float()
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="KOVAN tam korpus vektor indeksi (bge-m3, tam metin meta v2)")
     ap.add_argument("--yenile", action="append", default=[], metavar="SLUG",
                     help="belirtilen kitabi stamp'ten bagimsiz yeniden gom (tekrarlanabilir)")
     args = ap.parse_args(argv)
     IDXD.mkdir(parents=True, exist_ok=True)
-    from sentence_transformers import SentenceTransformer
-    t0 = time.time()
-    model_dir = str(MODELDIR or kp.embedding_model_dir())
-    uygun, bellek_mesaji = kp.agir_is_denetimi("vektor indeksi")
-    if not uygun:
-        print(f"HATA: {bellek_mesaji}", file=sys.stderr, flush=True)
-        return 3
-    model = SentenceTransformer(model_dir, device=kp.device())
-    if kp.device() == "cuda":
-        model.half()        # 3 kat hizli; 384 gercek parcada en yakin 10 sonucun %99,9'u ayni
-    model.max_seq_length = MAX_SEQ
-    print(f"model yuklendi {time.time()-t0:.0f} sn (seq={MAX_SEQ}, cihaz={kp.device()})", flush=True)
-    ozet = _indeksle(model, IDXD, CLEAN, ROOT, yenile=args.yenile, rapor=True, rapor_yolu=RAPOR)
+    ozet = _indeksle(GecModel(), IDXD, CLEAN, ROOT, yenile=args.yenile, rapor=True, rapor_yolu=RAPOR)
     # H12: bos ya da en az bir eser hatali ise sifirdan farkli cikis kodu (1)
     if ozet.get("hatalar"):
         hatali = [h["kitap"] for h in ozet["hatalar"]]

@@ -1185,6 +1185,53 @@ class TestAskKovanPromptButcesi(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class GecModelTestleri(unittest.TestCase):
+    """Embedding modeli yalnız gömülecek eser varken yüklenir."""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory(prefix="gecmodel_")
+        self.addCleanup(t.cleanup)
+        kok = Path(t.name)
+        self.clean = kok / "cleaned"
+        _md_yaz(self.clean, "a", [(1, "Ilk eserin yeterince uzun metni. " * 20)])
+        for ad, deger in (("ROOT", kok), ("CLEAN", self.clean), ("IDXD", kok / "index" / "vector"),
+                          ("RAPOR", kok / "rapor.json")):
+            y = mock.patch.object(BVI, ad, deger)
+            y.start()
+            self.addCleanup(y.stop)
+        self.yuklenen = []
+
+    def _kos(self, bellek=(True, "")):
+        def kur(yol, device=None):
+            self.yuklenen.append(yol)
+            m = SahteModel()
+            m.half = lambda: m
+            return m
+        with mock.patch.dict(sys.modules, sentence_transformers=types.SimpleNamespace(SentenceTransformer=kur)), \
+                mock.patch.object(BVI.kp, "agir_is_denetimi", return_value=bellek), \
+                mock.patch.object(BVI.kp, "embedding_model_dir", return_value=Path("bge-m3")), \
+                mock.patch.object(BVI.kp, "device", return_value="cpu"), contextlib.redirect_stderr(io.StringIO()):
+            return _sessiz(BVI.main, [])[0]
+
+    def test_yeni_eser_yoksa_model_yuklenmez(self):
+        self.assertEqual((self._kos(), len(self.yuklenen)), (0, 1))
+        self.assertEqual((self._kos(), len(self.yuklenen)), (0, 1))
+        _md_yaz(self.clean, "b", [(1, "Ikinci eserin yeterince uzun metni. " * 20)])
+        _md_yaz(self.clean, "c", [(1, "Ucuncu eserin yeterince uzun metni. " * 20)])
+        self.assertEqual((self._kos(), len(self.yuklenen)), (0, 2))
+        self.assertEqual({json.loads(x)["book"] for x in (BVI.IDXD / "_all.meta.jsonl").read_text("utf-8").splitlines()},
+                         {"a", "b", "c"})
+
+    def test_bellek_yetmezse_3_ile_cikar_eski_indeks_durur(self):
+        self._kos()
+        eski = (BVI.IDXD / "_all.npy").read_bytes()
+        _md_yaz(self.clean, "b", [(1, "Ikinci eserin yeterince uzun metni. " * 20)])
+        with self.assertRaises(SystemExit) as h:
+            self._kos(bellek=(False, "bellek yetersiz"))
+        self.assertEqual(h.exception.code, 3)
+        self.assertEqual((BVI.IDXD / "_all.npy").read_bytes(), eski)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 
