@@ -11,6 +11,8 @@ Yerel sahte HTTP sunucularıyla (127.0.0.1) senaryolar:
 Kosu: python -m unittest tests.test_kovan_llm -v
 """
 import base64
+import contextlib
+import io
 import json
 import os
 import re
@@ -430,6 +432,48 @@ class HariciOpenAITests(unittest.TestCase):
         self.assertEqual(govde["model"], "gpt-4o-mini-test")
         self.assertEqual(govde["messages"], [{"role": "user", "content": "selam"}])
         self.assertAlmostEqual(float(govde["temperature"]), 0.2, places=6)
+
+    def _reddeden(self, kac, kod=429, basliklar=None):
+        """İlk `kac` isteği `kod` ile geri çeviren sahte servis; (urlopen, sayaç)."""
+        sayac = []
+
+        def ac(req, timeout=None):
+            sayac.append(1)
+            if len(sayac) <= kac:
+                raise urllib.error.HTTPError(req.full_url, kod, "dolu", basliklar or {}, io.BytesIO(b"cok istek"))
+            return contextlib.closing(io.BytesIO(json.dumps({"choices": [{"message": {"content": "tamam"}}]}).encode()))
+        return ac, sayac
+
+    def _sor(self, ac):
+        with mock.patch.dict(os.environ, openai_env("http://127.0.0.1:1/v1", key="k"), clear=True), \
+                mock.patch.object(kl.urllib.request, "urlopen", ac), mock.patch.object(kl.time, "sleep") as uyku:
+            return kl.KovanLLM().ask("x"), [c.args[0] for c in uyku.call_args_list]
+
+    def test_servis_doluysa_bekleyip_yeniden_dener(self):
+        ac, sayac = self._reddeden(3)
+        r, uyku = self._sor(ac)
+        self.assertEqual((r["text"], r["error"], len(sayac)), ("tamam", None, 4))
+        self.assertEqual(len(uyku), 3)
+        self.assertTrue(all(0 < s <= kl.YOGUN_EN_UZUN for s in uyku))
+
+    def test_servis_bekleme_suresi_verirse_uyulur(self):
+        r, uyku = self._sor(self._reddeden(1, basliklar={"Retry-After": "17"})[0])
+        self.assertEqual((r["text"], uyku), ("tamam", [17.0]))
+        # Tarih biçimi ya da çok uzun süre isteği kilitlemez
+        for deger in ("Wed, 21 Oct 2026 07:28:00 GMT", "86400"):
+            r, uyku = self._sor(self._reddeden(1, basliklar={"Retry-After": deger})[0])
+            self.assertEqual(r["text"], "tamam")
+            self.assertLessEqual(uyku[0], kl.YOGUN_EN_UZUN)
+
+    def test_servis_hep_doluysa_hata_doner_baska_hatada_beklenmez(self):
+        ac, sayac = self._reddeden(10 ** 6)
+        r, uyku = self._sor(ac)
+        self.assertTrue(r["error"].startswith("http-429"))
+        self.assertEqual((len(sayac), len(uyku)), (kl.YOGUN_DENEME + 1, kl.YOGUN_DENEME))
+        ac, sayac = self._reddeden(1, kod=400)
+        r, uyku = self._sor(ac)
+        self.assertTrue(r["error"].startswith("http-400"))
+        self.assertEqual((len(sayac), uyku), (1, []))
 
     def test_varsayilanlar_ve_sondaki_slash(self):
         with mock.patch.dict(os.environ, openai_env(None, KOVAN_LLM_API_KEY="k"), clear=True):

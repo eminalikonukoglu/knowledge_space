@@ -103,15 +103,22 @@ def meta_yaz(out_dir, graph_sig, kart_sayisi=None):
     return yol
 
 
-def _fold(s):
-    """Türkçe-duyarlı fold (space_pack/graf_norm ile aynı): Uçak == ucak."""
+def _fold_tablosu():
     tbl = {"ı": "i", "\u0307": None}
     for cp in range(0x00C0, 0x0250):
         ch = chr(cp)
         base = "".join(c for c in unicodedata.normalize("NFD", ch) if not unicodedata.combining(c))
         if base != ch and base.isascii() and base.isalpha():
             tbl[ch] = base
-    return (s or "").casefold().translate(str.maketrans(tbl))
+    return str.maketrans(tbl)
+
+
+FOLD_TABLE = _fold_tablosu()        # bir kez kurulur: her çağrıda kurmak 247 bin kartın hazırlığını 25 sn yerine 5 dk yapıyordu
+
+
+def _fold(s):
+    """Türkçe-duyarlı fold (space_pack/graf_norm ile aynı): Uçak == ucak."""
+    return (s or "").casefold().translate(FOLD_TABLE)
 
 
 def kimlik_haric_sluglar(space_root):

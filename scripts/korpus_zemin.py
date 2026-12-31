@@ -4,7 +4,7 @@
    rejected/drm/'e tasinir.
 2) pdf_durum.csv DISKTEN yeniden insa edilir (hayalet kayitlar dusulur).
 """
-import csv, shutil, sys
+import csv, json, os, shutil, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -13,6 +13,7 @@ import kovan_paths as kp
 R = kp.space_root()
 RAW, REJ = R / "sources/raw", R / "sources/raw/rejected" / "drm"
 CSV = R / "outputs/logs/pdf_durum.csv"
+BILINEN = R / "outputs/logs/pdf_sayfa.json"     # {dosya: [boyut, degisme zamani, sayfa]}
 
 def pages_of(p):
     """SADECE acilabilirlik: sayfa sayisini dondurur, metin sartini ARAR."""
@@ -45,9 +46,20 @@ if CSV.exists():
         old[row.get("file", "")] = row
 
 REJ.mkdir(parents=True, exist_ok=True)
-kept, moved = [], []
+CSV.parent.mkdir(parents=True, exist_ok=True)
+try:
+    bilinen = json.loads(BILINEN.read_text(encoding="utf-8"))
+    bilinen = bilinen if isinstance(bilinen, dict) else {}
+except (OSError, ValueError):
+    bilinen = {}
+kept, moved, sayfalar = [], [], {}
 for p in sorted(RAW.glob("*.pdf")):
-    n = pages_of(p)
+    # Acildigi bilinen ve degismeyen dosya yeniden acilmaz: her tur binlerce PDF acmak dakikalar suruyordu
+    st = p.stat()
+    k = bilinen.get(p.name)
+    n = k[2] if isinstance(k, list) and len(k) == 3 and k[:2] == [st.st_size, st.st_mtime_ns] else pages_of(p)
+    if n > 0:
+        sayfalar[p.name] = [st.st_size, st.st_mtime_ns, n]
     if n < 0:
         # yalnizca HICBIR motorun acamadigi dosya tasinir (metin yoksa kalir,
         # donusum katmani marker/OCR ile halleder)
@@ -55,6 +67,11 @@ for p in sorted(RAW.glob("*.pdf")):
         moved.append(p.name)
     else:
         kept.append((p.name, n))
+
+if sayfalar != bilinen:
+    gecici = BILINEN.with_name(BILINEN.name + ".tmp")
+    gecici.write_text(json.dumps(sayfalar, ensure_ascii=False), encoding="utf-8")
+    os.replace(gecici, BILINEN)
 
 fields = ["title", "author", "expected_pages", "pdf_pages", "ratio", "status", "file", "url"]
 with open(CSV, "w", newline="", encoding="utf-8") as f:

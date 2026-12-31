@@ -59,8 +59,14 @@ Kullanim:
     llm = KovanLLM()
     print(llm.ask("Tek kelime: OK"))
 """
-import base64, json, os, socket, sys, threading, time, urllib.error, urllib.request
+import base64, json, os, random, socket, sys, threading, time, urllib.error, urllib.request
 from pathlib import Path
+
+# Servis "çok fazla eş zamanlı istek" derse istek düşmez, sırası gelene dek beklenir (en çok ~4 dk).
+# Vazgeçmek görsel açıklamalarını kalıcı olarak boş bırakıyordu.
+YOGUN_KODLAR = (429, 503, 529)
+YOGUN_DENEME = 8
+YOGUN_ILK, YOGUN_EN_UZUN = 2.0, 60.0        # sn
 
 try:
     try:
@@ -360,7 +366,16 @@ class KovanLLM:
         """
         t0 = time.time()
         url, govde, basliklar = self._harici_istek(text, files)
-        hata, metin = None, ""
+        for deneme in range(YOGUN_DENEME + 1):
+            sonuc, bekle = self._harici_gonder(url, govde, basliklar, t0)
+            if bekle is None or deneme == YOGUN_DENEME:
+                return sonuc
+            # Aynı anda gelenler yine aynı anda denemesin diye süre rastgele dağıtılır
+            time.sleep(max(bekle, min(YOGUN_EN_UZUN, YOGUN_ILK * 2 ** deneme) * random.uniform(0.5, 1)))
+
+    def _harici_gonder(self, url, govde, basliklar, t0):
+        """Tek istek: (sonuc, bekle). bekle: servis dolu, istek en az bu kadar saniye sonra yeniden denenmeli."""
+        hata, metin, bekle = None, "", None
         stop_reason = None
         try:
             req = urllib.request.Request(
@@ -377,6 +392,11 @@ class KovanLLM:
             except Exception:
                 kisa = ""
             hata = f"http-{e.code}: {kisa}".rstrip()
+            if e.code in YOGUN_KODLAR:
+                try:
+                    bekle = min(YOGUN_EN_UZUN, max(0.0, float((e.headers or {}).get("Retry-After") or 0)))
+                except ValueError:
+                    bekle = 0.0
         except (TimeoutError, socket.timeout):
             hata = "zaman asimi"
         except urllib.error.URLError as e:
@@ -402,7 +422,7 @@ class KovanLLM:
             # D37/G3.6: yanit kesilme nedeni (OpenAI finish_reason / Anthropic stop_reason).
             # "length" / "max_tokens" -> yanit kirpilmis olabilir (batch_extract yeniden dener).
             sonuc["stop_reason"] = stop_reason
-        return sonuc
+        return sonuc, bekle
 
     # ---------------------------------------------------------------- istekler
     def _raw(self, path, body=None, timeout=60):

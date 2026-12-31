@@ -535,3 +535,20 @@ Başka araştırma varsa toplu iş sıraya girer. Testler: `test_toplu_arastirma
   bulunamıyordu. PubMed biçimi ("Wang S") ve ada bitişen kurum numarası ("Hu1") artık tanınır, yalnız başlık birebir geçiyorsa.
   Örneklerin 114'ü doğrulandı; 3.600 yanlış eşlemede yeni yanlış kabul çıkmadı. Kural değişince (`toplu_arastirma.KIMLIK`) bekleyen
   dosyalar indirme sürerken bir kez yeniden denetlenir; tutmayanlar kullanıcının kontrolünde kalır.
+
+### Turu kısaltan değişiklikler (31 Ara 2026)
+
+- **Çeviri sürerken arka plan** (`kovan_grind.ArkaPlan`): PDF'ler parça parça çevrilirken biten eserlerin vektörü ve
+  bilgi haritası aynı anda çıkarılır. Aynı scriptler koşar; arka plan hata verirse ya da yarıda kalırsa asıl `vector` ve
+  `graph` aşaması kalanı tamamlar. Yeni eser sayısı 40'ı ve hazır eserlerin yirmide birini geçince başlar; tek parçalık
+  turda, `--skip-vector` ya da `--skip-graph` ile açılmaz.
+- **Yalnız değişen dosya okunur:** `pdf_sayfa.json` (PDF denetimi) ve `md_ozet.json` (kart tazeliği) boyut ve değişme
+  zamanını tutar. Silinirlerse sonraki tur hepsini bir kez yeniden okur.
+- **Kart hazırlığı:** harf tablosu bir kez kurulur (246.905 kart: 298 sn yerine 34 sn, çıktı aynı).
+- **Yapay zekâ servisi doluysa** (429/503/529) istek düşmez, en çok 8 kez beklenip yinelenir. Önceden o görselin
+  açıklaması kalıcı olarak boş kalıyordu.
+- **Yarım karakterli metin** (`UnicodeEncodeError`) artık yazılır; metni sağlam olan bu PDF'ler taramaya düşüyordu
+  (87 taramanın 10'u).
+- **Bir tur en çok 4.000 eser** alır; 24 saatlik süre sınırına sığsın.
+- **Denenip alınmadı:** taramaya düşen PDF'leri pypdfium2 ile okumak. 75 eserin 44'ünde metin kabul ediliyor ve kelimelerin
+  %96'sı tutuyor, ama taramanın LaTeX olarak yazdığı formüller (eser başına ortanca 84) kayboluyor.

@@ -37,6 +37,7 @@ from pathlib import Path
 SURUM = "1.1"
 VARSAYILAN_POLL = 5.0
 TUR_BASINA = 150        # bir turda işlenen en az eser: binlerce eserlik kuyrukta da eserler tur tur aranabilir olsun
+TUR_EN_COK = 4000       # bir tur KOMUT_ZAMAN_ASIMI'na sığsın
 TUR_PAYI = 4            # her tur bütün korpusu da gözden geçirir; tur, hazır eserlerin dörtte birinden küçük olmaz
 KORPUS_ARASI = 12 * 3600  # sırada eser varken indirilebilir paket en sık bu arayla (sn) yenilenir
 KOMUT_ZAMAN_ASIMI = {"grind": 24 * 3600, "pack": 3 * 3600, "korpus": 3 * 3600}
@@ -285,7 +286,7 @@ def tur_boyu(space) -> int:
         hazir = sum(1 for e in os.scandir(Path(space) / "cleaned") if e.is_dir())
     except OSError:
         hazir = 0
-    return max(TUR_BASINA, hazir // TUR_PAYI)
+    return min(TUR_EN_COK, max(TUR_BASINA, hazir // TUR_PAYI))
 
 
 def _son_korpus_zip(space: Path) -> dict | None:

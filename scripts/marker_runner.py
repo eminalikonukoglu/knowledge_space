@@ -687,8 +687,16 @@ def native_extract(pdf: Path, sayfalar=None) -> None:
     md = out_md(pdf)
     md.parent.mkdir(parents=True, exist_ok=True)
     tmp = md.with_name(md.name + ".tmp")
-    tmp.write_text("\n".join(parts), encoding="utf-8")
+    tmp.write_text(_yazilabilir("\n".join(parts)), encoding="utf-8")
     os.replace(tmp, md)
+
+
+def _yazilabilir(metin: str) -> str:
+    """PDF'ten iki yarım (surrogate) olarak gelen karakterleri birleştirir, eşi olmayanı U+FFFD yapar.
+
+    UTF-8 yarım karakteri yazamaz: metni sağlam PDF'ler bu yüzden dakikalar süren OCR'a düşüyordu.
+    """
+    return metin.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
 
 
 def _komut_metni(cmd) -> str:

@@ -31,6 +31,9 @@ import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import vektor_dosya as vd
+
 PAGE_RE = re.compile(r"<!--\s*s\.(\d+)\s*-->")
 TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
 PREFIX_LENGTHS = (10, 9, 8, 7, 6)   # ilk deneme: kanıtın ilk k token'ı (uzundan kısaya)
@@ -202,7 +205,10 @@ def build_edge_pages(space, edges_path=None, out_path=None):
     results = {}                 # edge_idx -> (book, page|None, match_len)
     missing_books = []
     per_book = {}
-    for book in sorted(edges_by_book):
+    def dosyalar(book):
+        return [space / "cleaned" / book / f"{book}.md"] if _safe_book(book) else []
+
+    for book in vd.onden_oku(sorted(edges_by_book), dosyalar):
         items = edges_by_book[book]
         md = space / "cleaned" / book / f"{book}.md" if _safe_book(book) else None
         if md is None or not md.is_file():

@@ -479,6 +479,11 @@ class YapiCikarimTest(unittest.TestCase):
         self.assertEqual(mr.tablolari_md([["", ""], ["x", "y"], ["z"]]),
                          "| x | y |\n| --- | --- |\n| z |  |")
 
+    def test_yarim_karakterli_metin_yazilir(self):
+        """PDF'ten yarım (surrogate) gelen karakter dosya yazımını düşürüp eseri OCR'a yollamaz."""
+        mr.native_extract(self.pdf, ["hiz \ud835\udc65 ve eşsiz \ud835 kalan ğüş"])
+        self.assertIn("hiz \U0001d465 ve eşsiz \ufffd kalan ğüş", mr.out_md(self.pdf).read_text(encoding="utf-8"))
+
     def test_pdfplumber_tablolari_ve_native_extract_pipe_tablo(self):
         _yapi_pdf_uret(self.pdf, self.png, tablo=True, gorsel_sayfalari=())
         tablolar = mr.tablolari_cikar(self.pdf)

@@ -41,6 +41,7 @@ import argparse
 import ast
 import bz2
 import collections
+import contextlib
 import gzip
 import lzma
 import hashlib
@@ -65,6 +66,9 @@ ALL_STAGES = ["intake", "verify", "convert", "vector", "graph", "norm", "cards",
 LOG_MAX_BYTES = 5 * 1024 * 1024
 DEFAULT_TIMEOUT_S = 3 * 3600
 BATCH_SIZE = 5
+ARKA_PLAN_ARALIK = 30.0     # sn; ceviri surerken yeni eser bu arayla sayilir
+ARKA_PLAN_EN_AZ = 40        # arka plan gecisi en az bu kadar yeni eser birikince baslar...
+ARKA_PLAN_PAYI = 20         # ...ve hazir eserlerin en az yirmide biri kadar
 # 7. tur: desteklenen uzantilar modullerden gelir (metin_donustur.DESTEKLENEN: temel + ofis + genel
 # metin + gorsel; ofis_donustur.DESTEKLENEN: xls/ods dahil). Modul yoksa yedek liste kullanilir.
 _METIN_YEDEK = (".txt", ".md", ".docx", ".xlsx", ".xlsm", ".xls", ".ods", ".pptx", ".csv", ".tsv",
@@ -418,6 +422,7 @@ class GrindLog:
     def __init__(self, path: Path, echo: bool = True):
         self.path = path
         self.echo = echo
+        self._kilit = threading.Lock()      # ceviri surerken arka plan isi de yazar
 
     def rotate_if_needed(self) -> None:
         try:
@@ -430,14 +435,15 @@ class GrindLog:
             pass
 
     def write(self, msg: str, tag: str = "") -> None:
-        self.rotate_if_needed()
         text = msg.rstrip("\r\n")
         line = f"{now_str()} {tag + ' ' if tag else ''}{text}"
-        try:
-            with open(self.path, "a", encoding="utf-8", newline="\n") as f:
-                f.write(line + "\n")
-        except OSError:
-            pass
+        with self._kilit:
+            self.rotate_if_needed()
+            try:
+                with open(self.path, "a", encoding="utf-8", newline="\n") as f:
+                    f.write(line + "\n")
+            except OSError:
+                pass
         if self.echo and not text.startswith("    | "):
             safe_print(line)
 
@@ -463,8 +469,9 @@ def kill_tree(proc: subprocess.Popen) -> None:
             pass
 
 
-def run_script(script: Path, args, env: dict, timeout_s: float, log: GrindLog, tag: str = "") -> dict:
-    """Asama scriptini ayni python (sys.executable) ile mutlak yoldan kosar."""
+def run_script(script: Path, args, env: dict, timeout_s: float, log: GrindLog, tag: str = "",
+               iptal: threading.Event | None = None) -> dict:
+    """Asama scriptini ayni python (sys.executable) ile mutlak yoldan kosar. iptal kurulursa surec oldurulur."""
     if not script.is_file():
         return {"ok": False, "rc": None, "note": f"script yok: {script.name}", "error": True}
     cmd = [sys.executable, str(script)] + [str(a) for a in args]
@@ -522,6 +529,9 @@ def run_script(script: Path, args, env: dict, timeout_s: float, log: GrindLog, t
                     break
             if deadline is not None and time.time() > deadline:
                 timed_out = True
+                break
+            if iptal is not None and iptal.is_set():
+                kill_tree(proc)
                 break
             time.sleep(0.05)
         if timed_out:
@@ -1649,6 +1659,58 @@ def stage_norm(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
             "error": bool(r_kanit.get("error"))}
 
 
+class ArkaPlan:
+    """PDF cevirisi surerken bitmis eserleri aranabilir yapar ve bilgi haritalarini cikarir.
+
+    Ceviri islemci ve ekran kartinda, harita yapay zeka servisinde bekler; sirayla kosunca biri calisirken digeri bostu.
+    Ayni scriptleri kosar, durum dosyalarina dokunmaz: hata verirse ya da yarida kalirsa asil vector/graph asamasi
+    kalani tamamlar (ikisi de yalniz eksigi isler).
+    """
+
+    def __init__(self, ctx: "Ctx", tag: str):
+        self.ctx, self.tag = ctx, tag
+        self._ilk = len(cleaned_books(ctx.space))
+        self._bitti, self._iptal = threading.Event(), threading.Event()
+        self._is = threading.Thread(target=self._kos, name="kovan-arka-plan", daemon=True)
+
+    @staticmethod
+    def gerekli(ctx: "Ctx", bekleyen: int, parca: int) -> bool:
+        return (bekleyen > parca and {"vector", "graph"} <= set(ctx.stages)
+                and not ctx.args.skip_vector and not ctx.args.skip_graph)
+
+    def _kos(self) -> None:
+        ctx = self.ctx
+        onceki = self._ilk
+        while not self._bitti.wait(ARKA_PLAN_ARALIK):
+            simdi = len(cleaned_books(ctx.space))
+            # Her gecis butun dizini gozden gecirir: buyuk korpusta daha cok eser birikmesi beklenir
+            if simdi - onceki < max(ARKA_PLAN_EN_AZ, self._ilk // ARKA_PLAN_PAYI):
+                continue
+            onceki = simdi
+            for ad, args in (("build_vector_index.py", []),
+                             ("batch_extract.py", ["--batch-size", str(BATCH_SIZE), "--workers", str(ctx.args.workers)])):
+                if self._bitti.is_set() or not run_script(ctx.scripts_dir / ad, args, ctx.env, ctx.timeout, ctx.log,
+                                                          f"{self.tag} arka plan:", self._iptal)["ok"]:
+                    return
+
+    def __enter__(self) -> "ArkaPlan":
+        self._is.start()
+        return self
+
+    def __exit__(self, tur, *_):
+        """Suren script biter, yenisi baslamaz; ceviri kesildiyse (CTRL-C, istisna) script de kesilir."""
+        self._bitti.set()
+        if tur is not None:
+            self._iptal.set()
+        while self._is.is_alive():
+            try:
+                self._is.join(1.0)
+            except KeyboardInterrupt:
+                self._iptal.set()
+                self._is.join(10)
+                raise
+
+
 def _pdf_alt_adimi(ctx: Ctx, tag: str, state: dict) -> dict:
     """marker_runner alt adimi: `--convert-parca N` (S-7/D37).
 
@@ -1663,6 +1725,11 @@ def _pdf_alt_adimi(ctx: Ctx, tag: str, state: dict) -> dict:
     onceki = bekleyen_pdf_sayisi(ctx.space)
     if parca <= 0 or onceki <= 0:
         return run_script(marker, [], ctx.env, ctx.timeout, ctx.log, tag)
+    with ArkaPlan(ctx, tag) if ArkaPlan.gerekli(ctx, onceki, parca) else contextlib.nullcontext():
+        return _pdf_parcalari(ctx, tag, state, marker, parca, onceki)
+
+
+def _pdf_parcalari(ctx: Ctx, tag: str, state: dict, marker: Path, parca: int, onceki: int) -> dict:
     pdf_args = ["--parca", str(parca)]
     parcalar = []
     tur = 0
@@ -1736,15 +1803,27 @@ def stage_graph(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
 
 
 def cleaned_md_hashes(space: Path) -> dict:
-    """{slug: sha1(cleaned/<slug>/<slug>.md)} — kart tazelik karsilastirmasi icin."""
-    out = {}
+    """{slug: sha1(cleaned/<slug>/<slug>.md)} — kart tazelik karsilastirmasi icin.
+
+    Boyutu ve degisme zamani ayni kalan md yeniden okunmaz (raw_ozetleri gibi)."""
+    yol = space / "outputs" / "logs" / "md_ozet.json"
+    eski = load_json(yol, {})
+    eski = eski if isinstance(eski, dict) else {}
+    yeni = {}
     for slug in cleaned_books(space):
         p = space / "cleaned" / slug / f"{slug}.md"
         try:
-            out[slug] = hashlib.sha1(p.read_bytes()).hexdigest()
+            st, k = p.stat(), eski.get(slug)
+            ayni = isinstance(k, list) and len(k) == 3 and k[:2] == [st.st_size, st.st_mtime_ns]
+            yeni[slug] = [st.st_size, st.st_mtime_ns, k[2] if ayni else hashlib.sha1(p.read_bytes()).hexdigest()]
         except OSError:
             pass
-    return out
+    if yeni != eski:
+        try:
+            atomic_write_json(yol, yeni)
+        except OSError:                 # onbellek yazilamadiysa sonraki tur yeniden okur
+            pass
+    return {slug: k[2] for slug, k in yeni.items()}
 
 
 def stage_cards(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
