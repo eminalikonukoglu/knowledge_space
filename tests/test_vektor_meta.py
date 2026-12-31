@@ -11,6 +11,7 @@ import hashlib
 import io
 import json
 import os
+import random
 import re
 import shutil
 import sys
@@ -468,10 +469,10 @@ class TestDedupeVeAll(unittest.TestCase):
         E = np.arange(12, dtype=np.float32).reshape(3, 4)
         ortak = "X" * 500
         s1 = [{"text": ortak + "bir"}, {"text": ortak + "iki"}, {"text": "tekil"}]
-        self.assertEqual(BVI._all_ekle(all_meta, all_emb, seen, s1, E), 3)
+        self.assertEqual(BVI._all_ekle(all_meta, all_emb, seen, s1, E)[1].sum(), 3)
         s2 = [{"text": ortak + "bir"}, {"text": "yeni"}]
         E2 = np.ones((2, 4), dtype=np.float32)
-        self.assertEqual(BVI._all_ekle(all_meta, all_emb, seen, s2, E2), 1)
+        self.assertEqual(BVI._all_ekle(all_meta, all_emb, seen, s2, E2)[1].sum(), 1)
         self.assertEqual([m["text"] for m in all_meta],
                          [ortak + "bir", ortak + "iki", "tekil", "yeni"])
         np.testing.assert_array_equal(np.vstack(all_emb), np.vstack([E, np.ones((1, 4), dtype=np.float32)]))
@@ -613,6 +614,124 @@ class TestSatirUyumsuzlugu(unittest.TestCase):
             self.assertIn(f"## [{qid}]", metin)
         self.assertIn("**kitap-a** s.", metin)
         self.assertIn("rapor:", out)
+
+
+class TestOncekiAll(unittest.TestCase):
+    """Değişmemiş eser önceki _all'dan kopyalanır; sonuç, her eseri dosyalarından okumakla bayt bayt aynıdır."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="kovan_onceki_"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.clean, self.idxd = self.tmp / "cleaned", self.tmp / "index" / "vector"
+        yama = mock.patch.object(os, "fsync")       # yüzlerce küçük yazımda diski beklemek denemeyi dakikaya çıkarıyordu
+        yama.start()
+        self.addCleanup(yama.stop)
+
+    def _kos(self, **kw):
+        oz, out = _sessiz(BVI._indeksle, SahteModel(), self.idxd, self.clean, self.tmp, rapor=False, **kw)
+        self.assertEqual((oz["hatalar"], oz["all_yazildi"]), ([], True), out)
+        return oz
+
+    def _all(self):
+        return (self.idxd / "_all.npy").read_bytes(), (self.idxd / "_all.meta.jsonl").read_bytes()
+
+    def _dosyalardan(self):
+        """Olması gereken _all: eserler ad sırasıyla dosyalarından okunur, yinelenen metin ilk geçtiği yerde kalır."""
+        gorulen, vektor, satir = set(), [], []
+        for d in sorted(p for p in self.clean.iterdir()):
+            E = np.load(self.idxd / f"{d.name}.npy")
+            for v, ln in zip(E, (self.idxd / f"{d.name}.meta.jsonl").read_bytes().split(b"\n")):
+                metin = json.loads(ln)["text"]
+                if metin not in gorulen:
+                    gorulen.add(metin)
+                    vektor.append(v)
+                    satir.append(ln + b"\n")
+        b = io.BytesIO()
+        np.save(b, np.array(vektor, dtype=np.float32))
+        return b.getvalue(), b"".join(satir)
+
+    def test_rastgele_degisikliklerde_dosyadan_okumakla_ayni(self):
+        r = random.Random(7)
+        ortak = [f"ortak {i} \u2028 " + "o" * 700 for i in range(6)]      # eserler arasında yinelenen parçalar
+
+        def yaz(slug):
+            _md_yaz(self.clean, slug, [(n, r.choice(ortak) if r.random() < 0.5 else f"{slug} {r.random()} " + "x" * 700)
+                                       for n in range(1, r.randint(2, 6))])
+
+        for i in range(12):
+            yaz(f"eser-{i:02d}")
+        self._kos()
+        kopya = dosyadan = 0
+        for tur in range(20):
+            var = sorted(p.name for p in self.clean.iterdir())
+            for _ in range(r.randint(0, 3)):
+                s = r.choice(var)
+                islem = r.random()
+                if islem < 0.4:
+                    yaz(f"eser-{r.randint(0, 99):02d}")
+                elif islem < 0.7:
+                    yaz(s)
+                elif len(var) > 4:
+                    shutil.rmtree(self.clean / s, ignore_errors=True)
+            yenile = [r.choice(var)] if r.random() < 0.2 else []
+            oz = self._kos(yenile=yenile)
+            kopya += oz["kopyalanan"]
+            dosyadan += len(oz["atlanan"]) - oz["kopyalanan"]
+            self.assertTrue(self._all() == self._dosyalardan(), f"tur {tur}")
+        self.assertGreater(kopya, 100)
+        self.assertGreater(dosyadan, 0)     # yinelenen metnin sahibi gidince eser dosyalarından okundu
+
+    def test_degismeyen_eserin_dosyalari_acilmaz(self):
+        for s in ("a", "b", "c"):
+            _md_yaz(self.clean, s, [(1, s * 900)])
+        self._kos()
+        _md_yaz(self.clean, "b", [(1, "yeni " * 150)])
+        acilan, asil = [], open
+        with mock.patch("builtins.open", lambda f, *a, **k: (acilan.append(Path(str(f)).name), asil(f, *a, **k))[1]):
+            oz = self._kos()
+        self.assertEqual((oz["gomulen"], oz["atlanan"], oz["kopyalanan"]), (["b"], ["a", "c"], 2))
+        self.assertIn("b.md", acilan)
+        self.assertEqual([x for x in acilan if x.split(".")[0] in ("a", "c")], [])
+
+    def test_iz_guvenilmezse_dosyalardan_okunur(self):
+        for s in ("a", "b"):
+            _md_yaz(self.clean, s, [(1, s * 900)])
+        self._kos()
+        beklenen, iz = self._all(), self.idxd / BVI.IZ_ADI
+        self.assertEqual(self._kos()["kopyalanan"], 2)
+
+        def dokun(ad):
+            _utime(self.idxd / ad, 1000.0)
+
+        def model():
+            for s in ("a", "b"):            # damgalar yeni modelle yazılmış; iz eski modelden
+                p = self.idxd / f"{s}.stamp.json"
+                p.write_text(json.dumps(dict(json.loads(p.read_text(encoding="utf-8")), model="baska")), encoding="utf-8")
+
+        for ad, boz, ek in (("iz yok", iz.unlink, None), ("iz bozuk", lambda: iz.write_bytes(b"PK bozuk"), None),
+                            ("iz yarim", lambda: iz.write_bytes(iz.read_bytes()[:200]), None),
+                            ("_all.npy baskasinca yazildi", lambda: dokun("_all.npy"), None),
+                            ("_all.meta baskasinca yazildi", lambda: dokun("_all.meta.jsonl"), None),
+                            ("bolme surumu", lambda: None, mock.patch.object(BVI, "CHUNK_SURUM", "v3")),
+                            ("model", model, mock.patch.object(BVI, "model_adi", return_value="baska"))):
+            with self.subTest(ad):
+                boz()
+                with ek or contextlib.nullcontext():
+                    self.assertEqual(self._kos()["kopyalanan"], 0)
+                    self.assertEqual(self._all(), beklenen)
+                    self.assertEqual(self._kos()["kopyalanan"], 2)      # iz yenilendi
+                    self.assertEqual(self._all(), beklenen)
+
+    def test_hatada_eski_all_ve_izi_gecerli_kalir(self):
+        _md_yaz(self.clean, "iyi", [(1, "I" * 400)])
+        self._kos()
+        eski = self._all()
+        _md_yaz(self.clean, "bozuk-kitap", [(1, "B" * 400)])
+        oz, _ = _sessiz(BVI._indeksle, HataliModel(), self.idxd, self.clean, self.tmp, rapor=False)
+        self.assertTrue(oz["all_korundu"])
+        self.assertEqual(self._all(), eski)
+        oz = self._kos()
+        self.assertEqual((oz["gomulen"], oz["kopyalanan"], oz["all_satir"]), (["bozuk-kitap"], 1, 2))
 
 
 class HataliModel(SahteModel):

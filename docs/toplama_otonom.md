@@ -544,6 +544,9 @@ Başka araştırma varsa toplu iş sıraya girer. Testler: `test_toplu_arastirma
   turda, `--skip-vector` ya da `--skip-graph` ile açılmaz.
 - **Yalnız değişen dosya okunur:** `pdf_sayfa.json` (PDF denetimi) ve `md_ozet.json` (kart tazeliği) boyut ve değişme
   zamanını tutar. Silinirlerse sonraki tur hepsini bir kez yeniden okur.
+- **Değişmeyen eser açılmaz** (`build_vector_index.OncekiAll`, `index/vector/_all.iz.npz`): dosyaları son koşudan beri
+  değişmemiş eserin satırları önceki `_all`dan kopyalanır. 2.441 eserde ~580 sn yerine 31 sn; sonuç bayt bayt aynıdır. İz
+  dosyası silinirse ya da `_all`ı başka bir araç yenilerse sonraki koşu her eseri dosyalarından okur ve izi yeniden kurar.
 - **Model yalnız gerekince yüklenir** (`build_vector_index.GecModel`): gömülecek yeni eser yoksa torch hiç açılmaz.
 - **Kart hazırlığı:** harf tablosu bir kez kurulur (246.905 kart: 298 sn yerine 34 sn, çıktı aynı).
 - **Yapay zekâ servisi doluysa** (429/503/529) istek düşmez, en çok 8 kez beklenip yinelenir. Önceden o görselin

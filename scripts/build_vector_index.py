@@ -21,6 +21,8 @@ Temsil derinliği (6. tur, P0-1; chunk v2: 7. tur):
     `_all.meta.jsonl` YALNIZ tüm eserler başarılıysa (hatalar boşsa) yazılır. Herhangi bir hata
     varsa eski `_all` dokunulmadan korunur ve `main` sıfırdan farklı çıkış kodu (1) döndürür.
   - npy/meta/stamp yazımları atomiktir (tmp + os.replace).
+  - Dosyaları (md, stamp, npy, meta) son koşudan beri değişmemiş eser açılmaz: satırları önceki `_all`dan kopyalanır
+    (OncekiAll, `_all.iz.npz`). Sonuç, her eseri dosyalarından okumakla bayt bayt aynıdır.
 
 chunk_book (7. tur "chunk v2"): MAX_CHARS = 1200 chunk başına SERT tavandır (önerilen ~300 token;
 bge-m3 512 token sınırı ve LLM prompt ~1800 kar kırpma sınırının içinde kalır). <!-- s.N --> sayfa
@@ -33,7 +35,8 @@ bölünür (p0=p1=0). Boş sayfa/parça atlanır; tümü boşsa boş liste.
 Kitap-basina resume: yukaridaki tazelik kararı.
 Sonunda altin sorular butun indekse karsi kosulur -> outputs/testler/retrieval_full.md
 """
-import argparse, hashlib, json, os, re, sys, time
+import argparse, contextlib, hashlib, io, json, os, re, sys, time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -571,26 +574,134 @@ def _meta_satirlari_coz(met_lines):
     return out, None
 
 
+def _ilk_gecen(ozetler, seen):
+    """Metin ozeti ne `seen`de ne de listede daha once gecen satirlar True (seen degismez)."""
+    yerel, out = set(), np.zeros(len(ozetler), dtype=bool)
+    for j, h in enumerate(ozetler):
+        out[j] = h not in seen and h not in yerel
+        yerel.add(h)
+    return out
+
+
 def _all_ekle(all_meta, all_emb, seen, satirlar, E):
     """Dogrulanmis kitabin satirlarini tam-metin sha1 dedupe ile _all'a ekler.
 
     seen: simdiye kadar gorulen metin_sha1 kumesi (yerinde guncellenir).
-    E: kitabin vektor dizisi (satirlar ile ayni sirada). (eklenen_satir, None) dondurur.
+    E: kitabin vektor dizisi (satirlar ile ayni sirada). (satir ozetleri, eklenen satirlarda True) dondurur.
     """
-    keep_idx = []
-    for j, o in enumerate(satirlar):
-        h = metin_sha1(o["text"])
-        if h in seen:
-            continue
-        seen.add(h)
-        keep_idx.append(j)
-    all_meta.extend(satirlar[j] for j in keep_idx)
-    if keep_idx:
-        if len(keep_idx) == len(satirlar):
-            all_emb.append(np.asarray(E))
-        else:
-            all_emb.append(np.asarray(E[keep_idx]))
-    return len(keep_idx)
+    ozetler = [metin_sha1(o["text"]) for o in satirlar]
+    kaldi = _ilk_gecen(ozetler, seen)
+    seen.update(ozetler)
+    all_meta.extend(o for o, k in zip(satirlar, kaldi) if k)
+    if kaldi.any():
+        all_emb.append(np.asarray(E if kaldi.all() else E[kaldi]))
+    return ozetler, kaldi
+
+
+# ------------------------------------------------- degismeyen eserler: onceki _all'dan kopya
+
+IZ_ADI = "_all.iz.npz"
+IZ_YOK = [-1] * 8           # hicbir dosyayla eslesmez: eser sonraki kosuda dosyalarindan okunur
+
+
+def _dosya_izi(yol) -> list:
+    st = os.stat(yol)
+    return [st.st_mtime_ns, st.st_size]
+
+
+def _eser_izi(md: Path, idxd: Path) -> list:
+    """Eserin md, damga, vektor ve satir dosyalarinin (degisme ani, boyut) dizisi; eksik dosya varsa IZ_YOK."""
+    slug = md.parent.name
+    try:
+        return [x for p in (md, *(idxd / f"{slug}{ek}" for ek in (".stamp.json", ".npy", ".meta.jsonl"))) for x in _dosya_izi(p)]
+    except OSError:
+        return IZ_YOK
+
+
+class OncekiAll:
+    """Son yazilan _all: dosyalari degismemis eserin satirlari, eserin dosyalari hic acilmadan buradan kopyalanir.
+
+    Sabit diskte eser basina dort dosya acmak 0,3 sn suruyor ve bu her kosuda butun korpus icin yineleniyordu; dosya
+    bilgisi 2.600 eserde 0,5 sn'de okunur. Iz dosyasi (`_all.iz.npz`) eser sirasini, satir ozetlerini ve hangi satirin
+    _all'a girdigini tutar. _all'in kendisi, bolme surumu ya da model izdekinden farkliysa iz kullanilmaz.
+    """
+
+    def __init__(self, idxd: Path):
+        self.idxd, self.yer, self._dosya = Path(idxd), {}, []
+        try:
+            with np.load(self.idxd / IZ_ADI) as z:
+                ust = json.loads(z["ust"].tobytes())
+                self.izler, self.ozet, self.kaldi = z["izler"].tolist(), z["ozet"].reshape(-1, 20), z["kaldi"]
+                adet, boy = z["adet"], z["boy"]
+            if ust["surum"] != [CHUNK_SURUM, model_adi()]:
+                return
+            self.d = int(ust["d"])
+            self.satir = np.concatenate([[0], np.cumsum(adet)])
+            self.vektor = np.concatenate([[0], np.cumsum(self.kaldi)])[self.satir]
+            self.bayt = np.concatenate([[0], np.cumsum(boy)])
+            for ad, iz in zip(("_all.npy", "_all.meta.jsonl"), ust["all"]):
+                self._dosya.append(vd._ac(self.idxd / ad, tuple(iz)))
+            if [iz[1] for iz in ust["all"]] == [vd.CiftYazici.BASLIK + int(self.vektor[-1]) * self.d * 4, int(self.bayt[-1])]:
+                self.yer = {ad: i for i, ad in enumerate(ust["adlar"])}
+        except Exception:           # iz yok, bozuk ya da _all baskasinca yenilenmis: her eser dosyalarindan okunur
+            self.yer = {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        for f in self._dosya:       # acik kalirsa Windows'ta yeni _all yerine konamaz
+            f.close()
+
+    def degismeyen(self, books) -> set:
+        """Dosyalari iz yazildigindan beri degismemis eserlerin adlari."""
+        aday = [d for d in books if d.name in self.yer]
+        with ThreadPoolExecutor(16) as ex:
+            izler = ex.map(lambda d: _eser_izi(d / f"{d.name}.md", self.idxd), aday)
+            return {d.name for d, iz in zip(aday, izler) if iz != IZ_YOK and iz == self.izler[self.yer[d.name]]}
+
+    def _oku(self, f, bas, boy):
+        f.seek(int(bas))
+        b = f.read(int(boy))
+        if len(b) != boy:
+            raise OSError(f"{f.name}: beklenen {boy} bayt, okunan {len(b)}")
+        return b
+
+    def al(self, slug: str, seen: set):
+        """(vektorler, satir baytlari, satir ozetleri, kalan satirlarda True); eser dosyalarindan okunmaliysa None."""
+        i = self.yer[slug]
+        a, b = self.satir[i], self.satir[i + 1]
+        h = self.ozet[a:b].tobytes().hex()
+        ozetler = [h[j:j + 40] for j in range(0, len(h), 40)]
+        eski, kaldi = self.kaldi[a:b], _ilk_gecen(ozetler, seen)
+        if (kaldi & ~eski).any():   # ayni metni tasiyan onceki eser gitti: satir artik burada kalmali, _all'da ise yok
+            return None
+        satir_boy = self.d * 4
+        try:
+            E = self._oku(self._dosya[0], vd.CiftYazici.BASLIK + self.vektor[i] * satir_boy, eski.sum() * satir_boy)
+            m = self._oku(self._dosya[1], self.bayt[i], self.bayt[i + 1] - self.bayt[i])
+        except OSError:
+            return None
+        E = np.frombuffer(E, dtype=np.float32).reshape(-1, self.d)
+        if not np.array_equal(kaldi, eski):
+            sec = kaldi[eski]
+            E, m = E[sec], b"".join(s + b"\n" for s, k in zip(m.split(b"\n"), sec) if k)
+        seen.update(ozetler)
+        return E, m, ozetler, kaldi
+
+
+def _iz_yaz(idxd: Path, izler: list, d: int):
+    """Yeni _all'in izini yazar. izler: eser sirasiyla (ad, dosya izi, satir ozetleri, kaldi, satir bayti)."""
+    ust = {"surum": [CHUNK_SURUM, model_adi()], "d": int(d), "adlar": [x[0] for x in izler],
+           "all": [_dosya_izi(idxd / ad) for ad in ("_all.npy", "_all.meta.jsonl")]}
+    b = io.BytesIO()
+    np.savez(b, ust=np.frombuffer(json.dumps(ust).encode(), dtype=np.uint8),
+             izler=np.array([x[1] for x in izler], dtype=np.int64),
+             adet=np.array([len(x[2]) for x in izler], dtype=np.int64),
+             ozet=np.frombuffer(bytes.fromhex("".join(h for x in izler for h in x[2])), dtype=np.uint8),
+             kaldi=np.concatenate([x[3] for x in izler]), boy=np.array([x[4] for x in izler], dtype=np.int64))
+    atomik_yaz_bytes(idxd / IZ_ADI, b.getvalue())
+
 
 # ------------------------------------------------------------------- indeks kurma
 
@@ -648,10 +759,10 @@ def _indeksle(model, idxd: Path, clean: Path, root: Path | None = None, yenile=(
     yenile = set(yenile or ())
     t0 = time.time()
     ozet = {"kitap_sayisi": 0, "gomulen": [], "atlanan": [], "bos_kitaplar": [], "hatalar": [],
-            "all_satir": 0, "all_boyut": None, "bos": False, "all_yazildi": False, "all_korundu": False}
+            "all_satir": 0, "all_boyut": None, "bos": False, "all_yazildi": False, "all_korundu": False, "kopyalanan": 0}
     books = sorted(d for d in clean.iterdir() if d.is_dir()) if clean.is_dir() else []
     with vd.CiftYazici(idxd / "_all.npy", idxd / "_all.meta.jsonl") as cift:      # yarida kalirsa eski _all durur
-        _eserleri_isle(model, idxd, books, yenile, t0, ozet, cift)
+        izler = _eserleri_isle(model, idxd, books, yenile, t0, ozet, cift)
         if not len(cift):
             ozet["bos"] = True
         # H12: bir eser bile basarisizsa _all'a DOKUNMA; eski _all korunur, hatali eserler listelenir.
@@ -665,6 +776,10 @@ def _indeksle(model, idxd: Path, clean: Path, root: Path | None = None, yenile=(
             print("HATA: _all icin gecerli kitap/chunk yok; _all yazilmadi", flush=True)
             return ozet
         cift.bitir()
+    try:
+        _iz_yaz(idxd, izler, cift.d)
+    except Exception as e:          # iz yalniz hizlandirir: yoksa sonraki kosu her eseri dosyalarindan okur
+        print(f"UYARI: {IZ_ADI} yazilamadi: {e}", flush=True)
     ozet.update(all_satir=cift.n, all_boyut=[cift.n, cift.d], all_yazildi=True)
     print(f"INDEX TAMAM: {(cift.n, cift.d)} | {time.time()-t0:.0f} sn", flush=True)
 
@@ -686,17 +801,47 @@ def _gom(model, texts):
     return E
 
 
-def _eserleri_isle(model, idxd, books, yenile, t0, ozet, cift):
-    """Her eseri gomer ya da hazir vektorunu okur, dogrulananlari cift'e ekler; sonuclari ozet'e yazar."""
-    seen = set()  # tam metin sha1 kumesi (eski 500-kar onek dedupe'u yerine)
+def _eserleri_isle(model, idxd, books, yenile, t0, ozet, cift) -> list:
+    """Her eseri gomer ya da hazir vektorunu alir, dogrulananlari cift'e ekler; sonuclari ozet'e yazar.
+
+    Degismemis eserler onceki _all'dan kopyalanir (OncekiAll). Yeni _all'in izini (bkz. _iz_yaz) dondurur.
+    """
     def dosyalar(d):
         return (d / f"{d.name}.md", *(idxd / f"{d.name}{ek}" for ek in (".stamp.json", ".npy", ".meta.jsonl")))
-    for bi, d in enumerate(vd.onden_oku(books, dosyalar), 1):
-        md = d / f"{d.name}.md"
+    with OncekiAll(idxd) as onceki:
+        hazir = onceki.degismeyen([d for d in books if d.name not in yenile])
+        with contextlib.closing(vd.onden_oku([d for d in books if d.name not in hazir], dosyalar)) as okunan:
+            izler = _eserleri_sirala(model, idxd, books, yenile, t0, ozet, cift, onceki, hazir, okunan)
+    if ozet["kopyalanan"]:
+        print(f"ATLA (hazir): degismeyen {ozet['kopyalanan']} eser onceki _all'dan kopyalandi", flush=True)
+    return izler
+
+
+def _eserleri_sirala(model, idxd, books, yenile, t0, ozet, cift, onceki, hazir, okunan) -> list:
+    seen = set()  # tam metin sha1 kumesi (eski 500-kar onek dedupe'u yerine)
+    izler = []
+    for bi, d in enumerate(books, 1):
+        slug, bayt = d.name, cift.bayt
+        if slug in hazir:
+            blok = onceki.al(slug, seen)
+            if blok:
+                E, satir_bayt, ozetler, kaldi = blok
+                if len(E):
+                    cift.append(E)
+                    cift.hazir_satir(satir_bayt, len(E))
+                izler.append((slug, onceki.izler[onceki.yer[slug]], ozetler, kaldi, cift.bayt - bayt))
+                ozet["kitap_sayisi"] += 1
+                ozet["kopyalanan"] += 1
+                ozet["atlanan"].append(slug)
+                continue
+        else:
+            next(okunan)
+        md = d / f"{slug}.md"
         if not md.exists():
             continue
         ozet["kitap_sayisi"] += 1
-        slug = d.name
+        iz = _eser_izi(md, idxd)        # okumadan once: okurken degisen dosya sonraki kosuda yakalanir
+        md_izi = _dosya_izi(md)
         npy, met = idxd / f"{slug}.npy", idxd / f"{slug}.meta.jsonl"
         karar = "yeniden_gom" if slug in yenile else tazelik_karari(md, npy, met)
         atlandi = (karar == "atla")
@@ -731,7 +876,9 @@ def _eserleri_isle(model, idxd, books, yenile, t0, ozet, cift):
             atomik_yaz_metin(met, jsonl_metni(satirlar_yeni))
             try:
                 stamp_yaz(idxd, slug, md, int(E.shape[0]))
+                iz = md_izi + _eser_izi(md, idxd)[2:]
             except Exception as e:
+                iz = IZ_YOK
                 print(f"[{bi}/{len(books)}] UYARI: {slug}: stamp yazilamadi ({e})", flush=True)
             print(f"[{bi}/{len(books)}] {slug}: {E.shape[0]} chunk ({time.time()-t0:.0f} sn)", flush=True)
 
@@ -760,7 +907,8 @@ def _eserleri_isle(model, idxd, books, yenile, t0, ozet, cift):
             except Exception as e:
                 print(f"[{bi}/{len(books)}] UYARI: {slug}: stamp yazilamadi ({e})", flush=True)
         (ozet["atlanan"] if atlandi else ozet["gomulen"]).append(slug)
-        _all_ekle(cift, cift, seen, satirlar, E)
+        izler.append((slug, iz, *_all_ekle(cift, cift, seen, satirlar, E), cift.bayt - bayt))
+    return izler
 
 
 class GecModel:

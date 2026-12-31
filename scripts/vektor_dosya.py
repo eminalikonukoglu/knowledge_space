@@ -188,7 +188,7 @@ class CiftYazici:
 
     def __init__(self, npy, jsonl, dtype=np.float32):
         self.npy, self.jsonl, self.dtype = Path(npy), Path(jsonl), np.dtype(dtype)
-        self.n = self.satir = 0
+        self.n = self.satir = self.bayt = 0      # vektör, satır, satır dosyasına yazılan bayt
         self.d = None
         self._gecici = [p.with_name(f".{p.name}.tmp{os.getpid()}") for p in (self.npy, self.jsonl)]
         for p in (self.npy, self.jsonl):        # yarıda kesilmiş eski yazımın artığı
@@ -220,8 +220,13 @@ class CiftYazici:
 
     def extend(self, satirlar):
         for s in satirlar:
-            self._m.write((json.dumps(s, ensure_ascii=False) + "\n").encode("utf-8"))
-            self.satir += 1
+            self.hazir_satir((json.dumps(s, ensure_ascii=False) + "\n").encode("utf-8"), 1)
+
+    def hazir_satir(self, bayt, n):
+        """Daha önce bu sınıfın yazdığı n satırı olduğu gibi ekler."""
+        self._m.write(bayt)
+        self.satir += n
+        self.bayt += len(bayt)
 
     def bitir(self):
         if self.n != self.satir or self.d is None:
