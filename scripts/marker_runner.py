@@ -476,6 +476,7 @@ GORSEL_MAX_ENV = "KOVAN_GOMULU_GORSEL_MAX"
 GORSEL_PARALEL = 8
 NATIVE_PARALEL = 6              # ayni anda metin katmanindan cevrilen PDF
 OCR_RAM_PAYI = 3.0              # GB: ayni anda yuruyen tarama (OCR) icin ayrilir
+NATIVE_RAM = 1.0                # GB: okuma sureci basina; olculen tepe 0,1-1,4 GB, hepsi ayni anda tepede olmaz
 GORSEL_TASVIR_VARSAYILAN_MAX = 40
 GORSEL_MIN_KENAR = 64           # herhangi bir kenarı bundan küçük görseller atlanır
 
@@ -823,13 +824,13 @@ def kuru_kosu(pdfs, redo: bool = False, out=print, ocr_zorla: str = "",
 
 
 def _native_paralel(n: int) -> int:
-    """Aynı anda metne çevrilecek PDF: işlemcinin dörtte biri, taramanın payı düşülen boş belleğin 2 GB'ına bir süreç,
+    """Aynı anda metne çevrilecek PDF: işlemcinin dörtte biri, taramanın payı düşülen boş belleğin NATIVE_RAM'ına bir süreç,
     en çok NATIVE_PARALEL."""
     elle = os.environ.get("KOVAN_CEVIRME_PARALEL", "").strip()
     if elle.isdigit():
         return max(1, min(int(elle), n))
     bos = _bos_ram_gb()
-    return max(1, min(NATIVE_PARALEL, n, (os.cpu_count() or 1) // 4, int((bos - OCR_RAM_PAYI) // 2) if bos is not None else 1))
+    return max(1, min(NATIVE_PARALEL, n, (os.cpu_count() or 1) // 4, int((bos - OCR_RAM_PAYI) // NATIVE_RAM) if bos is not None else 1))
 
 
 def _native_dene(pdf: Path, zorla: bool = False) -> tuple:

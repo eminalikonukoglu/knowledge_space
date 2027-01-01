@@ -1081,7 +1081,7 @@ class KuruKosuTest(unittest.TestCase):
     def test_paralel_sayisi(self):
         with mock.patch.dict(os.environ, {"KOVAN_CEVIRME_PARALEL": ""}), mock.patch.object(mr.os, "cpu_count", return_value=28), \
                 mock.patch.object(mr, "_bos_ram_gb") as bos:
-            for gb, n, beklenen in ((32, 40, 6), (32, 2, 2), (11, 40, 4), (5, 40, 1), (1, 40, 1), (32, 0, 1), (None, 40, 1)):
+            for gb, n, beklenen in ((32, 40, 6), (32, 2, 2), (9.4, 40, 6), (7.5, 40, 4), (5, 40, 2), (1, 40, 1), (32, 0, 1), (None, 40, 1)):
                 bos.return_value = gb
                 self.assertEqual(mr._native_paralel(n), beklenen, (gb, n))
             os.environ["KOVAN_CEVIRME_PARALEL"] = "4"
