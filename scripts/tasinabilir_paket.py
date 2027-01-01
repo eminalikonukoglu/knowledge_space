@@ -152,6 +152,28 @@ _EV_KULLANICI_RX = (re.compile(r"C:(?:\\{1,2}|/)Users(?:\\{1,2}|/)" + re.escape(
 def _ev_kullanici_yolu_var(metin: str) -> bool:
     """Metinde BU makinenin kullanıcı klasörü (kullanıcı adı home.name; düz ya da ters bölüyle) geçiyor mu?"""
     return bool(_EV_KULLANICI_RX and _EV_KULLANICI_RX.search(metin))
+
+
+# Eser metni ve ondan türeyen dizin dosyaları: yayımlanmış içerik (ayar / üst veri dosyaları bu kümede değildir).
+_ESER_ICERIGI_RX = re.compile(r"(?:^|/)(?:cleaned/[^/]+/[^/]+\.md|index/(?:[^/]+/)*[^/]+\.(?:jsonl|tsv)"
+                              r"|outputs/logs/graph_[^/]+\.jsonl)$", re.IGNORECASE)
+
+
+def _belge_icerigi_ele(bulunan: list, metin: str, goreli: str) -> tuple:
+    """Belge içeriği olan eşleşmeleri ayırır: (sızıntılar, belge içeriği sayılanlar).
+
+    - 'C:\\Users\\' yalnız BU makinenin kullanıcı klasörüyse sızıntıdır.
+    - Genel parola kalıbı (password: "...") eser metninde örnek veridir (ör. araç çağırma makaleleri). Bu PC'nin
+      gerçek parola / anahtar değerleri ayrı aranır ('yerel-sir:...') ve eser metninde de sızıntı sayılır.
+    """
+    icerik = set()
+    if "C:\\Users\\" in bulunan and not _ev_kullanici_yolu_var(metin):
+        icerik.add("C:\\Users\\")
+    if "service.json-parola" in bulunan and _ESER_ICERIGI_RX.search(goreli):
+        icerik.add("service.json-parola")
+    return [b for b in bulunan if b not in icerik], sorted(icerik)
+
+
 _METIN_UZANTILARI = frozenset((
     ".py", ".txt", ".bat", ".env", ".json", ".jsonl", ".md", ".yaml", ".yml", ".tsv", ".csv",
     ".cfg", ".ini", ".toml", ".xml", ".html", ".js", ".css", ".rst", ".tex", ".log", ".cmd",
@@ -464,11 +486,7 @@ def _sifre_iz_tara(hedef: Path, ek_sirlar=None) -> list:
             metin = p.read_text(encoding="utf-8", errors="replace")
         except OSError:
             return
-        bulunan = _metin_sizinti_desenleri(metin, sirlar)
-        if "C:\\Users\\" in bulunan and not _ev_kullanici_yolu_var(metin):
-            # Baska kullanici adlari belge icerigidir (ör. LNIO makalesindeki 'C:\\Users\\2060x\\Desktop\\runs');
-            # bu makinenin kullanici adi zaten ayri desenle yakalanir.
-            bulunan = [b for b in bulunan if b != "C:\\Users\\"]
+        bulunan, _icerik = _belge_icerigi_ele(_metin_sizinti_desenleri(metin, sirlar), metin, _goreli(p))
         if bulunan:
             sorunlar.append(f"{_goreli(p)}: {', '.join(bulunan)}")
 

@@ -819,6 +819,17 @@ class TestPaketleyici(unittest.TestCase):
         self.assertTrue(any("b.md" in s for s in sorunlar), sorunlar)
         self.assertFalse(any(s.startswith("a.md") for s in sorunlar), sorunlar)
 
+    def test_eser_metnindeki_ornek_parola_belge_icerigidir(self):
+        kok = self.tmp / "iz_parola" / "runtime" / "spaces" / "k"
+        md, ayar = kok / "cleaned" / "m" / "m.md", kok / "config.json"
+        md.parent.mkdir(parents=True)
+        md.write_text('{"account_name": "spotify", "password": "CgR}U-F"}', encoding="utf-8")
+        hedef = self.tmp / "iz_parola"
+        self.assertEqual(tp._sifre_iz_tara(hedef, ek_sirlar=[]), [])
+        self.assertEqual(len(tp._sifre_iz_tara(hedef, ek_sirlar=[("service.json", "CgR}U-F")])), 1)
+        ayar.write_text('{"password": "supersecret123"}', encoding="utf-8")
+        self.assertEqual(len(tp._sifre_iz_tara(hedef, ek_sirlar=[])), 1)
+
     def test_sifre_ve_yerel_iz_sizinti_taramasi(self):
         hedef, rapor = self._uret("paket_iz", dogrula=True)
         self.assertTrue(rapor["tamam"], rapor.get("dogrulama", {}).get("hatalar"))

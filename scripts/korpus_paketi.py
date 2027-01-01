@@ -419,31 +419,14 @@ def _metin_dosyalari(kok: Path):
             yield p
 
 
-_EV_KULLANICI = Path.home().name or ""
-_EV_KULLANICI_RX = (re.compile(r"C:(?:\\{1,2}|/)Users(?:\\{1,2}|/)" + re.escape(_EV_KULLANICI) + r"(?![\w.-])",
-                               re.IGNORECASE)
-                    if _EV_KULLANICI else None)
+_EV_KULLANICI = tp._EV_KULLANICI
 
 
-def _ev_kullanici_yolu_var(metin: str) -> bool:
-    """Metinde BU makinenin kullanıcı klasörü (kullanıcı adı home.name; düz ya da ters bölüyle) geçiyor mu?"""
-    return bool(_EV_KULLANICI_RX and _EV_KULLANICI_RX.search(metin))
+def _sizinti_tara(kok: Path, skill_metni: str = "", icerik: list | None = None) -> list:
+    """Şifre / yerel iz taraması (metin dosyaları + SKILL.md + lexical.sqlite bayt).
 
-
-def _korpus_sizintilari(metin: str, sirlar) -> list:
-    """Korpus için sızıntı desenleri: 'C:\\Users\\' yalnız BU makinenin kullanıcısına aitse sorun sayılır.
-
-    Başka kullanıcı adları (ör. yayınlanmış bir makalenin kod çıktısındaki 'C:\\Users\\2060x\\...') belge
-    içeriğidir, sızıntı değildir; bu makinenin kullanıcı adı ('108097') zaten ayrı desenle yakalanır.
+    Belge içeriği sayılan eşleşmeler (bkz. tp._belge_icerigi_ele) sorun değildir; `icerik` verilirse oraya yazılır.
     """
-    bul = tp._metin_sizinti_desenleri(metin, sirlar)
-    if "C:\\Users\\" in bul and not _ev_kullanici_yolu_var(metin):
-        bul = [b for b in bul if b != "C:\\Users\\"]
-    return bul
-
-
-def _sizinti_tara(kok: Path, skill_metni: str = "") -> list:
-    """Şifre / yerel iz taraması (metin dosyaları + SKILL.md + lexical.sqlite bayt)."""
     try:
         sirlar = tp._yerel_sirlar()
     except Exception:
@@ -454,11 +437,14 @@ def _sizinti_tara(kok: Path, skill_metni: str = "") -> list:
             metin = p.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        bul = _korpus_sizintilari(metin, sirlar)
+        goreli = p.relative_to(kok).as_posix()
+        bul, belge = tp._belge_icerigi_ele(tp._metin_sizinti_desenleri(metin, sirlar), metin, goreli)
         if bul:
-            sorunlar.append(f"{p.relative_to(kok).as_posix()}: {', '.join(bul)}")
+            sorunlar.append(f"{goreli}: {', '.join(bul)}")
+        if belge and icerik is not None:
+            icerik.append(f"{goreli}: {', '.join(belge)}")
     if skill_metni:
-        bul = _korpus_sizintilari(skill_metni, sirlar)
+        bul, _belge = tp._belge_icerigi_ele(tp._metin_sizinti_desenleri(skill_metni, sirlar), skill_metni, "SKILL.md")
         if bul:
             sorunlar.append(f"SKILL.md: {', '.join(bul)}")
     for ikili in (kok / "index" / "lexical.sqlite",):
@@ -598,8 +584,10 @@ def dogrula(petek, kapsam_set: set, yasak_set: set | None = None, skill_metni: s
     kontrol("arac_dosyalari", all((petek / "arac" / a).is_file() for a in ARAC_DOSYALARI))
 
     # 7) şifre / yerel iz
-    iz = _sizinti_tara(petek, skill_metni)
-    kontrol("sifre_iz_taramasi", not iz, "; ".join(iz[:4]))
+    belge = []
+    iz = _sizinti_tara(petek, skill_metni, belge)
+    kontrol("sifre_iz_taramasi", not iz,
+            "; ".join(iz[:4]) if iz else f"belge içeriği sayılan {len(belge)}: {'; '.join(belge[:4])}" if belge else "")
 
     # 8) pycache / pyc yok
     artik = list(petek.rglob("__pycache__")) + list(petek.rglob("*.pyc"))

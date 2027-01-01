@@ -9,6 +9,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 KOK = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(KOK / "scripts"))
@@ -431,6 +432,24 @@ class KorpusPaketiTestleri(unittest.TestCase):
         sorunlar = kk._sizinti_tara(d)
         self.assertTrue(any("b.md" in s for s in sorunlar))
         self.assertFalse(any(s.startswith("a.md") for s in sorunlar))
+
+
+    def test_eser_metnindeki_ornek_parola_paketi_durdurmaz(self):
+        d = self.kok / "ornek"
+        _yaz(d / "cleaned" / "m" / "m.md", '{"account_name": "spotify", "password": "CgR}U-F"}')
+        _yaz(d / "index" / "vector" / "_all.meta.jsonl", "login(password='ornek-deger')")
+        belge = []
+        self.assertEqual(kk._sizinti_tara(d, icerik=belge), [])
+        self.assertEqual(len(belge), 2)
+        # ayar / üst veri dosyaları ve SKILL.md için kural aynen sürer
+        for ad in ("manifest.json", "index/space_map.json", "cleaned/m/_meta.json", "not.md"):
+            _yaz(d / ad, '{"password": "supersecret123"}')
+            self.assertEqual([s.split(":")[0] for s in kk._sizinti_tara(d)], [ad])
+            (d / ad).unlink()
+        self.assertTrue(kk._sizinti_tara(d, 'password: "supersecret123"'))
+        # bu PC'nin gerçek parolası eser metninde de yakalanır
+        with mock.patch.object(kk.tp, "_yerel_sirlar", return_value=[("service.json", "CgR}U-F")]):
+            self.assertEqual(kk._sizinti_tara(d), ["cleaned/m/m.md: yerel-sir:service.json"])
 
 
 if __name__ == "__main__":

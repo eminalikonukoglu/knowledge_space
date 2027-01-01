@@ -334,7 +334,7 @@ Paylaş'ta "Yeniden üret" hata veriyordu (aşağıda 6).
   içindeki kod çıktısı `C:\Users\2060x\Desktop\runs\...`, `C:\Users\2060x\.conda\...` yollarını içeriyor.
   `tasinabilir_paket.SIFRE_IZ_DESENLERI`'ndeki genel `C:\Users\` deseni bunu "yerel iz sızıntısı" saydı.
   Bu **bu makinenin** yolu değil (kullanıcı `108097`; o zaten ayrı desenle yakalanır) → belge içeriği.
-- **Düzeltme (`korpus_paketi._korpus_sizintilari`):** korpus taramasında `C:\Users\` etiketi yalnız metin
+- **Düzeltme (bugün `tasinabilir_paket._belge_icerigi_ele`, iki paketleyicide ortak):** korpus taramasında `C:\Users\` etiketi yalnız metin
   BU makinenin kullanıcı klasörünü (`C:\Users\<home.name>`, `C:/Users/<home.name>`) içeriyorsa sorun
   sayılır; başka kullanıcı adları belge içeriği olarak muaf tutulur. Diğer desenler (test123,
   OPENCODE_PASSWORD=, KOVAN_GATEWAY_PASSWORD=, D:\kovan, 108097, service.json-parola, gerçek `.env`
@@ -535,6 +535,11 @@ Başka araştırma varsa toplu iş sıraya girer. Testler: `test_toplu_arastirma
   bulunamıyordu. PubMed biçimi ("Wang S") ve ada bitişen kurum numarası ("Hu1") artık tanınır, yalnız başlık birebir geçiyorsa.
   Örneklerin 114'ü doğrulandı; 3.600 yanlış eşlemede yeni yanlış kabul çıkmadı. Kural değişince (`toplu_arastirma.KIMLIK`) bekleyen
   dosyalar indirme sürerken bir kez yeniden denetlenir; tutmayanlar kullanıcının kontrolünde kalır.
+
+- **Makaledeki örnek parola paketi durdurmaz (1 Oca 2027):** araç çağırma makalelerindeki `"password": "…"` örnekleri
+  yüzünden 3.627 eserlik korpusun paketi reddedildi (5.532 eserde 3 makale). Genel parola kalıbı artık eser
+  metninde ve ondan türeyen dizin dosyalarında belge içeriğidir, doğrulama ayrıntısına not düşülür. Bu PC'nin gerçek
+  parola ve anahtarları eser metninde de aranır; ayar ve üst veri dosyalarında kural değişmedi.
 
 ### Turu kısaltan değişiklikler (31 Ara 2026)
 
