@@ -1345,6 +1345,21 @@ class ArayuzYeniTestleri(unittest.TestCase):
             self.assertIn(parca, self.js, parca)
         self.assertIn("if (!oi) return n + ' öğe bekliyor, işleyici kapalı';", self.js)
 
+    def test_tur_surerken_uretilemeyen_paket_gorunur(self):
+        """Paket hatası yalnız tur arası beklemede görünürse yeni tur başlayınca kaybolur; iki gün fark edilmemişti."""
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node yok")
+        ciz = re.search(r"function otonomCiz\(.*?\n}\n", self.js, re.S).group()
+        kod = """let son; const k = {append: x => son = x}, $ = () => k, otonomSatir = (i, b, p, not, hata) => [not, hata];
+const T_OTONOM_ADIM = [['korpus', 'Korpus']], T_OTONOM_KOD = d => d || '-', O_ASAMA_AD = {}, tKirp = x => x;
+""" + ciz + """const dene = (aktif, son_tur) => { otonomCiz(null, {aktif, son_durum: aktif ? 'suruyor' : 'bitti', son_tur}); return son; };
+console.log(JSON.stringify([dene(true, {adimlar: {korpus: {durum: 'hata'}}}), dene(true, {adimlar: {korpus: {durum: 'bitti'}}}),
+  dene(true, {adimlar: {korpus: null}}), dene(true, null), dene(false, {adimlar: {korpus: {durum: 'bitti'}}})]));"""
+        r = subprocess.run([node, "-e", kod], capture_output=True, text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[:1000])
+        self.assertEqual(json.loads(r.stdout), [["Son paket üretilemedi, tur sonunda yeniden denenecek", True]] + [["", False]] * 4)
+
     def test_js_sozdizimi(self):
         node = shutil.which("node")
         if node:

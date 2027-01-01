@@ -2903,6 +2903,7 @@ function otonomCiz(v, so){
     let not = '', hata = false;
     if (d === 'hata'){ const h = so.son_hata || ((T_OTONOM_ADIM.map(([a]) => adim[a] || {}).find(x => x.durum === 'hata') || {}).not) || ''; const sn = Math.round(Number(so.bekleme_sn) || 0); not = 'Hata' + (h ? ': ' + tKirp(h, 120) : '') + (sn ? ' (yeniden deneme ' + sn + ' sn sonra)' : ''); hata = true; }
     else if (d === 'pasif') not = tKirp(so.son_hata || 'başka bir otonom işleyici çalışıyor', 120);
+    else if (calisiyor && (((so.son_tur || {}).adimlar || {}).korpus || {}).durum === 'hata'){ not = 'Son paket üretilemedi, tur sonunda yeniden denenecek'; hata = true; }
     else if (!calisiyor && so.bekleyen > 0) not = so.grinder_calisiyor ? 'öğütücü çalışıyor, bitince sürecek' : 'otomatik başlatacak';
     else if (d === 'bekliyor' && !so.son_tur) not = 'bekleyen dosya yok';
     k.append(otonomSatir(d === 'hata' ? 'uyari' : d === 'pasif' ? 'bekle' : 'yenile', bas + ':', [p.join(' · '), parca].filter(Boolean).join(' — '), not, hata));
