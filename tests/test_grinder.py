@@ -606,6 +606,30 @@ class IntakeTests(GrinderTestBase):
         self.run_inproc(space, "--once", "--stages", "intake,status", "--intake-en-cok", "2")
         self.assertEqual(sorted(p.name for p in (space / "sources" / "raw").iterdir() if p.is_file()), ["a.txt", "b.txt", "c.txt"])
 
+    def test_intake_en_cok_dogrudan_konudaki_eseri_one_alir(self):
+        space, mod = self.new_space(), load_grind()
+        inbox, tl = space / "inbox", mod._load_helper("toplu_liste")
+        liste = tl.Liste(space.parent / "baska-kitaplik" / "outputs" / "collecting" / "toplu" / "x.sqlite")
+        puanlar, eserler = {"a": 2, "b": 3, "c": 2, "d": 3}, {}
+        liste.sonuc_yaz("arXiv", "s", "1", [{"id": ad, "eser": f"eser {ad}", "yazar": "", "site": "arXiv", "url": f"https://x/{ad}",
+                                             "sayfa_url": "", "lisans": "", "kullanim": "acik"} for ad in puanlar])
+        liste.guncelle([{**e, "durum": "teslim", "puan": puanlar[e["id"]], "sha256": f"sha-{e['id']}"} for e in liste.al(puanlar)])
+        for ad in puanlar:
+            eserler[ad] = {"slug": ad, "sha256": f"sha-{ad}"}
+        for i, ad in enumerate(("a", "b", "c", "d", "elle")):      # geliş sırası; "elle" araştırmadan gelmedi
+            (inbox / f"{ad}.txt").write_text(f"metin {ad}", encoding="utf-8")
+            os.utime(inbox / f"{ad}.txt", (1000 + i, 1000 + i))
+        sira = lambda: [p.stem for p in mod.intake_sirasi(space, mod.inbox_files(inbox))]
+        self.assertEqual(sira(), ["a", "b", "c", "d", "elle"])     # kimlik kaydı yok: yalnız geliş sırası
+        (space / "kimlikler.json").write_text(json.dumps({"eserler": eserler}), encoding="utf-8")
+        self.assertEqual(sira(), ["b", "d", "elle", "a", "c"])
+        bozuk = liste.yol.with_name("bozuk.sqlite")
+        bozuk.write_bytes(b"sqlite degil" * 100)
+        self.assertEqual(sira(), ["b", "d", "elle", "a", "c"])
+        rc, out = self.run_inproc(space, "--once", "--stages", "intake,status", "--intake-en-cok", "3")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(sorted(p.stem for p in inbox.iterdir() if p.is_file()), ["a", "c"])
+
     def test_degismeyen_raw_dosyasi_yeniden_okunmaz(self):
         space, mod = self.new_space(), load_grind()
         raw = space / "sources" / "raw"

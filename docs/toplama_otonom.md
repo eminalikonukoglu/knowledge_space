@@ -464,8 +464,9 @@ kullanıcı listeyi düzenleyip başlatır. Terim, sorgu, eser, süre ve LLM kul
 - Eser: başlık, arXiv numarası, DOI ve dosya adresi; indirilen dosyada SHA-256. Aynı adlı ama yazarı başka eser ayrı kalır.
 
 **İşleme turları**: işleyici bir turda inbox'tan en çok 150 eser alır (`otonom_isleyici.TUR_BASINA`, `kovan_grind
---intake-en-cok N`), en eski gelen önce; böylece binlerce eserlik kuyrukta da eserler tur tur aranabilir olur. Tur sürerken
-yeni eser gelmesi hata sayılmaz. Paneldeki "eser" sayısı ortak dizine (`index/vector/_all`) girmiş, yani gerçekten aranabilen
+--intake-en-cok N`); böylece binlerce eserlik kuyrukta da eserler tur tur aranabilir olur. Önce doğrudan konudaki eserler
+(puan 3) ve elle bırakılan dosyalar, sonra ilgili eserler alınır; kendi içinde en eski gelen önce. Puan, araştırma listesinden
+yalnızca okunur (`toplu_liste.teslim_puanlari`). Tur sürerken yeni eser gelmesi hata sayılmaz. Paneldeki "eser" sayısı ortak dizine (`index/vector/_all`) girmiş, yani gerçekten aranabilen
 eserdir; kalanı "hazırlanıyor" görünür.
 
 **Dayanıklılık**: her sorgunun sonucu sorguyla aynı işlemde yazılır (`outputs/collecting/toplu/<id>.sqlite`). Panel ya da

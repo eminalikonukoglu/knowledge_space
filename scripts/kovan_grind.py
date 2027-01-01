@@ -584,6 +584,26 @@ def inbox_files(inbox: Path) -> list:
         return []
 
 
+def intake_sirasi(space: Path, files: list) -> list:
+    """Kuyruk bir tura sigmayinca alma sirasi: once doğrudan konudaki eserler ve puansizlar (elle birakilan dosya),
+    sonra ilgili eserler; kendi icinde en eski gelen once. Puan okunamazsa sira yalniz gelise goredir."""
+    tl = _load_helper("toplu_liste")
+    puan = tl.teslim_puanlari(Path(space).resolve().parent) if tl is not None else {}
+    try:
+        eserler = json.loads((space / "kimlikler.json").read_text(encoding="utf-8"))["eserler"] if puan else {}
+    except (OSError, ValueError, KeyError, TypeError):
+        eserler = {}
+
+    def sira(p):
+        try:
+            geldi = p.stat().st_mtime
+        except OSError:
+            geldi = 0.0
+        return puan.get((eserler.get(p.stem) or {}).get("sha256"), 3) < 3, geldi
+
+    return sorted(files, key=sira)
+
+
 def inbox_repo_dirs(inbox: Path) -> list:
     """inbox ust duzey repo adaylari: adi '_' ile baslamayan dizinler (alt klasorler dahil)."""
     if not inbox.is_dir():
@@ -1319,14 +1339,9 @@ def stage_intake(ctx: Ctx, state: dict, results: dict, cycle_no: int) -> dict:
         return {"ok": True, "rc": 0, "note": "bos", "error": False}
 
     sinir, bekleyen = int(getattr(ctx.args, "intake_en_cok", 0) or 0), 0
-    if sinir and len(files) > sinir:        # once en eski gelen; kalan inbox'ta sonraki turu bekler
-        def geldi(p):
-            try:
-                return p.stat().st_mtime
-            except OSError:
-                return 0.0
+    if sinir and len(files) > sinir:        # kalan inbox'ta sonraki turu bekler
         bekleyen = len(files) - sinir
-        files = sorted(files, key=geldi)[:sinir]
+        files = intake_sirasi(ctx.space, files)[:sinir]
 
     space = ctx.space
     raw = space / "sources" / "raw"

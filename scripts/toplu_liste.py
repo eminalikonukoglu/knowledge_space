@@ -15,7 +15,7 @@ import json
 import re
 import sqlite3
 import threading
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import kimlik as km
@@ -91,6 +91,20 @@ def _baska_yazar(x, y) -> bool:
     """İki kaydın yazarları biliniyor ve hiç ortak soyadı yok: aynı adlı ama ayrı eserler (ör. iki farklı "Introduction")."""
     x, y = ({k for k in km.norm(z).split() if len(k) > 2} for z in (x, y))
     return bool(x and y and not x & y)
+
+
+def teslim_puanlari(spaces) -> dict:
+    """Kitaplıkların araştırma listelerinden {teslim edilen dosyanın SHA-256'sı: konu puanı}; listelere yazmaz."""
+    puan = {}
+    for yol in sorted(Path(spaces).resolve().glob("*/outputs/collecting/toplu/*.sqlite")):
+        try:
+            with closing(sqlite3.connect(f"{yol.as_uri()}?mode=ro", uri=True, timeout=10)) as c:
+                for sha, p in c.execute("SELECT json_extract(veri, '$.sha256'), puan FROM eser WHERE durum='teslim'"):
+                    if sha:
+                        puan[sha] = max(p or 0, puan.get(sha, 0))
+        except sqlite3.Error:
+            continue        # okunamayan liste yalnızca sırayı etkiler
+    return puan
 
 
 class Liste:
