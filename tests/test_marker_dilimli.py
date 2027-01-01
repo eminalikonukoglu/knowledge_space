@@ -33,6 +33,11 @@ os.environ.setdefault("KOVAN_RAM_LIMIT_BEKCI", "0")
 import marker_dilimli as md  # noqa: E402
 import marker_runner as mr  # noqa: E402
 
+# Testler bu PC'de o sırada çalışan gerçek tarama sunucusunu kapatmasın: paylaşım yalnız onu sınayan testte açılır.
+os.environ.setdefault("SURYA_INFERENCE_KEEP_ALIVE", "1")
+KENDI_SUNUCUSU_YOK = {k: "" for k in ("SURYA_INFERENCE_URL", "SURYA_INFERENCE_PORT", "SURYA_INFERENCE_KEEP_ALIVE",
+                                      "SURYA_INFERENCE_BACKEND", *mr.OCR_SUNUCU_ENV)}
+
 SEP = md.SAYFA_AYIRICI
 
 
@@ -954,6 +959,90 @@ class KuruKosuTest(unittest.TestCase):
             durum = {s["file"]: s["status"].split(" ")[0] for s in csv.DictReader(f)}
         self.assertEqual(durum, {**{f"k{i}": "native-ok" for i in range(5)}, "taranmis": "dilimli-yok"})
 
+    def test_tarama_okuma_surerken_kosar_buyuk_tarama_sona_kalir(self):
+        sayfa = {"a-tarama": 5, "b-buyuk": mr.BUYUK_SAYFA_ESIK, "d-tarama": 3}
+        for ad in (*sayfa, "c-metin", "e-metin"):
+            (self.raw / f"{ad}.pdf").write_bytes(b"%PDF-1.4 x")
+        okunan, taranan, ayni_anda, kilit, sunucu = [], [], [], threading.Lock(), []
+        basladi, okundu = threading.Event(), threading.Event()
+
+        def oku(pdf, zorla=False):
+            if pdf.stem in sayfa:
+                return "", {"uygun": False, "kar_sayfa": 1.0, "neden": "red: az"}, sayfa[pdf.stem], 0.0
+            # okuma ancak ilk tarama başlayınca biter: sırayla koşsalardı burada süre dolardı
+            self.assertTrue(basladi.wait(20), "tarama okumayı bekledi")
+            okunan.append(pdf.stem)
+            okundu.set()
+            return "native-ok (x)", {"uygun": True}, 1, 0.0
+
+        def calistir(cmd, env=None, **_):
+            if "stop" in cmd:
+                sunucu.append(("kapandi", cmd[-1], len(taranan)))
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            sunucu.append({k: env.get(k) for k in mr.OCR_SUNUCU_ENV})
+            ad = Path(cmd[1] if "--out" not in cmd else cmd[2]).stem
+            self.assertTrue(kilit.acquire(blocking=False), "iki tarama aynı anda koştu")
+            try:
+                basladi.set()
+                self.assertTrue(okundu.wait(20), "okuma taramayı bekledi")
+                ayni_anda.append((ad, len(okunan)))
+                taranan.append(ad)
+                md = self.clean / ad / f"{ad}.md"
+                md.parent.mkdir(parents=True, exist_ok=True)
+                md.write_text("metin", encoding="utf-8")
+            finally:
+                kilit.release()
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        buf = io.StringIO()
+        with mock.patch.dict(os.environ, {"KOVAN_CEVIRME_PARALEL": "1", "KOVAN_MARKER_RAM_GUARD": "0", **KENDI_SUNUCUSU_YOK}), \
+                mock.patch.object(mr.kp, "device", return_value="cuda"), mock.patch.object(mr.shutil, "which", return_value="docker"), \
+                mock.patch.object(mr, "_native_dene", oku), mock.patch.object(mr.subprocess, "run", calistir), \
+                contextlib.redirect_stdout(buf):
+            rc = mr.main(["--parca", "200"])
+        self.assertEqual(rc, 0, buf.getvalue())
+        self.assertEqual(taranan, ["a-tarama", "d-tarama", "b-buyuk"])
+        self.assertEqual((sorted(okunan), ayni_anda[-1]), (["c-metin", "e-metin"], ("b-buyuk", 2)))
+        with open(mr.LOG, encoding="utf-8", newline="") as f:
+            durum = {s["file"]: s["status"].split(" ")[0] for s in csv.DictReader(f)}
+        self.assertEqual(durum, {"a-tarama": "marker-ok", "b-buyuk": "dilimli-ok", "d-tarama": "marker-ok",
+                                 "c-metin": "native-ok", "e-metin": "native-ok"})
+        # üç tarama tek sunucuyu paylaşır; sunucu yalnız en sonda, bir kez kapanır
+        self.assertEqual(sunucu, [mr.OCR_SUNUCU_ENV] * 3 + [("kapandi", f"surya-vllm-{mr.OCR_SUNUCU_KAPI}", 3)])
+
+    def test_ortak_sunucu_kullanicinin_ayarina_ve_islemci_yoluna_karismaz(self):
+        with mock.patch.dict(os.environ, KENDI_SUNUCUSU_YOK), mock.patch.object(mr.kp, "device", return_value="cuda") as cihaz:
+            self.assertEqual(mr.ortak_sunucu_env(), mr.OCR_SUNUCU_ENV)
+            with mock.patch.dict(os.environ, {"VLLM_GPU_MEMORY_UTILIZATION": "0.3"}):
+                self.assertEqual(mr.ortak_sunucu_env()["VLLM_GPU_MEMORY_UTILIZATION"], "0.3")
+            for ad, deger in (("SURYA_INFERENCE_URL", "http://x/v1"), ("SURYA_INFERENCE_KEEP_ALIVE", "1"),
+                              ("SURYA_INFERENCE_PORT", "9000"), ("SURYA_INFERENCE_BACKEND", "llamacpp")):
+                with mock.patch.dict(os.environ, {ad: deger}):
+                    self.assertEqual(mr.ortak_sunucu_env(), {}, ad)
+            cihaz.return_value = "cpu"
+            self.assertEqual(mr.ortak_sunucu_env(), {})
+
+    def test_basarisiz_taramadan_sonra_sunucu_yenilenir(self):
+        for ad in ("a", "b"):
+            (self.raw / f"{ad}.pdf").write_bytes(b"%PDF-1.4 x")
+        iz = []
+
+        def calistir(cmd, **_):
+            iz.append("kapat" if "stop" in cmd else Path(cmd[1]).stem)
+            if iz[-1] == "b":
+                md = self.clean / "b" / "b.md"
+                md.parent.mkdir(parents=True, exist_ok=True)
+                md.write_text("metin", encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        red = ("", {"uygun": False, "kar_sayfa": 1.0, "neden": "red: az"}, 3, 0.0)
+        with mock.patch.dict(os.environ, {"KOVAN_CEVIRME_PARALEL": "1", "KOVAN_MARKER_RAM_GUARD": "0", **KENDI_SUNUCUSU_YOK}), \
+                mock.patch.object(mr.kp, "device", return_value="cuda"), mock.patch.object(mr.shutil, "which", return_value="docker"), \
+                mock.patch.object(mr, "_native_dene", return_value=red), mock.patch.object(mr.subprocess, "run", calistir), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(mr.main([]), mr.RC_HATA)
+        self.assertEqual(iz, ["a", "kapat", "b", "kapat"])
+
     def test_sureci_cokerten_pdf_digerlerini_etkilemez(self):
         isler = [(i, Path(f"{'cokme' if i == 2 else 'iyi'}{i}.pdf")) for i in range(6)]
         with mock.patch.object(mr, "_native_dene", _coken_deneme), mock.patch.object(mr, "_sayfa_sayisi", return_value=7):
@@ -965,7 +1054,7 @@ class KuruKosuTest(unittest.TestCase):
     def test_paralel_sayisi(self):
         with mock.patch.dict(os.environ, {"KOVAN_CEVIRME_PARALEL": ""}), mock.patch.object(mr.os, "cpu_count", return_value=28), \
                 mock.patch.object(mr, "_bos_ram_gb") as bos:
-            for gb, n, beklenen in ((32, 40, 6), (32, 2, 2), (5, 40, 2), (1, 40, 1), (32, 0, 1), (None, 40, 1)):
+            for gb, n, beklenen in ((32, 40, 6), (32, 2, 2), (11, 40, 4), (5, 40, 1), (1, 40, 1), (32, 0, 1), (None, 40, 1)):
                 bos.return_value = gb
                 self.assertEqual(mr._native_paralel(n), beklenen, (gb, n))
             os.environ["KOVAN_CEVIRME_PARALEL"] = "4"

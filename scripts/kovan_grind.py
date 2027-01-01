@@ -25,10 +25,10 @@ Kullanim:
                         [--skip-cards] [--workers 12] [--status]
                         [--stages intake,verify,convert,vector,graph,norm,cards,pack,status]
                         [--stage-timeout 10800] [--scripts-dir <klasor>]
-                        [--convert-parca 40] [--allow-partial]
+                        [--convert-parca 200] [--allow-partial]
 
 S-7 (D37): bir veya daha fazla asama ok=False ise cikis kodu 1'dir (eski rc=0 davranisi
-`--allow-partial` ile korunur). convert: bekleyen PDF'ler `--convert-parca N` (varsayilan 40)
+`--allow-partial` ile korunur). convert: bekleyen PDF'ler `--convert-parca N` (varsayilan 200)
 buyuklugunde parcalarla islenir; her parca ayri cagri + state kaydi, zaman asiminda dongu durur
 ve sonraki cagri kalanlarla devam eder.
 S-6 (D34): cards kapisi md imzasi + kitap listesi + temiz graf imzasina (graph_sig) bakar.
@@ -1675,7 +1675,7 @@ class ArkaPlan:
 
     @staticmethod
     def gerekli(ctx: "Ctx", bekleyen: int, parca: int) -> bool:
-        return (bekleyen > parca and {"vector", "graph"} <= set(ctx.stages)
+        return (bekleyen > min(parca, ARKA_PLAN_EN_AZ) and {"vector", "graph"} <= set(ctx.stages)
                 and not ctx.args.skip_vector and not ctx.args.skip_graph)
 
     def _kos(self) -> None:
@@ -2136,9 +2136,10 @@ def parse_args(argv=None) -> argparse.Namespace:
                     help="asama basina zaman asimi sn (varsayilan 10800 = 3 saat)")
     ap.add_argument("--scripts-dir", default=None,
                     help="asama scriptlerinin klasoru (varsayilan: bu dosyanin klasoru)")
-    ap.add_argument("--convert-parca", type=int, default=40,
+    ap.add_argument("--convert-parca", type=int, default=200,
                     help="convert: bekleyen PDF'leri en fazla N'lik parcalarla isle "
-                         "(varsayilan 40; 0 = tek cagri/eski davranis)")
+                         "(varsayilan 200: tarama okumayla ayni anda yurur, grup buyudukce birbirini daha az bekler; "
+                         "0 = tek cagri/eski davranis)")
     ap.add_argument("--intake-en-cok", type=int, default=0,
                     help="intake: bir turda inbox'tan en cok N dosya al, kalani sonraki tura birak "
                          "(varsayilan 0 = hepsi)")

@@ -7,7 +7,7 @@ Dijital PDF (metin seçilebilir, >=600 kare/sayfa VE metin kalitesi temiz) -> py
   - gömülü görseller: pypdf page.images -> sources/figures/<slug>/s<N>_g<K>.<ext>
     + kayıtlıysa gorsel_donustur.aciklama_uret ile tasvir (varsayılan açık; 40 görsel/kitap)
   - denklemler: pypdf çıkaramaz -> denklem yoğun PDF için `--ocr-zorla <slug>` (OCR yolu)
-Taranmış / bozuk OCR metin katmanlı PDF -> marker_single (Surya OCR, GPU)
+Taranmış / bozuk OCR metin katmanlı PDF -> marker_single (Surya OCR, GPU); okumayla aynı anda, tek sunucuyu paylaşarak
   - büyük taranmış PDF (>=100 sayfa) veya RAM yetersizse -> marker_dilimli.py (dilim 25,
     VLLM_GPU_MEMORY_UTILIZATION=0.60, SURYA_INFERENCE_PARALLEL=8)
 
@@ -28,7 +28,7 @@ Kullanım:
 `--parca N` (S-7/D37): yalnız BEKLEYEN (done olmayan) PDF'lerden en fazla N tanesini işler;
 kovan_grind convert aşaması bunu çağrı başına parça olarak kullanır (0 = eski davranış).
 """
-import argparse, csv, io, os, re, shutil, subprocess, sys, time
+import argparse, csv, io, os, re, shutil, subprocess, sys, threading, time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from concurrent.futures.process import BrokenProcessPool
@@ -54,6 +54,35 @@ def dilimli_env() -> dict:
     verdiyse o deger kazanir. GPU'daki baska surecler VRAM'i paylasiyorsa
     VLLM_GPU_MEMORY_UTILIZATION dusurulur (docs/naval_ocr.md: 0.85 WSL VM'ini donduruyor)."""
     return {k: str(os.environ.get(k) or v) for k, v in DILIMLI_ENV.items()}
+
+
+#: Taramaların ortak sunucusu (vLLM konteyneri). Açılışı ~4,5 dk, bir makalenin okunması ~15 sn: her PDF'te yeniden
+#: açılmaz, koşu sonunda kapatılır. Bellek değerleri docs/ocr5_kalan_4_2026-12-24.md: 6 GB'lık WSL'de sayfa önbelleği
+#: açıkken ~100 sayfada donuyordu, bu ayarla aynı sunucu 900 sayfayı okudu. Sabit kapı, konteynerin adını da sabitler.
+OCR_SUNUCU_KAPI = "18777"
+OCR_SUNUCU_ENV = {"SURYA_INFERENCE_KEEP_ALIVE": "1", "SURYA_INFERENCE_PORT": OCR_SUNUCU_KAPI,
+                  "SURYA_INFERENCE_PARALLEL": "8", "SURYA_INFERENCE_TIMEOUT_SECONDS": "240",
+                  "VLLM_GPU_MEMORY_UTILIZATION": "0.45", "VLLM_EXTRA_ARGS": "--mm-processor-cache-gb 0"}
+
+
+def ortak_sunucu_env() -> dict:
+    """Taramalar tek sunucuyu paylaşsın diye eklenecek ortam; {} = paylaşım yok.
+
+    Yalnız ekran kartında (vLLM). Kullanıcı sunucuyu kendisi ayarladıysa (adres, kapı, açık tutma) karışılmaz."""
+    if (not str(kp.device()).startswith("cuda") or (os.environ.get("SURYA_INFERENCE_BACKEND") or "vllm") != "vllm"
+            or any(os.environ.get(k) for k in ("SURYA_INFERENCE_URL", "SURYA_INFERENCE_PORT", "SURYA_INFERENCE_KEEP_ALIVE"))):
+        return {}
+    return {k: os.environ.get(k) or v for k, v in OCR_SUNUCU_ENV.items()}
+
+
+def ortak_sunucu_kapat() -> None:
+    """Ortak sunucuyu durdurur, ekran kartı belleği boşalır. Önceki, yarıda kesilmiş bir koşudan kalanı da kapatır."""
+    exe = shutil.which(os.environ.get("SURYA_CONTAINER_RUNTIME") or "docker") or shutil.which("podman")
+    if exe:
+        try:
+            subprocess.run([exe, "stop", f"surya-vllm-{OCR_SUNUCU_KAPI}"], capture_output=True, timeout=90)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            print(f"UYARI: tarama sunucusu kapatilamadi: {type(e).__name__}", flush=True)
 
 
 BUYUK_SAYFA_ESIK = 100          # bu sayfa sayısından itibaren taranmış PDF dilimli OCR'a gider
@@ -446,6 +475,7 @@ GORSEL_TASVIR_ENV = "KOVAN_GOMULU_GORSEL_TASVIR"
 GORSEL_MAX_ENV = "KOVAN_GOMULU_GORSEL_MAX"
 GORSEL_PARALEL = 8
 NATIVE_PARALEL = 6              # ayni anda metin katmanindan cevrilen PDF
+OCR_RAM_PAYI = 3.0              # GB: ayni anda yuruyen tarama (OCR) icin ayrilir
 GORSEL_TASVIR_VARSAYILAN_MAX = 40
 GORSEL_MIN_KENAR = 64           # herhangi bir kenarı bundan küçük görseller atlanır
 
@@ -793,12 +823,13 @@ def kuru_kosu(pdfs, redo: bool = False, out=print, ocr_zorla: str = "",
 
 
 def _native_paralel(n: int) -> int:
-    """Aynı anda metne çevrilecek PDF: işlemcinin dörtte biri, boş belleğin 2 GB'ına bir süreç, en çok NATIVE_PARALEL."""
+    """Aynı anda metne çevrilecek PDF: işlemcinin dörtte biri, taramanın payı düşülen boş belleğin 2 GB'ına bir süreç,
+    en çok NATIVE_PARALEL."""
     elle = os.environ.get("KOVAN_CEVIRME_PARALEL", "").strip()
     if elle.isdigit():
         return max(1, min(int(elle), n))
     bos = _bos_ram_gb()
-    return max(1, min(NATIVE_PARALEL, n, (os.cpu_count() or 1) // 4, int(bos // 2) if bos is not None else 1))
+    return max(1, min(NATIVE_PARALEL, n, (os.cpu_count() or 1) // 4, int((bos - OCR_RAM_PAYI) // 2) if bos is not None else 1))
 
 
 def _native_dene(pdf: Path, zorla: bool = False) -> tuple:
@@ -879,15 +910,17 @@ def main(argv=None):
     logf = open(LOG, "a", newline="", encoding="utf-8")
     wr = csv.writer(logf)
     hatali = 0
+    kilit = threading.Lock()            # kayıt ve çıktı satırları: okuma ile tarama aynı anda yazar
 
     def bitti(pdf, stat, sn):
         nonlocal hatali
-        if not _basarili_mi(stat):
-            hatali += 1
         mins = round(sn / 60, 1)
-        wr.writerow([pdf.stem, mins, stat])
-        logf.flush()
-        print(f"    -> {stat} ({mins} dk) {pdf.stem}", flush=True)
+        with kilit:
+            if not _basarili_mi(stat):
+                hatali += 1
+            wr.writerow([pdf.stem, mins, stat])
+            logf.flush()
+            print(f"    -> {stat} ({mins} dk) {pdf.stem}", flush=True)
 
     denenecek, ocr = [], []             # ocr: (sira, pdf, metin skoru, sayfa sayisi, gecen sn)
     for i, pdf in enumerate(pdfs, 1):
@@ -900,12 +933,12 @@ def main(argv=None):
             ocr.append((i, pdf, {"uygun": False, "skor": skor, "kar_sayfa": skor, "neden": neden}, _sayfa_sayisi(pdf), 0.0))
         else:
             denenecek.append((i, pdf))
-    for (i, pdf), (stat, ms, sayfa, sn) in _native_hepsi(denenecek, bool(args.ocr_zorla), _native_paralel(len(denenecek))):
-        if stat:
-            bitti(pdf, stat, sn)
-        else:
-            ocr.append((i, pdf, ms, sayfa, sn))
-    for i, pdf, ms, sayfa, once in sorted(ocr, key=lambda x: x[0]):       # ekran karti ister: tek tek
+    ortak = ortak_sunucu_env()
+    kosan = []                          # ortak sunucuyu kullanan taramalar
+
+    def tara(i, pdf, ms, sayfa, once, es_zamanli=False) -> bool:
+        """Tek PDF'i OCR ile çevirir. Okuma sürerken (es_zamanli) yalnız hafif yol koşar: dilimli yol ayrı bir sanal
+        makine ister, bellek de geçici olarak dolu olabilir; öyleyse dokunmadan False döner, iş okuma bitince yapılır."""
         t0 = time.time() - once
         zorla = bool(args.ocr_zorla)
         q = float(ms.get("kar_sayfa", 0.0) or 0.0)
@@ -913,17 +946,21 @@ def main(argv=None):
         bos = _bos_ram_gb() if guard else None
         limit = kp.ram_limit_gb() if guard else None
         plan = ocr_plani(pdf, sayfa, bos, limit, _min_ram_env(), DILIMLI, zorla=zorla)
+        if es_zamanli and plan["yol"] != "marker_single":
+            return False
         if plan["yol"] == "hata":
             stat = f"dilimli-yok ({plan['neden']})"
             print(f"[{i}/{len(pdfs)}] HATA: {pdf.stem}: {plan['neden']}", flush=True)
         else:
             etiket = "MARKER_DILIMLI" if plan["yol"] == "marker_dilimli" else "MARKER"
-            print(f"[{i}/{len(pdfs)}] {etiket}: {pdf.stem} "
-                  f"(kar/sayfa={q:.0f}; {plan['neden']}; native: {ms.get('neden', '')}) ...",
-                  flush=True)
+            with kilit:
+                print(f"[{i}/{len(pdfs)}] {etiket}: {pdf.stem} "
+                      f"(kar/sayfa={q:.0f}; {plan['neden']}; native: {ms.get('neden', '')}) ...",
+                      flush=True)
+            kosan.append(pdf.stem)
             try:
                 r = subprocess.run(
-                    plan["cmd"], env=plan["env"], capture_output=True, text=True,
+                    plan["cmd"], env={**plan["env"], **ortak}, capture_output=True, text=True,
                     timeout=_ocr_zaman_asimi(sayfa, plan["yol"]),
                     encoding="utf-8", errors="replace")
                 if plan["yol"] == "marker_dilimli":
@@ -946,7 +983,26 @@ def main(argv=None):
                 stat = "timeout"
             except OSError as e:
                 stat = f"calistirilamadi: {type(e).__name__}"
+            if ortak and not _basarili_mi(stat):
+                ortak_sunucu_kapat()    # takılmış sunucu sıradaki taramaları da düşürmesin
         bitti(pdf, stat, time.time() - t0)
+        return True
+
+    # Tarama ekran kartında, okuma işlemcide koşar: aynı anda yürürler. Ekran kartı tek olduğundan taramalar sırayla.
+    try:
+        with ThreadPoolExecutor(1) as tek:
+            taranan = [(x, tek.submit(tara, *x, True)) for x in ocr]
+            for (i, pdf), (stat, ms, sayfa, sn) in _native_hepsi(denenecek, bool(args.ocr_zorla), _native_paralel(len(denenecek))):
+                if stat:
+                    bitti(pdf, stat, sn)
+                else:
+                    x = (i, pdf, ms, sayfa, sn)
+                    taranan.append((x, tek.submit(tara, *x, True)))
+        for x in sorted((x for x, f in taranan if not f.result()), key=lambda x: x[0]):
+            tara(*x)
+    finally:
+        if ortak and kosan:
+            ortak_sunucu_kapat()
     logf.close()
     print(f"MARKER BITTI hata={hatali}", flush=True)
     return RC_HATA if hatali else 0

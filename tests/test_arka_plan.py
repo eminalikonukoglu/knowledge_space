@@ -38,7 +38,8 @@ while len(yok) <= n and BEKLE and not (S / "harita.txt").exists() and time.time(
 iz("ceviri bitti")
 '''
 VEKTOR = BAS + 'iz(f"vektor {hazir}")\n'
-HARITA = BAS + '(S / "harita.txt").write_text("var", encoding="utf-8")\niz(f"harita {hazir}")\n'
+# iz önce yazılır: harita.txt'yi gören çeviri aynı anda iz yazarsa satırlardan biri kaybolur
+HARITA = BAS + 'iz(f"harita {hazir}")\n(S / "harita.txt").write_text("var", encoding="utf-8")\n'
 
 
 class ArkaPlanTestleri(unittest.TestCase):
@@ -108,9 +109,11 @@ class ArkaPlanTestleri(unittest.TestCase):
         self.assertLess(time.time() - t0, 5)
         self.assertNotIn("harita bitti", self.iz())
 
-    def test_tek_parcalik_turda_ve_kapali_asamada_acilmaz(self):
+    def test_kucuk_turda_ve_kapali_asamada_acilmaz(self):
         self.assertTrue(kg.ArkaPlan.gerekli(self.ctx(), 3, 2))
-        self.assertFalse(kg.ArkaPlan.gerekli(self.ctx(), 2, 2))
+        with mock.patch.object(kg, "ARKA_PLAN_EN_AZ", 40):        # eşik grup boyuna değil, birikecek esere bakar
+            self.assertEqual([kg.ArkaPlan.gerekli(self.ctx(), n, 200) for n in (40, 41, 500)], [False, True, True])
+            self.assertFalse(kg.ArkaPlan.gerekli(self.ctx(), 2, 2))
         self.assertFalse(kg.ArkaPlan.gerekli(self.ctx(stages=("convert",)), 3, 2))
         self.assertFalse(kg.ArkaPlan.gerekli(self.ctx(skip_graph=True), 3, 2))
 

@@ -545,8 +545,18 @@ Başka araştırma varsa toplu iş sıraya girer. Testler: `test_toplu_arastirma
 
 - **Çeviri sürerken arka plan** (`kovan_grind.ArkaPlan`): PDF'ler parça parça çevrilirken biten eserlerin vektörü ve
   bilgi haritası aynı anda çıkarılır. Aynı scriptler koşar; arka plan hata verirse ya da yarıda kalırsa asıl `vector` ve
-  `graph` aşaması kalanı tamamlar. Yeni eser sayısı 40'ı ve hazır eserlerin yirmide birini geçince başlar; tek parçalık
+  `graph` aşaması kalanı tamamlar. Yeni eser sayısı 40'ı ve hazır eserlerin yirmide birini geçince başlar; 40 PDF'ten küçük
   turda, `--skip-vector` ya da `--skip-graph` ile açılmaz.
+- **Tarama (OCR) okumayı bekletmez (1 Oca 2027):** taranan PDF'ler eserlerin %4'ü ama çeviri süresinin %57-63'üydü ve her
+  40'lık grubun sonunda tek başına koşuyordu. Artık ekran kartındaki tarama, işlemcideki okumayla aynı anda yürür; gruplar
+  200 PDF'tir. Taramalar kendi aralarında sıralıdır. Yüz sayfayı aşan ya da belleğe sığmayan taramalar okuma bitince koşar.
+  Tarama için 3 GB bellek ayrılır, okuma süreçlerinin sayısı buna göre seçilir.
+- **Taramalar tek sunucuyu paylaşır** (`marker_runner.ortak_sunucu_env`): her taranan PDF kendi vLLM konteynerini açıyordu.
+  5 sayfalık bir makalenin 5,5 dakikasında konteyner 4,3 dakika açıldı, okuma ~15 sn sürdü. Artık konteyner
+  (`surya-vllm-18777`) grup boyunca açık kalır, sonunda ya da başarısız bir taramadan sonra kapatılır. Yarıda kesilen
+  koşudan kalanı sonraki koşu kapatır. Bellek ayarı `docs/ocr5_kalan_4_2026-12-24.md`deki donmayan ayardır (0.45, sayfa
+  önbelleği kapalı); böylece arka plandaki vektör adımına da ekran kartında yer kalır. Kullanıcı `SURYA_INFERENCE_URL`,
+  `_PORT` ya da `_KEEP_ALIVE` verdiyse program sunucuya karışmaz.
 - **Yalnız değişen dosya okunur:** `pdf_sayfa.json` (PDF denetimi) ve `md_ozet.json` (kart tazeliği) boyut ve değişme
   zamanını tutar. Silinirlerse sonraki tur hepsini bir kez yeniden okur.
 - **Değişmeyen eser açılmaz** (`build_vector_index.OncekiAll`, `index/vector/_all.iz.npz`): dosyaları son koşudan beri

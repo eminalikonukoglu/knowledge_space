@@ -1328,7 +1328,7 @@ class ConvertParcaTests(GrinderTestBase):
         self.assertIn("convert: pdf parcasi 1 bitti | bekleyen 3 -> 2", log)
         self.assertIn("convert: pdf parcasi 3 bitti | bekleyen 1 -> 0", log)
 
-    def test_convert_parca_varsayilan_40_tek_cagri(self):
+    def test_convert_parca_varsayilan_tek_cagri(self):
         space = self.new_space()
         fake = make_fake_scripts(self.tmp / "fake_parca40", overrides={"marker_runner.py": PARCA_MARKER})
         for i, ad in enumerate(("a.pdf", "b.pdf"), 1):
@@ -1338,7 +1338,7 @@ class ConvertParcaTests(GrinderTestBase):
                                   "--scripts-dir", fake)
         self.assertEqual(rc, 0, out)
         marker_calls = [t for t in read_trace(self.trace_file()) if t["script"] == "marker_runner.py"]
-        self.assertEqual([t["argv"] for t in marker_calls], [["--parca", "40"]])
+        self.assertEqual([t["argv"] for t in marker_calls], [["--parca", "200"]])
         self.assertEqual(read_state(space)["convert_parca"]["tur"], 1)
 
     def test_convert_parca_0_eski_davranis_argsiz_tek_cagri(self):
