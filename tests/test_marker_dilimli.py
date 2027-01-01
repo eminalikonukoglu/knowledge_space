@@ -1022,6 +1022,33 @@ class KuruKosuTest(unittest.TestCase):
             cihaz.return_value = "cpu"
             self.assertEqual(mr.ortak_sunucu_env(), {})
 
+    def test_sirada_pdf_varken_sunucu_sonraki_gruba_acik_kalir(self):
+        for ad in ("a", "b", "c"):
+            (self.raw / f"{ad}.pdf").write_bytes(b"%PDF-1.4 x")
+        iz = []
+
+        def calistir(cmd, **_):
+            iz.append("kapat" if "stop" in cmd else Path(cmd[1]).stem)
+            if iz[-1] != "kapat":
+                md = self.clean / iz[-1] / f"{iz[-1]}.md"
+                md.parent.mkdir(parents=True, exist_ok=True)
+                md.write_text("metin", encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        def dene(pdf, zorla=False):
+            if pdf.stem != "c":
+                return "", {"uygun": False, "kar_sayfa": 1.0, "neden": "red: az"}, 3, 0.0
+            self._taze_pdf_md("c")
+            return "native-ok (x)", {"uygun": True}, 1, 0.0
+
+        with mock.patch.dict(os.environ, {"KOVAN_CEVIRME_PARALEL": "1", "KOVAN_MARKER_RAM_GUARD": "0", **KENDI_SUNUCUSU_YOK}), \
+                mock.patch.object(mr.kp, "device", return_value="cuda"), mock.patch.object(mr.shutil, "which", return_value="docker"), \
+                mock.patch.object(mr, "_native_dene", dene), mock.patch.object(mr.subprocess, "run", calistir), \
+                contextlib.redirect_stdout(io.StringIO()):
+            for beklenen in (["a"], ["a", "b"], ["a", "b", "kapat"]):      # son grupta tarama yok, yine de kapatır
+                self.assertEqual(mr.main(["--parca", "1"]), 0)
+                self.assertEqual(iz, beklenen)
+
     def test_basarisiz_taramadan_sonra_sunucu_yenilenir(self):
         for ad in ("a", "b"):
             (self.raw / f"{ad}.pdf").write_bytes(b"%PDF-1.4 x")

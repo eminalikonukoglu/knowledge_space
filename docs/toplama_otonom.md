@@ -553,8 +553,8 @@ Başka araştırma varsa toplu iş sıraya girer. Testler: `test_toplu_arastirma
   Tarama için 3 GB bellek ayrılır, okuma süreçlerinin sayısı buna göre seçilir.
 - **Taramalar tek sunucuyu paylaşır** (`marker_runner.ortak_sunucu_env`): her taranan PDF kendi vLLM konteynerini açıyordu.
   5 sayfalık bir makalenin 5,5 dakikasında konteyner 4,3 dakika açıldı, okuma ~15 sn sürdü. Artık konteyner
-  (`surya-vllm-18777`) grup boyunca açık kalır, sonunda ya da başarısız bir taramadan sonra kapatılır. Yarıda kesilen
-  koşudan kalanı sonraki koşu kapatır. Bellek ayarı `docs/ocr5_kalan_4_2026-12-24.md`deki donmayan ayardır (0.45, sayfa
+  (`surya-vllm-18777`) sırada PDF oldukça gruplar arasında da açık kalır; son grup ya da başarısız bir tarama kapatır.
+  Yarıda kesilen koşudan kalanı sonraki koşu kapatır. Bellek ayarı `docs/ocr5_kalan_4_2026-12-24.md`deki donmayan ayardır (0.45, sayfa
   önbelleği kapalı); böylece arka plandaki vektör adımına da ekran kartında yer kalır. Kullanıcı `SURYA_INFERENCE_URL`,
   `_PORT` ya da `_KEEP_ALIVE` verdiyse program sunucuya karışmaz.
 - **Yalnız değişen dosya okunur:** `pdf_sayfa.json` (PDF denetimi) ve `md_ozet.json` (kart tazeliği) boyut ve değişme

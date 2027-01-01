@@ -57,7 +57,7 @@ def dilimli_env() -> dict:
 
 
 #: Taramaların ortak sunucusu (vLLM konteyneri). Açılışı ~4,5 dk, bir makalenin okunması ~15 sn: her PDF'te yeniden
-#: açılmaz, koşu sonunda kapatılır. Bellek değerleri docs/ocr5_kalan_4_2026-12-24.md: 6 GB'lık WSL'de sayfa önbelleği
+#: açılmaz; `--parca` ile sırada PDF kalıyorsa sonraki çağrıya da açık bırakılır, son grup ya da hata kapatır. Bellek değerleri docs/ocr5_kalan_4_2026-12-24.md: 6 GB'lık WSL'de sayfa önbelleği
 #: açıkken ~100 sayfada donuyordu, bu ayarla aynı sunucu 900 sayfayı okudu. Sabit kapı, konteynerin adını da sabitler.
 OCR_SUNUCU_KAPI = "18777"
 OCR_SUNUCU_ENV = {"SURYA_INFERENCE_KEEP_ALIVE": "1", "SURYA_INFERENCE_PORT": OCR_SUNUCU_KAPI,
@@ -876,7 +876,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--parca", type=int, default=0,
-                    help="bekleyen (done olmayan) PDF'lerden en fazla N tanesini isle (0 = hepsi)")
+                    help="bekleyen (done olmayan) PDF'lerden en fazla N tanesini isle (0 = hepsi); sirada PDF kalirsa "
+                         "tarama sunucusu sonraki cagri icin acik birakilir")
     ap.add_argument("--redo", default="")
     ap.add_argument("--ocr-zorla", default="",
                     help="bu slug'i native olsa bile OCR yoluna (marker_single/dilimli) zorla")
@@ -894,9 +895,11 @@ def main(argv=None):
             print(f"UYARI: PDF bulunamadi: {args.ocr_zorla}", flush=True)
     elif args.limit:
         pdfs = pdfs[: args.limit]
+    sirada = 0                          # bu çağrıdan sonra bekleyen PDF
     if args.parca and args.parca > 0 and not (args.redo or args.ocr_zorla):
         bekleyen = [p for p in pdfs if not done(p)]
         secilen = bekleyen[: args.parca]
+        sirada = len(bekleyen) - len(secilen)
         print(f"PARCA: bekleyen={len(bekleyen)} islenecek={len(secilen)} (parca={args.parca})", flush=True)
         pdfs = secilen
 
@@ -935,6 +938,7 @@ def main(argv=None):
             denenecek.append((i, pdf))
     ortak = ortak_sunucu_env()
     kosan = []                          # ortak sunucuyu kullanan taramalar
+    devam = False                       # sunucu sıradaki grup için açık kalsın mı
 
     def tara(i, pdf, ms, sayfa, once, es_zamanli=False) -> bool:
         """Tek PDF'i OCR ile çevirir. Okuma sürerken (es_zamanli) yalnız hafif yol koşar: dilimli yol ayrı bir sanal
@@ -1000,8 +1004,9 @@ def main(argv=None):
                     taranan.append((x, tek.submit(tara, *x, True)))
         for x in sorted((x for x, f in taranan if not f.result()), key=lambda x: x[0]):
             tara(*x)
+        devam = sirada > 0 and not hatali
     finally:
-        if ortak and kosan:
+        if ortak and not devam and (kosan or args.parca):
             ortak_sunucu_kapat()
     logf.close()
     print(f"MARKER BITTI hata={hatali}", flush=True)
